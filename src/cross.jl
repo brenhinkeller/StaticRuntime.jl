@@ -27,6 +27,7 @@ function cross_target(triple::AbstractString; cpu::AbstractString = "generic", f
     triple = String(triple)
     command(x) = x === nothing ? nothing : (x isa Cmd ? x : Cmd([String(x)]))
     sysroot === :glibc && (sysroot = glibc_sysroot(triple))
+    sysroot === :mingw && (sysroot = mingw_sysroot(triple))
     features = isempty(features) && triple_system(triple) === :wasm ? WASM_FEATURES : String(features)
     # (the code is made for the host with its generic CPU, as `generic_host_target` says why, and retargeted)
     return StaticCompiler.StaticTarget(triple, cpu, features; retarget = generic_host_target(), llc = command(llc),
@@ -40,6 +41,13 @@ function glibc_sysroot(triple::AbstractString)
     return StaticCompiler.glibc_sysroot(String(triple))
 end
 
+# the libraries of MinGW-w64 for the architecture of the triple, from StaticCompiler's extension for `Mingw_jll`
+function mingw_sysroot(triple::AbstractString)
+    hasmethod(StaticCompiler.mingw_sysroot, Tuple{String}) ||
+        throw(ArgumentError("`sysroot = :mingw` needs the extension of StaticCompiler that fetches the libraries of MinGW-w64: `using Mingw_jll, Pkg` (or give the directory of a MinGW-w64 as `sysroot`)"))
+    return StaticCompiler.mingw_sysroot(String(triple))
+end
+
 canonical_arch(a::AbstractString) = a in ("arm64", "aarch64") ? "aarch64" : a in ("x86_64", "amd64", "x64") ? "x86_64" : String(a)
 triple_arch(triple::AbstractString) = canonical_arch(first(split(triple, '-')))
 triple_system(triple::AbstractString) = occursin("apple", triple) ? :macos : occursin("linux", triple) ? :linux : startswith(triple, "wasm") ? :wasm : occursin("windows", triple) || occursin("mingw", triple) ? :windows : :unknown
@@ -48,25 +56,37 @@ host_system() = Sys.isapple() ? :macos : Sys.islinux() ? :linux : Sys.iswindows(
 
 # the target that `target` stands for: the host's if it is its architecture and system, and else one that is made for by retargeting (`cross_target`)
 function resolve_target(target::AbstractString)
-    triple_arch(target) == host_arch() && triple_system(target) == host_system() && return default_target()
+    triple_arch(target) == host_arch() && triple_system(target) == host_system() && return host_own_target(default_target())
     return cross_target(target)
 end
 function resolve_target(target::StaticCompiler.StaticTarget)
     StaticCompiler.is_retargeted(target) && return target # (already made for by retargeting)
     triple = StaticCompiler.target_triple(target)
-    triple_arch(triple) == host_arch() && triple_system(triple) == host_system() && return target
+    triple_arch(triple) == host_arch() && triple_system(triple) == host_system() && return host_own_target(target)
     # (a target of another architecture or system that StaticCompiler would make with the code generator of its own: here the code is the host's, and retargeted. What the target says of its toolchain is kept)
     resolved = cross_target(triple)
     return isnothing(target.toolchain) ? resolved : StaticCompiler.StaticTarget(resolved; toolchain = target.toolchain)
 end
 resolve_target(target) = target
 
-# whether the target is made for by retargeting, which a target that is not the host's is
+# The host's own target, as the C compiler of the host links it. On Windows that is Clang_jll's, which has the `Float16` conversions (`__truncsfhf2`, `__extendhfsf2`) of the libgcc of MinGW-w64: those pass the value as the older ABI
+# does (an integer) where the code generator passes it in a register of SSE, so the answers are wrong. The program has them (`builtins`), as it does for the toolchains of the other targets.
+function host_own_target(target::StaticCompiler.StaticTarget)
+    (host_system() === :windows && isnothing(target.toolchain)) || return target
+    return StaticCompiler.StaticTarget(target; toolchain = StaticCompiler.CCToolchain(StaticCompiler.clang(); builtins = true))
+end
+
+# whether the target is made for by retargeting (the code is the host's, with its own CPU left out: see `cross_target`), which a target that is not the host's is
 is_cross(target) = target isa StaticCompiler.StaticTarget && StaticCompiler.is_retargeted(target)
 
+# whether the target is another system or architecture than the host's: what the host has is not what the program finds where it runs (the libraries that BLAS is in, the names that the packages chose their code by)
+function is_foreign(target::StaticCompiler.StaticTarget)
+    triple = StaticCompiler.target_triple(target)
+    return !(triple_arch(triple) == host_arch() && triple_system(triple) == host_system())
+end
+
 # run `f` for the target: the system and the architecture of it are what the code of the runtime and of the overrides that differs between systems chooses by (runtime/target.jl)
-with_cross_target(f, ::Nothing) = f()
-with_cross_target(f, cross::StaticCompiler.StaticTarget) = with_target(f, triple_system(StaticCompiler.target_triple(cross)), Symbol(triple_arch(StaticCompiler.target_triple(cross))); cross = true)
+with_target_of(f, target::StaticCompiler.StaticTarget) = with_target(f, triple_system(StaticCompiler.target_triple(target)), Symbol(triple_arch(StaticCompiler.target_triple(target))); cross = is_foreign(target) || is_cross(target))
 
 ## The code generator and the linker
 
@@ -160,6 +180,11 @@ function cross_toolchain(triple::AbstractString, cc, cflags::Cmd, sysroot)
     elseif system === :linux
         sysroot === nothing && return NoLinker("a program for $triple needs the C library of the target: give `sysroot = ...` to `cross_target` (a directory with the `lib` of a glibc: `sysroot = :glibc`, or the `Glibc_jll` artifact for the platform, or a root of the target's)")
         return StaticCompiler.LLDToolchain(:gnu; sysroot, flags = cflags)
+    elseif system === :windows
+        occursin("msvc", triple) && return NoLinker("a program for $triple (the runtime of MSVC) can not be linked: programs for Windows are linked with the libraries of MinGW-w64, for `x86_64-w64-mingw32`")
+        # (the stack of the main thread is 8 MiB, as it is on Linux and macOS: the linker's own is 1 or 2 MiB, which a program that recurses deeply does not fit in)
+        flags = `--stack=8388608 $cflags`
+        return StaticCompiler.LLDToolchain(:mingw; sysroot, flags) # (without a `sysroot`, the libraries of `Mingw_jll`, when the program is linked: see `StaticCompiler.link`)
     elseif system === :wasm
         return StaticCompiler.LLDToolchain(:wasm; flags = `--stack-first -z stack-size=4194304 $cflags`)
     else
@@ -175,24 +200,14 @@ function warn_glibc_too_old(tc::StaticCompiler.LLDToolchain)
 end
 
 # what makes a program smaller: the symbols are left out of it (the options of the linker, which the driver of the C compiler is given as `-Wl,`)
-small_flags(tc, system::Symbol) = system === :macos ? (tc isa StaticCompiler.CCToolchain ? `-Wl,-x -Wl,-no_data_const` : `-x -no_data_const`) : system === :linux ? `-s` : system === :wasm ? `--strip-all` : ``
+small_flags(tc, system::Symbol) = system === :macos ? (tc isa StaticCompiler.CCToolchain ? `-Wl,-x -Wl,-no_data_const` : `-x -no_data_const`) : system === :linux ? `-s` : system === :windows ? `-s` : system === :wasm ? `--strip-all` : ``
 
-# link the objects of the program for the target to the executable `exe` (a module of WebAssembly, `exe.wasm`, with the host that runs it)
-function cross_link(cross::StaticCompiler.StaticTarget, obj::AbstractString, exe::AbstractString, small::Bool, extra::Cmd; objects::Vector{String} = String[])
-    tc = StaticCompiler.toolchain(cross)
-    system = triple_system(StaticCompiler.target_triple(cross))
-    smaller = small ? small_flags(tc, system) : ``
-    out = try
-        StaticCompiler.link(tc, cross, String[obj, objects...], StaticCompiler.output_name(tc, cross, exe); kind = :executable, entry = nothing, cflags = `$smaller $extra`)
-    catch err
-        system === :linux && tc isa StaticCompiler.LLDToolchain && err isa ProcessFailedException && warn_glibc_too_old(tc)
-        rethrow()
-    end
-    if system === :wasm
-        write(exe * ".mjs", wasm_host_source("node")) # (the host that runs it: `node name.mjs`)
-        write(exe * ".browser.mjs", wasm_host_source("browser")) # (and the one for a browser: `import { run } from "./name.browser.mjs"`)
-    end
-    return out
+# what follows the link of a program for WebAssembly: the hosts that run it (`node name.mjs`, and `import { run } from "./name.browser.mjs"` for a browser) are written next to the module
+function write_wasm_hosts(wasm::AbstractString)
+    base = endswith(wasm, ".wasm") ? wasm[1:end-5] : wasm
+    write(base * ".mjs", wasm_host_source("node"))
+    write(base * ".browser.mjs", wasm_host_source("browser"))
+    return
 end
 
 # The host of a program for WebAssembly: the function that has the C library and the system (`wasm_host_core.js`), after the shell of the platform that gives it files, the clock and the streams.
@@ -200,12 +215,22 @@ wasm_host_source(platform::AbstractString) = read(joinpath(@__DIR__, "runtime", 
 
 ## The IR for the target
 
-# The module of the program for the target when the code is made (`llvm_finalize` of `StaticCompiler.generate_obj`): the names of the C library of the system (and what the program may not have for it), and for
-# WebAssembly the setjmp, the streams and the top of the stack, and the preparation of the module for its code generator (`prepare`: not for the IR that is only written). (Its triple, its data layout
-# and the host's CPU are those that `StaticTarget(...; retarget)` gives: see `StaticCompiler.retarget!`.)
-function finalize_cross_module!(mod::LLVM.Module, cross::StaticCompiler.StaticTarget; prepare::Bool = true)
-    system = triple_system(StaticCompiler.target_triple(cross))
-    rename_system_symbols!(mod, system)
+# The module of the program for the target when the code is made (`llvm_finalize` of `StaticCompiler.generate_obj`), for any target, the host's own and another system: the names of the C library of the system (and what the
+# program may not have for it) where the host's names are not the target's, the exceptions, the streams and the start of a program for Windows, and for WebAssembly the setjmp, the streams and the top of the stack, and the
+# preparation of the module for its code generator (`prepare`: not for the IR that is only written). (For a target that is retargeted, its triple, its data layout and the host's CPU are what `StaticTarget(...; retarget)` gives:
+# see `StaticCompiler.retarget!`.)
+function finalize_module!(mod::LLVM.Module, target::StaticCompiler.StaticTarget; prepare::Bool = true)
+    triple = StaticCompiler.target_triple(target)
+    system = triple_system(triple)
+    foreign = is_foreign(target)
+    crt = system === :windows ? windows_crt(target) : nothing
+    # (what is the host's own is the target's: the names of its C library are right, so what is refused and renamed is for another system, and for Windows, where the host's code may be for another C library)
+    crt === :ucrt || replace_acrt_streams!(mod) # (the streams of the UCRT are a function of it alone: no other system's C library, and not the MinGW-w64's `msvcrt`, has `__acrt_iob_func`)
+    # (for Windows the setjmp and longjmp of the host's system are replaced first: glibc's `__sigsetjmp` is a name that Windows has not, and the refusal in `rename_system_symbols!` would find it)
+    system === :windows && windows_sjlj!(mod, Symbol(triple_arch(triple)))
+    system === :windows && define_windows_libc!(mod, crt)
+    (foreign || system === :windows) && rename_system_symbols!(mod, system)
+    system === :windows && define_windows_streams!(mod, crt)
     if system === :wasm
         wasm_sjlj!(mod)
         define_wasm_streams!(mod)
@@ -219,12 +244,30 @@ function finalize_cross_module!(mod::LLVM.Module, cross::StaticCompiler.StaticTa
     return mod
 end
 
+# What a target asks of the program that is made for it, as the hooks of StaticCompiler's `compile_executable` and `generate_obj` take them: `llvm_finalize`, the module when it is complete, and `main_prologue`, what the `main`
+# does first. They are the same for any target and any toolchain: the host's own, another, linked by a C compiler or by `lld`. A target that needs neither (the host's own, on macOS and Linux) has none.
+function target_hooks(target::StaticCompiler.StaticTarget; prepare::Bool = true)
+    system = triple_system(StaticCompiler.target_triple(target))
+    (is_foreign(target) || system === :windows) || return (;)
+    prologue = system === :wasm ? wasm_stack_top_prologue : system === :windows ? windows_startup_prologue : nothing
+    return (; llvm_finalize = mod -> finalize_module!(mod, target; prepare), main_prologue = prologue)
+end
+
 # What the C libraries of the systems call the same: the standard streams that StaticTools has as globals (it chooses by the host's system when it is compiled), and `sigsetjmp` (glibc has it as a macro of
 # `__sigsetjmp`). And what the program may not have for a system that is not the host's: what only the host's system has (the code of this package for it is chosen by the target, so
 # these are from what is not: packages that choose by the host's system, as `Mmap` does with the flags of `mmap`, which are Julia's).
-const SYSTEM_RENAMES = Dict(:linux => ["__stdoutp" => "stdout", "__stderrp" => "stderr", "__stdinp" => "stdin", "sigsetjmp" => "__sigsetjmp"])
+# (both directions: the code is made on the host, and the names are those of the host's system, which is Linux on a Linux host, and macOS on a Mac, whichever the target is)
+const SYSTEM_RENAMES = Dict(:linux => ["__stdoutp" => "stdout", "__stderrp" => "stderr", "__stdinp" => "stdin", "sigsetjmp" => "__sigsetjmp"],
+                            :macos => ["stdout" => "__stdoutp", "stderr" => "__stderrp", "stdin" => "__stdinp", "__sigsetjmp" => "sigsetjmp"])
 const ONLY_MACOS = ["_NSGetEnviron", "getattrlist", "mach_host_self", "host_statistics", "sysctlbyname", "__error", "pthread_get_stackaddr_np", "pthread_get_stacksize_np", "_NSGetExecutablePath"]
 const ONLY_LINUX = ["__errno_location", "__libc_stack_end", "__sigsetjmp", "sysinfo"]
+# The functions that a program for Windows must not call: the POSIX ones that the C library of Windows does not have, and those that it has with other arguments or other structures (`open` has other flags, `stat` and `readdir`
+# other layouts, `errno` is a function of another name). The code of this package for files, directories, the environment and the clock does not call them for Windows (`overrides/windows.jl` has the wide functions of the C
+# library and those of Windows, in their place), so this is what is left of them if one is called, and a program that calls one is refused when it is made, with the name, as it would be a wrong call at run time otherwise: links and `mmap` (processes and libraries loaded when the program runs have their own code for Windows), and anything that is called by a name that is in it.
+const ONLY_POSIX = ["open", "fopen", "fdopen", "stat", "lstat", "access", "mkdir", "rmdir", "chmod", "ftruncate", "symlink", "readlink", "realpath", "mkstemp", "mkdtemp", "opendir", "readdir", "closedir", "pipe", "waitpid",
+                    "posix_spawn", "posix_spawnp", "posix_spawn_file_actions_init", "posix_spawn_file_actions_destroy", "posix_spawn_file_actions_addopen", "posix_spawn_file_actions_addclose",
+                    "posix_spawn_file_actions_adddup2", "posix_spawn_file_actions_addchdir_np", "mmap", "dlopen", "dlsym", "dlclose", "dlerror", "dladdr", "sysconf", "getpagesize", "getrlimit", "nanosleep",
+                    "clock_gettime", "getentropy", "setenv", "unsetenv", "strerror_r", "getcwd", "chdir", "gethostname", "pthread_self", "utimes"]
 const HOST_FLAGS = ["mmap"]
 
 # a function or a global variable of the module
@@ -248,10 +291,200 @@ function rename_system_symbols!(mod::LLVM.Module, system::Symbol)
     for (from, to) in get(SYSTEM_RENAMES, system, Pair{String,String}[])
         rename_symbol!(mod, from, to)
     end
-    wrong = system === :linux ? ONLY_MACOS : system === :macos ? ONLY_LINUX : String[]
-    found = String[w for w in wrong if named_value(mod, w) !== nothing]
-    system === host_system() || append!(found, String[w for w in HOST_FLAGS if named_value(mod, w) !== nothing]) # (what the host's packages chose for the host's system is right for the host's system)
+    wrong = system === :linux ? ONLY_MACOS : system === :macos ? ONLY_LINUX : system === :windows ? [ONLY_MACOS; ONLY_LINUX; ONLY_POSIX] : String[]
+    # (a declaration that nothing calls is no use of the function: the module can have those of code that was not kept, and they are not linked)
+    used(w) = (v = named_value(mod, w); v !== nothing && (!(v isa LLVM.Function) || LLVM.isdeclaration(v)) && !isempty(collect(LLVM.uses(v)))) # (what the program defines itself is not one that the system has to: see `WINDOWS_LOADER_IR`)
+    found = String[w for w in wrong if used(w)]
+    system === host_system() || append!(found, String[w for w in HOST_FLAGS if used(w)]) # (what the host's packages chose for the host's system is right for the host's system)
     isempty(found) || throw(ArgumentError(string("the program uses ", join(("`$w`" for w in found), ", "), ", which a program for ", system, " does not have, or has other arguments for (the code of the host's system, chosen when a package was compiled)")))
+    return mod
+end
+
+## Windows
+
+# The C library that a program for Windows is linked with, which decides what the program finds of the standard streams and of the functions that print: `:msvcrt`, the one that MinGW-w64 links with (`Mingw_jll`, and any
+# toolchain that gives `msvcrt` as a library), or `:ucrt`, the universal one (a C compiler driver that has `libucrt` where it looks for libraries; what the standard streams and `printf` of it are is said below). It is asked of the
+# toolchain of the target, and of nothing else, so that a toolchain that is given decides it.
+const CRT_PROBES = Dict{String,Symbol}()
+function windows_crt(target::StaticCompiler.StaticTarget)
+    tc = target.toolchain
+    tc isa StaticCompiler.LLDToolchain && return "ucrt" in tc.libs ? :ucrt : :msvcrt
+    (tc === nothing || tc isa StaticCompiler.CCToolchain) || return :msvcrt
+    cc = tc === nothing ? StaticCompiler.clang() : tc.cc
+    triple = StaticCompiler.target_triple(target)
+    return get!(CRT_PROBES, string(cc, " ", triple)) do
+        found = try
+            strip(read(`$cc --target=$triple -print-file-name=libucrt.a`, String))
+        catch
+            ""
+        end
+        isabspath(found) ? :ucrt : :msvcrt # (a library that is not found is said by its name alone)
+    end
+end
+
+# What the code of the packages asks the C library for, with a name that the C library of Windows has not, and that Windows has a function for: it is defined in the program, by that. (The code of this package for the entropy of the system
+# asks Windows for it directly; this is for what some other code asks `getentropy` for.) A function that is not declared is not defined. The universal C library has `printf` and `fprintf` as inline functions of its headers over
+# `__stdio_common_vfprintf`, and not as functions of its own, so for it they are defined here as the headers define them (the `va_list` of Windows x64 is the pointer to the arguments).
+const WINDOWS_LIBC_IR = Dict(
+    "getentropy" => """
+        declare i8 @SystemFunction036(ptr, i32)
+        define linkonce_odr hidden i32 @getentropy(ptr %buffer, i64 %size) {
+          %n = trunc i64 %size to i32
+          %ok = call i8 @SystemFunction036(ptr %buffer, i32 %n)
+          %success = icmp ne i8 %ok, 0
+          %status = select i1 %success, i32 0, i32 -1
+          ret i32 %status
+        }
+        """,
+)
+const WINDOWS_UCRT_IR = Dict(
+    "printf" => """
+        declare void @llvm.va_start.p0(ptr)
+        declare void @llvm.va_end.p0(ptr)
+        declare ptr @__acrt_iob_func(i32)
+        declare i32 @__stdio_common_vfprintf(i64, ptr, ptr, ptr, ptr)
+        define linkonce_odr hidden i32 @printf(ptr %format, ...) {
+          %list = alloca ptr, align 8
+          call void @llvm.va_start.p0(ptr %list)
+          %arguments = load ptr, ptr %list, align 8
+          %stream = call ptr @__acrt_iob_func(i32 1)
+          %status = call i32 @__stdio_common_vfprintf(i64 0, ptr %stream, ptr %format, ptr null, ptr %arguments)
+          call void @llvm.va_end.p0(ptr %list)
+          ret i32 %status
+        }
+        """,
+    "fprintf" => """
+        declare void @llvm.va_start.p0(ptr)
+        declare void @llvm.va_end.p0(ptr)
+        declare i32 @__stdio_common_vfprintf(i64, ptr, ptr, ptr, ptr)
+        define linkonce_odr hidden i32 @fprintf(ptr %stream, ptr %format, ...) {
+          %list = alloca ptr, align 8
+          call void @llvm.va_start.p0(ptr %list)
+          %arguments = load ptr, ptr %list, align 8
+          %status = call i32 @__stdio_common_vfprintf(i64 0, ptr %stream, ptr %format, ptr null, ptr %arguments)
+          call void @llvm.va_end.p0(ptr %list)
+          ret i32 %status
+        }
+        """,
+)
+function define_windows_libc!(mod::LLVM.Module, crt::Symbol = :msvcrt)
+    for (name, ir) in (WINDOWS_LIBC_IR..., (crt === :ucrt ? WINDOWS_UCRT_IR : ())...)
+        v = named_value(mod, name)
+        (v isa LLVM.Function && LLVM.isdeclaration(v)) || continue
+        Runtime.link_ir!(mod, ir)
+    end
+    return mod
+end
+
+# StaticTools, compiled on a Windows host, gets the standard streams from `__acrt_iob_func(i)` of the UCRT (0 is the standard input, 1 the output, 2 the error), which is not a function of the other systems' C
+# libraries. It is made here a function of the module that loads the global of the stream (`stdin`, `stdout`, `stderr`, which the renames and the streams of each system then make what the target has).
+function replace_acrt_streams!(mod::LLVM.Module)
+    haskey(LLVM.functions(mod), "__acrt_iob_func") || return mod
+    old = LLVM.functions(mod)["__acrt_iob_func"]
+    LLVM.isdeclaration(old) || return mod
+    ptr, i32 = LLVM.PointerType(), LLVM.IntType(32)
+    streams = Dict(name => (haskey(LLVM.globals(mod), name) ? LLVM.globals(mod)[name] : LLVM.GlobalVariable(mod, ptr, name)) for name in ("stdin", "stdout", "stderr"))
+    for name in ("stdin", "stdout", "stderr")
+        LLVM.linkage!(streams[name], LLVM.API.LLVMExternalLinkage)
+    end
+    getter = LLVM.Function(mod, "_static_acrt_iob_func", LLVM.FunctionType(ptr, [i32]))
+    LLVM.linkage!(getter, LLVM.API.LLVMInternalLinkage)
+    LLVM.@dispose builder = LLVM.IRBuilder() begin
+        entry = LLVM.BasicBlock(getter, "entry")
+        out, err = LLVM.BasicBlock(getter, "out"), LLVM.BasicBlock(getter, "err")
+        LLVM.position!(builder, LLVM.at_end(entry))
+        index = LLVM.parameters(getter)[1]
+        LLVM.br!(builder, LLVM.icmp!(builder, LLVM.API.LLVMIntEQ, index, LLVM.ConstantInt(i32, 1)), out, err)
+        LLVM.position!(builder, LLVM.at_end(out))
+        LLVM.ret!(builder, LLVM.load!(builder, ptr, streams["stdout"]))
+        # (the standard error for 2, and the standard input for anything else)
+        LLVM.position!(builder, LLVM.at_end(err))
+        is_err = LLVM.icmp!(builder, LLVM.API.LLVMIntEQ, index, LLVM.ConstantInt(i32, 2))
+        LLVM.ret!(builder, LLVM.select!(builder, is_err, LLVM.load!(builder, ptr, streams["stderr"]), LLVM.load!(builder, ptr, streams["stdin"])))
+    end
+    LLVM.replace_uses!(old, getter)
+    LLVM.erase!(old)
+    return mod
+end
+
+# `try` of Julia is `sigsetjmp` and `throw` is `siglongjmp` (in the runtime of this package), which the C library of Windows has not: `_setjmp` of it keeps a buffer of 256 bytes (more than the host's `jmp_buf`, which is
+# the size of the handler that the program has for it) and `longjmp` unwinds the stack by the information that the frames have, and the buffers are not made for that. LLVM has its own: `llvm.eh.sjlj.setjmp`, which
+# keeps where to go in a buffer of five words (the caller keeps the frame in the first and the stack pointer in the third, as `__builtin_setjmp` of C does) and takes the registers as lost (so that what is live is in the
+# frame), and `llvm.eh.sjlj.longjmp`, which goes there with the value 1, which is what a `throw` gives.
+function windows_sjlj!(mod::LLVM.Module, arch::Symbol = :x86_64)
+    arch === :x86_64 || throw(ArgumentError("the exceptions of a program for Windows are made for x86-64 (the register of the frame is `rbp`): not for $arch yet"))
+    ptr, i32 = LLVM.PointerType(), LLVM.IntType(32)
+    intrinsics = Dict{String,LLVM.Function}()
+    intrinsic(name, ret, args) = get!(() -> (haskey(LLVM.functions(mod), name) ? LLVM.functions(mod)[name] : LLVM.Function(mod, name, LLVM.FunctionType(ret, args))), intrinsics, name)
+    for name in ("sigsetjmp", "__sigsetjmp", "siglongjmp", "__siglongjmp", "setjmp", "_setjmp_program", "longjmp")
+        haskey(LLVM.functions(mod), name) || continue
+        old = LLVM.functions(mod)[name]
+        setting = name in ("sigsetjmp", "__sigsetjmp", "setjmp", "_setjmp_program")
+        for use in collect(LLVM.uses(old))
+            call = LLVM.user(use)
+            call isa LLVM.CallBase || continue
+            LLVM.@dispose builder = LLVM.IRBuilder() begin
+                LLVM.position!(builder, LLVM.before(call))
+                buffer = first(LLVM.operands(call)) # (the buffer; the flag for the signal mask, and the value that `siglongjmp` gives, are dropped)
+                if setting
+                    # (the intrinsic keeps where to go, in the second word: the frame register is the first and the stack pointer the third, which the caller keeps. The register itself, which the code of the
+                    # function addresses its frame by, and not `llvm.frameaddress`, which is what `__builtin_setjmp` of C keeps, and on Windows is not the register but 0x80 below it)
+                    stacksave = intrinsic("llvm.stacksave.p0", ptr, LLVM.LLVMType[])
+                    frame_register = LLVM.InlineAsm(LLVM.FunctionType(ptr, LLVM.LLVMType[]), "movq %rbp, \$0", "=r,~{dirflag},~{fpsr},~{flags}", true)
+                    frame = LLVM.call!(builder, LLVM.FunctionType(ptr, LLVM.LLVMType[]), frame_register, LLVM.Value[])
+                    LLVM.alignment!(LLVM.store!(builder, frame, buffer), 8)
+                    stack = LLVM.call!(builder, LLVM.function_type(stacksave), stacksave, LLVM.Value[])
+                    stack_slot = LLVM.gep!(builder, LLVM.IntType(8), buffer, LLVM.Value[LLVM.ConstantInt(LLVM.IntType(64), 16)])
+                    LLVM.alignment!(LLVM.store!(builder, stack, stack_slot), 8)
+                    setjmp = intrinsic("llvm.eh.sjlj.setjmp", i32, [ptr])
+                    replacement = LLVM.call!(builder, LLVM.function_type(setjmp), setjmp, LLVM.Value[buffer])
+                    LLVM.replace_uses!(call, replacement)
+                else
+                    longjmp = intrinsic("llvm.eh.sjlj.longjmp", LLVM.VoidType(), [ptr])
+                    LLVM.call!(builder, LLVM.function_type(longjmp), longjmp, LLVM.Value[buffer])
+                end
+                LLVM.erase!(call)
+            end
+        end
+        isempty(collect(LLVM.uses(old))) && LLVM.erase!(old)
+    end
+    return mod
+end
+
+# The standard streams of the C library of Windows (`msvcrt`, which MinGW-w64 links with) are the elements of an array that `__iob_func()` returns (`stdin`, `stdout` and `stderr` are `&__iob_func()[0]`, `[1]` and `[2]`, each of
+# 48 bytes), and not variables that have the address: where the program has them as the globals of macOS (`__stdoutp`) or of Linux (`stdout`), what it loads from them is the call of a function.
+function define_windows_streams!(mod::LLVM.Module, crt::Symbol = :msvcrt)
+    ptr, i32, i64 = LLVM.PointerType(), LLVM.IntType(32), LLVM.IntType(64)
+    streams = [(name, index) for (name, index) in ("__stdoutp" => 1, "__stderrp" => 2, "__stdinp" => 0, "stdout" => 1, "stderr" => 2, "stdin" => 0) if haskey(LLVM.globals(mod), name)]
+    isempty(streams) && return mod
+    getter = LLVM.Function(mod, "_static_stdstream", LLVM.FunctionType(ptr, [i64]))
+    LLVM.linkage!(getter, LLVM.API.LLVMInternalLinkage)
+    LLVM.@dispose builder = LLVM.IRBuilder() begin
+        LLVM.position!(builder, LLVM.at_end(LLVM.BasicBlock(getter, "entry")))
+        if crt === :ucrt
+            # (the universal C library: `__acrt_iob_func(index)` is the stream)
+            iob = haskey(LLVM.functions(mod), "__acrt_iob_func") ? LLVM.functions(mod)["__acrt_iob_func"] : LLVM.Function(mod, "__acrt_iob_func", LLVM.FunctionType(ptr, [i32]))
+            LLVM.ret!(builder, LLVM.call!(builder, LLVM.function_type(iob), iob, LLVM.Value[LLVM.trunc!(builder, LLVM.parameters(getter)[1], i32)]))
+        else
+            iob = haskey(LLVM.functions(mod), "__iob_func") ? LLVM.functions(mod)["__iob_func"] : LLVM.Function(mod, "__iob_func", LLVM.FunctionType(ptr, LLVM.LLVMType[]))
+            base = LLVM.call!(builder, LLVM.function_type(iob), iob, LLVM.Value[])
+            offset = LLVM.mul!(builder, LLVM.parameters(getter)[1], LLVM.ConstantInt(i64, 48))
+            LLVM.ret!(builder, LLVM.gep!(builder, LLVM.IntType(8), base, LLVM.Value[offset]))
+        end
+    end
+    for (name, index) in streams
+        g = LLVM.globals(mod)[name]
+        for use in collect(LLVM.uses(g))
+            load = LLVM.user(use)
+            load isa LLVM.LoadInst || throw(ArgumentError("the program uses the standard stream `$name` other than by loading it, which a program for Windows can not have: its streams are the elements of an array"))
+            LLVM.@dispose builder = LLVM.IRBuilder() begin
+                LLVM.position!(builder, LLVM.before(load))
+                LLVM.replace_uses!(load, LLVM.call!(builder, LLVM.function_type(getter), getter, LLVM.Value[LLVM.ConstantInt(i64, index)]))
+                LLVM.erase!(load)
+            end
+        end
+        isempty(collect(LLVM.uses(g))) && LLVM.erase!(g)
+    end
     return mod
 end
 
@@ -261,8 +494,8 @@ end
 const WASM_HOST_FUNCTIONS = ["calloc", "malloc", "realloc", "free", "exit", "strlen", "memchr", "memcmp", "memcpy", "memmove", "memset", "write", "fwrite", "fputc", "puts", "printf", "fflush",
                              # files, directories and the environment (Node's `fs`)
                              "__errno_location", "strerror", "open", "close", "fopen", "fdopen", "fclose", "fgetc", "ungetc", "fread", "fseek", "ftell", "stat", "lstat", "access", "mkdir", "rmdir", "unlink",
-                             "rename", "chmod", "getcwd", "chdir", "realpath", "mkstemp", "mkdtemp", "opendir", "readdir", "closedir",
-                             "getenv", "clock_gettime", "getentropy", "nanosleep", "_setjmp",
+                             "rename", "chmod", "utimes", "fileno", "ftruncate", "getcwd", "chdir", "realpath", "mkstemp", "mkdtemp", "opendir", "readdir", "closedir",
+                             "getenv", "environ_at", "clock_gettime", "getentropy", "nanosleep", "_setjmp",
                              # (the system, the time, strings and sorting)
                              "getpid", "gettimeofday", "time", "gmtime_r", "localtime_r", "setenv", "unsetenv", "gethostname", "sysconf", "symlink", "readlink", "strcmp", "strncmp", "qsort", "bsearch",
                              # (the math library: the functions that Math has, and the error and gamma functions)
@@ -890,55 +1123,116 @@ function wasm_stack_top_prologue(builder, mod::LLVM.Module)
     return
 end
 
-## Executables
-
-# the generator of `compile_executable` for a target that is not the host's (it is given the entry point as StaticCompiler's is: `f`, its `types`, the `path` and
-# the `name`), and the same keywords but the ones of the link, which are the target's
-function cross_executable(f::Function, types = (), path::String = pwd(), name = StaticCompiler.fix_name(f);
-                          cross::StaticCompiler.StaticTarget, small::Bool = false, output::Symbol = :executable, filename::String = String(name), demangle = true, also_expose = Tuple{Function,Tuple{DataType}}[],
-                          cc = nothing, cflags = ``, llvm_to_clang = true, kwargs...)
-    funcs = vcat([(f, types)], also_expose)
-    StaticCompiler.check_signature(f, types; kwargs...)
-    # (a function that is called `main` would be a second `main`: its symbol has a prefix, as `executable_kwargs` says)
-    String(name) == "main" && (demangle = false)
-    fn = demangle ? String(name) : "julia_$name"
-    output in (:executable, :object, :llvmir) || throw(ArgumentError("`output` is `:executable`, `:object` or `:llvmir`, not `$(repr(output))`"))
-    # (the code is made for the host with its generic CPU, and has the triple of the target, the `main` that calls the entry point, and the builtins that the target's toolchain needs; the module is then made
-    # for the target, and is object code unless the IR is what is wanted: see `StaticTarget(...; retarget)`)
-    triple = StaticCompiler.target_triple(cross)
-    wasm = triple_system(triple) === :wasm
-    wasm && wasm_code_generator_options()
-    cross = output === :llvmir ? cross : with_llc(cross) # (the IR needs no `llc`)
-    target = codegen_target(cross)
-    prepare = output !== :llvmir
-    made = obj = joinpath(path, "$filename.$triple.$(output === :llvmir ? "ll" : "o")")
-    _, generated = StaticCompiler.generate_obj(funcs, path, filename; demangle, emit_llvm_only = output === :llvmir, main_wrapper = fn, main_prologue = wasm ? wasm_stack_top_prologue : nothing,
-                                               llvm_finalize = mod -> finalize_cross_module!(mod, cross; prepare), kwargs..., target)
-    mv(generated, made; force = true)
-    output === :llvmir && return made
-    output === :object && return joinpath(abspath(path), basename(made))
-    exe = joinpath(path, filename)
-    try
-        objects = String[]
-        if wasm
-            runtime_obj = joinpath(path, "$filename.runtime.$triple.o")
-            emit_wasm_runtime_object(cross, runtime_obj)
-            push!(objects, runtime_obj)
-        end
-        extra = cc === nothing ? `` : (cc isa Cmd ? cc : Cmd([String(cc)]))
-        try
-            exe = cross_link(cross, obj, exe, small, extra; objects)
-        finally
-            foreach(o -> rm(o; force = true), objects)
-        end
-    finally
-        rm(obj; force = true)
+# What a program for Windows does when it starts, before its entry point: its standard streams are put in binary mode. The C library of Windows opens them in text mode, which writes a line feed as a carriage return
+# and a line feed, and reads them as one (and an end of file for control-Z): what `println` writes in Julia is the line feed alone, on every system, and so are the files that a program reads and writes.
+# (`_setmode(descriptor, _O_BINARY)`, which is 0x8000: of the descriptors 0, 1 and 2.)
+function windows_startup_prologue(builder, mod::LLVM.Module)
+    i32 = LLVM.IntType(32)
+    setmode = haskey(LLVM.functions(mod), "_setmode") ? LLVM.functions(mod)["_setmode"] : LLVM.Function(mod, "_setmode", LLVM.FunctionType(i32, [i32, i32]))
+    for descriptor in 0:2
+        LLVM.call!(builder, LLVM.function_type(setmode), setmode, LLVM.Value[LLVM.ConstantInt(i32, descriptor), LLVM.ConstantInt(i32, 0x8000)])
     end
-    return abspath(exe)
+    return
 end
 
-# the generator that `compile_executable` and the others of this package use for a cross target
-function cross_generator(f::Symbol)
-    f === :compile_executable && return cross_executable
-    throw(ArgumentError("`target` is not the host's: only `compile_executable` can make a program for it (not `$f`)"))
+## Executables
+
+# How the flags of the link are chosen: by the toolchain of the target and the system that it is for, and not by the host. A C compiler driver is given the options of its linker (the libraries that the system has apart,
+# `-Wl,` for the linker's own); `lld`, which the toolchain is already given the libraries of, only what makes the program smaller (the stack that a program for Windows has is in the toolchain's flags, see `cross_toolchain`).
+# With `small = true`, what the file has that the program does not need is left out. On macOS, the names of the functions that are not exported (all of those of the program, but its entry point; `-x`): a program does
+# not look at them, and they are 5 to 25 kB; and the segment of the constants and the table of the addresses of functions, which is made read-only when the program starts (`-no_data_const`): it is a page of 16 kB, and a program of
+# a few kilobytes has a few hundred bytes in it. On Linux and Windows, the symbols (`-s`).
+function link_flags(target::StaticCompiler.StaticTarget, small::Bool = false; shared::Bool = false)
+    tc = target.toolchain
+    system = triple_system(StaticCompiler.target_triple(target))
+    (tc === nothing || tc isa StaticCompiler.CCToolchain) || return small ? small_flags(tc, system) : ``
+    if system === :linux
+        return small ? `-lm -ldl -Wl,-s` : `-lm -ldl` # (the math library: its functions, which Julia code calls by name, are in `libm`, which is not linked by default, as it is on macOS)
+    elseif system === :macos
+        # (clang does not find out which linker it has, and so gives it the version of the system with the option that is the old one, `-macosx_version_min`, which the linker of recent versions says has been
+        # renamed, once for each program that is made. With the version of the linker said, it gives the new one, `-platform_version`, which linkers have understood since Xcode 11 (version 520))
+        return small ? `-mlinker-version=900 -Wl,-x -Wl,-no_data_const` : `-mlinker-version=900`
+    elseif system === :windows
+        # (the stack of the main thread is 8 MiB, as it is on Linux and macOS; `advapi32` has the entropy of the system)
+        stack = shared ? `` : `-Wl,--stack,8388608`
+        return small ? `-ladvapi32 $stack -Wl,-s` : `-ladvapi32 $stack`
+    end
+    return ``
+end
+
+# The name of the entry point of an executable: it is called by name from a `main` that the toolchain or the program has, except where a C compiler links the entry point itself (`-e _name` on macOS), so an entry point that is
+# named `main` is a second `main` ("multiple definition of `main`"), which would call itself. Its symbol is then given the prefix `julia_` (`demangle = false`), unless the caller chose.
+function executable_kwargs(args, kwargs::NamedTuple, target::StaticCompiler.StaticTarget)
+    haskey(kwargs, :demangle) && return kwargs
+    tc = target.toolchain
+    llvm_to_clang = get(kwargs, :llvm_to_clang, StaticCompiler.needs_ir(target))
+    entry_itself = StaticCompiler.isapple(target) && (tc === nothing || tc isa StaticCompiler.CCToolchain) && !llvm_to_clang && isnothing(get(target_hooks(target), :main_prologue, nothing))
+    entry_itself && return kwargs
+    funcs = args[1] isa Function ? nothing : args[1]
+    name = funcs === nothing ? (length(args) >= 4 ? args[4] : StaticCompiler.fix_name(args[1])) :
+                               (length(args) >= 3 ? args[3] : StaticCompiler.fix_name(first(first(funcs))))
+    return String(name) == "main" ? merge(kwargs, (; demangle = false)) : kwargs
+end
+
+# What a program for the target is linked with that the program has not made: the runtime of WebAssembly (the functions of the C library that the code generator calls for `setjmp` and `longjmp` have to be in an object
+# of their own: it makes the declarations of them in the module that has the `setjmp`, and the same names in that module are other functions)
+function extra_objects(target::StaticCompiler.StaticTarget, path::AbstractString, filename::AbstractString)
+    triple_system(StaticCompiler.target_triple(target)) === :wasm || return String[]
+    return [emit_wasm_runtime_object(target, joinpath(path, "$filename.runtime.$(StaticCompiler.target_triple(target)).o"))]
+end
+
+# A program for another target than the host's, as IR or as an object, not linked (`output = :llvmir` or `:object`): the code is made as for an executable, with the entry point's `main`, and written next to it as
+# `name.<triple>.ll` or `.o`
+function make_object(f::Function, types, path::String, name; target::StaticCompiler.StaticTarget, output::Symbol, small::Bool = false, filename::String = String(name), demangle = true, also_expose = Tuple{Function,Tuple{DataType}}[], kwargs...)
+    funcs = vcat([(f, types)], also_expose)
+    StaticCompiler.check_signature(f, types; target, kwargs...)
+    String(name) == "main" && (demangle = false)
+    fn = demangle ? String(name) : "julia_$name"
+    triple = StaticCompiler.target_triple(target)
+    made = joinpath(path, "$filename.$triple.$(output === :llvmir ? "ll" : "o")")
+    output === :llvmir || (target = with_llc(target))
+    hooks = target_hooks(target; prepare = output !== :llvmir)
+    _, generated = StaticCompiler.generate_obj(funcs, path, filename; demangle, emit_llvm_only = output === :llvmir, main_wrapper = fn, main_prologue = get(hooks, :main_prologue, nothing),
+                                               llvm_finalize = get(hooks, :llvm_finalize, nothing), kwargs..., target)
+    mv(generated, made; force = true)
+    return output === :llvmir ? made : joinpath(abspath(path), basename(made))
+end
+
+# A toolchain of `lld` that has no sysroot gets that of the artifact that the extensions of StaticCompiler fetch (`Glibc_jll`, `Mingw_jll`), when the program is linked and not when the target is made
+function with_default_sysroot(target::StaticCompiler.StaticTarget)
+    tc = target.toolchain
+    (tc isa StaticCompiler.LLDToolchain && isnothing(tc.sysroot) && tc.flavor in (:gnu, :mingw)) || return target
+    f = tc.flavor === :gnu ? StaticCompiler.glibc_sysroot : StaticCompiler.mingw_sysroot
+    hasmethod(f, Tuple{StaticCompiler.StaticTarget}) || return target # (`link` says what is missing)
+    tc = StaticCompiler.LLDToolchain(tc.flavor, f(target), tc.dynamic_linker, tc.libs, tc.flags, tc.builtins)
+    return StaticCompiler.StaticTarget(target; toolchain = tc)
+end
+
+# the program for the target, linked: StaticCompiler's `compile_executable` with the hooks of the target (see `target_hooks`), the flags of the link that the toolchain takes, and what is linked with it and what follows
+# (the same for the host's own target and for another, which differ in the target and its toolchain)
+function make_executable(args...; target::StaticCompiler.StaticTarget, small::Bool = false, cflags = ``, output::Symbol = :executable, kwargs...)
+    system = triple_system(StaticCompiler.target_triple(target))
+    system === :wasm && wasm_code_generator_options()
+    # (the code generator is only needed where the program is made into objects here: not where the IR goes to a C compiler)
+    ir = get(kwargs, :llvm_to_clang, StaticCompiler.needs_ir(target))
+    ir || (target = with_llc(target))
+    path = length(args) >= 3 ? args[3] : pwd()
+    name = length(args) >= 4 ? args[4] : StaticCompiler.fix_name(args[1])
+    filename = String(get(kwargs, :filename, name))
+    target = with_default_sysroot(target)
+    objects = extra_objects(target, path, filename)
+    try
+        kw = merge(target_hooks(target), executable_kwargs(args, NamedTuple(kwargs), target))
+        exe = try
+            StaticCompiler.compile_executable(args...; kw..., target, cflags = `$(link_flags(target, small)) $cflags $objects`)
+        catch err
+            tc = StaticCompiler.toolchain(target)
+            system === :linux && tc isa StaticCompiler.LLDToolchain && err isa ProcessFailedException && warn_glibc_too_old(tc)
+            rethrow()
+        end
+        system === :wasm && write_wasm_hosts(exe)
+        return exe
+    finally
+        foreach(o -> rm(o; force = true), objects)
+    end
 end

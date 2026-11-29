@@ -228,6 +228,7 @@ end
 # The file of the library that has the function `name` among those that are loaded (the first that the system finds), or
 # `nothing` for one that is of the system or of Julia's runtime, which the lookups of other kinds take care of
 function symbol_owner(name::AbstractString)
+    Sys.iswindows() && return nothing # (no `dlsym` and `dladdr` there: the lookup is left as it is, and the check for what needs the runtime says which function it is)
     default = Sys.isapple() ? Ptr{Cvoid}(typemax(UInt) - 1) : C_NULL # (`RTLD_DEFAULT`: -2 on macOS, 0 on Linux)
     sym = ccall(:dlsym, Ptr{Cvoid}, (Ptr{Cvoid}, Cstring), default, name)
     sym == C_NULL && return nothing
@@ -330,14 +331,42 @@ function loader_ir()
     return LOADER_IR[]
 end
 
+# What the loader asks of the system, for Windows: `LoadLibraryA` and `GetProcAddress` (the paths of libraries are those that they had when compiling, which the system gives to `LoadLibraryA` as they are), and nothing for
+# where the program is: the loader then looks for a library at the path that it had, and not next to the program (`libraries = :bundle` is not made for Windows yet). The loader was compiled for the host, and asks for what the
+# host has (`dlopen`, `readlink` or `_NSGetExecutablePath` for the file of the program): these are defined here, in the program, by what Windows has, or by nothing, so that the program does not need a function that its C library has not.
+const WINDOWS_LOADER_IR = """
+declare ptr @LoadLibraryA(ptr)
+declare ptr @GetProcAddress(ptr, ptr)
+
+@_static_dl_message = private unnamed_addr constant [42 x i8] c"the library or the function was not found\\00"
+
+define linkonce_odr hidden ptr @dlopen(ptr %path, i32 %flags) {
+  %h = call ptr @LoadLibraryA(ptr %path)
+  ret ptr %h
+}
+define linkonce_odr hidden ptr @dlsym(ptr %handle, ptr %name) {
+  %f = call ptr @GetProcAddress(ptr %handle, ptr %name)
+  ret ptr %f
+}
+define linkonce_odr hidden ptr @dlerror() {
+  ret ptr @_static_dl_message
+}
+define linkonce_odr hidden i32 @dladdr(ptr %address, ptr %info) {
+  ret i32 0
+}
+define linkonce_odr hidden i64 @readlink(ptr %path, ptr %buffer, i64 %size) {
+  ret i64 -1
+}
+define linkonce_odr hidden i32 @_NSGetExecutablePath(ptr %buffer, ptr %size) {
+  ret i32 -1
+}
+"""
+
 function link_libraries!(mod::LLVM.Module, plan::LibraryPlan; libraries::Symbol = :system)
     isempty(plan.symbols) && return false
     @debug "Functions of libraries, looked up when the program runs" plan.paths plan.symbols libraries
-    for ir in (library_table_ir(plan, libraries), loader_ir())
-        part = parse(LLVM.Module, ir)
-        LLVM.datalayout!(part, LLVM.datalayout(mod))
-        LLVM.triple!(part, LLVM.triple(mod))
-        LLVM.link!(mod, part)
+    for ir in (library_table_ir(plan, libraries), loader_ir(), (target_windows() ? (WINDOWS_LOADER_IR,) : ())...)
+        link_ir!(mod, ir)
     end
     return true
 end
@@ -514,10 +543,7 @@ function link_blas!(mod::LLVM.Module, names::Vector{String})
     isempty(names) && return false
     lbt, libs = blas_setup(linear_algebra())
     @debug "BLAS through libblastrampoline" lbt libs names
-    blas = parse(LLVM.Module, blas_loader_ir(lbt, libs, names))
-    LLVM.datalayout!(blas, LLVM.datalayout(mod))
-    LLVM.triple!(blas, LLVM.triple(mod))
-    LLVM.link!(mod, blas)
+    link_ir!(mod, blas_loader_ir(lbt, libs, names))
     return true
 end
 

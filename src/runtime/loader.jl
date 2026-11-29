@@ -70,19 +70,7 @@ end
     return
 end
 
-# (a copy of that of the heap: the loader is compiled apart from it, and each is its own module in the program)
-@noinline function out_of_memory()
-    msg = c"Out of memory error"
-    nl = c"\n"
-    GC.@preserve msg nl begin
-        @symbolcall fflush(Ptr{UInt8}(0)::Ptr{UInt8})::Int32 # (what the program wrote is out before the message)
-        n = @symbolcall strlen(pointer(msg)::Ptr{UInt8})::UInt
-        @symbolcall write(Int32(2)::Int32, pointer(msg)::Ptr{UInt8}, n::UInt)::Int # (to the standard error)
-        @symbolcall write(Int32(2)::Int32, pointer(nl)::Ptr{UInt8}, UInt(1)::UInt)::Int
-    end
-    @symbolcall exit(Int32(1)::Int32)::Int32
-    return
-end
+include("out_of_memory.jl") # (the same as the heap has)
 
 # The path of the file that has the table (the program, or the shared library that it is part of) in `buffer`, which has
 # room for `cap` bytes: its length, or 0 if the system doesn't say, or says a path that is not absolute (the name that

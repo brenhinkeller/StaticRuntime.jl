@@ -5,6 +5,10 @@ using StaticCompiler: StaticCompiler
 using GPUCompiler: GPUCompiler
 using LLVM: LLVM
 using InteractiveUtils: subtypes
+# (the libraries of MinGW-w64 that a program for Windows is linked with, which StaticCompiler's extension for them fetches for any host, when both of these are loaded: it is what
+# `cross_target("x86_64-w64-mingw32")` uses, and a Windows host's own programs)
+using Mingw_jll: Mingw_jll
+using Pkg: Pkg
 # StaticCompiler's own entry points (and `@device_override`) are replaced by ones of ours that use our method table
 @reexport using StaticCompiler: StaticTarget
 @reexport using StaticTools
@@ -15,7 +19,7 @@ include("registry.jl")
 
 # The runtime that is linked into programs (a module of its own), our method table, and our LLVM passes
 include("runtime/runtime.jl")
-using .Runtime: link_runtime!, UnsupportedCodeError, target_system, target_arch, target_macos, target_choice, with_target, TARGET_SYSTEM, TARGET_ARCH, TARGET_CROSS
+using .Runtime: link_runtime!, UnsupportedCodeError, target_system, target_arch, target_macos, target_windows, target_wasm, target_choice, target_value, with_target, TARGET_SYSTEM, TARGET_ARCH, TARGET_CROSS
 include("method_table.jl")   # our method table, `@device_override`, and the parameters of our compilations
 include("extensions.jl")     # functions that package extensions add methods to (Makie)
 include("llvm/tags.jl")      # the type tags of the objects that a program allocates
@@ -27,6 +31,7 @@ include("overrides/graphemes.jl")   # grapheme breaks (`graphemes`, `titlecase`)
 include("overrides/collections.jl") # vector literals, tuples, `prod`, `splice!`, `unsafe_wrap`, `Dict` of pairs
 include("overrides/system.jl")     # time, `sleep`, locks, `exit` and `atexit`, libraries
 include("overrides/io.jl")         # streams of libc, files, and `IOContext`
+include("overrides/windows.jl")    # what files, directories, the environment and the system are on Windows
 include("overrides/printing.jl")   # print, println, show, display, sprint, repr, and color
 include("overrides/symbols.jl")    # Symbols that are made when the program runs
 include("overrides/objectid.jl")   # objectid, so that a struct can be the key of a Dict
@@ -35,6 +40,7 @@ include("overrides/deepcopy.jl")   # deepcopy of any struct
 include("overrides/bignum.jl")     # BigInt and BigFloat
 include("overrides/regex.jl")      # Regex
 include("overrides/filesystem.jl") # The file system, the environment, the process
+include("overrides/paths.jl")      # the paths of a program made on a Windows host
 include("overrides/process.jl")    # Starting other programs: run, success, read of a Cmd
 include("overrides/logging.jl")    # @warn, @info and @error, to the standard error
 include("overrides/gc.jl")         # The garbage collector, from the program, and finalizers
@@ -93,7 +99,7 @@ function default_gc()
         n = tryparse(Int, setting)
         return n === nothing ? parse(Bool, setting) : n
     end
-    return Sys.isapple() || Sys.islinux() ? :auto : false
+    return Sys.isapple() || Sys.islinux() || Sys.iswindows() ? :auto : false
 end
 
 # Whether the program is optimized once more after it is linked (`optimize = true`: the pipeline `O2` of the optimizer,
@@ -105,40 +111,6 @@ default_optimize() = get(ENV, "STATIC_RUNTIME_OPTIMIZE", "false") in ("true", "1
 # needs it), or a number of allocations (the collector is always in, and runs that often)
 check_gc(gc) = (gc isa Bool || gc === :auto || gc isa Integer) ||
     throw(ArgumentError("`gc` is `true`, `false`, `:auto`, or a number of allocations, not `$(repr(gc))`"))
-
-# The math library: on Linux its functions (`erfc`, which Julia code calls by name, see `runtime/libraries.jl`) are in
-# `libm`, which is not linked by default, as it is on macOS (where it is part of libSystem).
-#
-# With `small = true`, what the file has that the program does not need is left out. On macOS, the names of the
-# functions that are not exported (all of those of the program, but its entry point; `-x`): a program does not look at
-# them, and they are 5 to 25 kB; and the segment of the constants and the table of the addresses of functions, which is
-# made read-only when the program starts (`-no_data_const`): it is a page of 16 kB, and a program of a few kilobytes has
-# a few hundred bytes in it. On Linux, the symbols (`-s`: not tried yet).
-function default_cflags(small::Bool = false)
-    Sys.islinux() && return small ? `-lm -ldl -Wl,-s` : `-lm -ldl`
-    if Sys.isapple()
-        # (clang does not find out which linker it has, and so gives it the version of the system with the option that
-        # is the old one, `-macosx_version_min`, which the linker of recent versions says has been renamed, once for
-        # each program that is made. With the version of the linker said, it gives the new one, `-platform_version`,
-        # which linkers have understood since Xcode 11 (version 520))
-        return small ? `-mlinker-version=900 -Wl,-x -Wl,-no_data_const` : `-mlinker-version=900`
-    end
-    return ``
-end
-
-# The name of the entry point of an executable: except on macOS (where it is the entry point itself, `-e _name`),
-# StaticCompiler links it with a C wrapper whose `main` calls it by its name, so an entry point that is named `main` is a
-# second `main` ("multiple definition of `main`"), which would call itself. Its symbol is then given the prefix `julia_`
-# (`demangle = false`), unless the caller chose.
-function executable_kwargs(args, kwargs::NamedTuple)
-    haskey(kwargs, :demangle) && return kwargs
-    wrapped = !Sys.isapple() || get(kwargs, :llvm_to_clang, Sys.iswindows())
-    wrapped || return kwargs
-    funcs = args[1] isa Function ? nothing : args[1]
-    name = funcs === nothing ? (length(args) >= 4 ? args[4] : StaticCompiler.fix_name(args[1])) :
-                               (length(args) >= 3 ? args[3] : StaticCompiler.fix_name(first(first(funcs))))
-    return String(name) == "main" ? merge(kwargs, (; demangle = false)) : kwargs
-end
 
 # The target: the host, as StaticCompiler's own default, but, on macOS, with a version in the triple. StaticCompiler's
 # triple for it has none (`aarch64-apple-darwin`), so the object files have no "platform load command", which says what
@@ -206,16 +178,16 @@ for f in (:compile_executable, :compile_shlib, :static_code_typed, :static_llvm_
         function $f(args...; method_table = method_table, params = nothing, strict::Bool = true, stub_errors::Bool = true, allow = (), gc = default_gc(), target = default_target(),
                     libraries::Symbol = :system, small::Bool = false, optimize::Bool = default_optimize(), strip::Bool = true, llvm_postprocess = nothing, inspect_llvm = nothing, kwargs...)
             libraries in (:system, :bundle) || throw(ArgumentError("`libraries` is `:system` or `:bundle`, not `$(repr(libraries))`"))
-            # (a target that is not the host's: the code is made for the host and the last steps are the target's, see cross.jl)
             target = resolve_target(target)
-            cross = is_cross(target) ? target : nothing
-            cross === nothing || (target = default_target())
-            # (`output = :object` or `:llvmir` is made by the same steps as for another target, with the host's)
-            if cross === nothing && get(kwargs, :output, :executable) !== :executable
-                cross = cross_target(StaticCompiler.target_triple(target))
-            end
-            # (the code for another target does not use what only the host's CPU has)
-            cross === nothing || (target = generic_host_target())
+            $(f === :compile_executable ? :(output = get(kwargs, :output, :executable)) : :(output = :executable))
+            output in (:executable, :object, :llvmir) || throw(ArgumentError("`output` is `:executable`, `:object` or `:llvmir`, not `$(repr(output))`"))
+            # (another system or architecture than the host's: the code is made for the host and the last steps are the target's, see cross.jl. Only a program is made for it, and not what looks at the code or a library)
+            is_foreign(target) && $(QuoteNode(f)) !== :compile_executable && throw(ArgumentError("`target` is not the host's: only `compile_executable` can make a program for it (not `$($(QuoteNode(f)))`)"))
+            # (`output = :object` or `:llvmir` is made by the same steps as for another target, with the host's: the code of the generic CPU)
+            output === :executable || is_cross(target) || (target = cross_target(StaticCompiler.target_triple(target)))
+            # (the code for a target that is made by retargeting does not use what only the host's CPU has)
+            made_for = target
+            is_cross(target) && (target = generic_host_target())
             check_gc(gc)
             register_custom_deepcopy!() # (this can change the registry, which the compilation takes a copy of when it starts)
             explicit_params = params
@@ -227,15 +199,19 @@ for f in (:compile_executable, :compile_shlib, :static_code_typed, :static_llvm_
             # (`inspect_llvm`, for the tests: a function that is given the module as it is before the runtime is linked
             # to it, and does not change it; see `input_dependent_cases` in testing.jl)
             postprocess = ours ? (mod -> (comp = compilation(); report_registered_dispatch(comp); inspect_llvm === nothing || inspect_llvm(mod); started = time(); linked = link_runtime!(mod; strict, stub_errors, allow, gc, libraries, optimize, strip, bounded = $(f in (:compile_executable, :static_llvm_module)), cfunctions = comp.closures.cfunction_roots, libraries_used = comp.libraries, known_objects = vcat(comp.objects.keyed_objects, collect(Any, keys(comp.slots.scan_cache)))); trace_on() && trace("linking the runtime (and embedding the constants): ", round(time() - started; digits = 1), " s"); linked)) : llvm_postprocess
-            result, c = with_cross_target(cross) do
+            result, c = with_target_of(made_for) do
             compile_passes(; strict) do c
                 job_params = explicit_params === nothing ? OverridesParams(c) : explicit_params
                 entry_args = rooted_arguments(c, args)
                 $(f in (:compile_executable, :compile_shlib) ?
                     :(length(args) >= 2 && args[1] isa Function && args[2] isa Tuple && early_entry_check(c, args, entry_args; method_table, params = job_params, target)) : :nothing)
-                Base.invokelatest(cross === nothing ? StaticCompiler.$f : cross_generator($(QuoteNode(f))), entry_args...; method_table, params = job_params, target, llvm_postprocess = postprocess, strip = !ours && strip,
-                                  $(f === :compile_executable ? :((cross === nothing ? executable_kwargs(args, merge((; cflags = default_cflags(small)), NamedTuple(kwargs))) : merge((; cross, small), NamedTuple(kwargs)))...) :
-                                    f === :compile_shlib ? :((cross === nothing ? merge((; cflags = default_cflags(small)), NamedTuple(kwargs)) : merge((; cross, small), NamedTuple(kwargs)))...) : :(NamedTuple(kwargs)...)))
+                $(f === :compile_executable ?
+                    :(Base.invokelatest(output === :executable ? make_executable : make_object, entry_args...; method_table, params = job_params, target = made_for, llvm_postprocess = postprocess, strip = !ours && strip,
+                                        small, NamedTuple(kwargs)...)) :
+                  f === :compile_shlib ?
+                    :(Base.invokelatest(StaticCompiler.compile_shlib, entry_args...; method_table, params = job_params, target = made_for, llvm_postprocess = postprocess, strip = !ours && strip,
+                                        merge(target_hooks(made_for), (; cflags = link_flags(made_for, small; shared = true)), NamedTuple(kwargs))...)) :
+                    :(Base.invokelatest(StaticCompiler.$f, entry_args...; method_table, params = job_params, target = made_for, llvm_postprocess = postprocess, strip = !ours && strip, NamedTuple(kwargs)...)))
             end
             end
             $(f in (:compile_executable, :compile_shlib) ? :(libraries === :bundle && result isa AbstractString && Runtime.bundle_libraries(result, c.libraries[])) : :nothing)

@@ -11,6 +11,43 @@ import StaticTools: printf # (to add a method)
 
 printf(io::LibcStream, fmt, args...) = printf(filepointer(io), fmt, args...)
 
+# StaticTools, when it is compiled on Windows, calls `__stdio_common_vfprintf` of the UCRT (what the headers of Windows
+# do), which no other target has, and the C library that a program for Windows is linked with (`msvcrt`) does not either. A
+# call of the variadic `printf` and `fprintf` of the C library of the target is what the program needs on every target
+# (it is what StaticTools does on the other hosts, so these methods are the same code for them).
+@generated function c_printf(fmt::Ptr{UInt8}, args::Vararg{StaticTools.CArgument, N}) where {N}
+    params = join((", $(StaticTools.llvmtype(T)) %a$i" for (i, T) in enumerate(args)))
+    ir = """
+    declare i32 @printf(i8* noalias nocapture, ...)
+
+    define i32 @main(i8* %fmt$params) #0 {
+    entry:
+      %status = call i32 (i8*, ...) @printf(i8* %fmt$params)
+      ret i32 %status
+    }
+
+    attributes #0 = { alwaysinline nounwind ssp uwtable }
+    """
+    return :(Base.llvmcall(($ir, "main"), Int32, Tuple{Ptr{UInt8}, $(args...)}, fmt, args...))
+end
+@generated function c_fprintf(fp::Ptr{StaticTools.FILE}, fmt::Ptr{UInt8}, args::Vararg{StaticTools.CArgument, N}) where {N}
+    params = join((", $(StaticTools.llvmtype(T)) %a$i" for (i, T) in enumerate(args)))
+    ir = """
+    declare i32 @fprintf(i8* noalias nocapture, i8*, ...)
+
+    define i32 @main(i8* %fp, i8* %fmt$params) #0 {
+    entry:
+      %status = call i32 (i8*, i8*, ...) @fprintf(i8* %fp, i8* %fmt$params)
+      ret i32 %status
+    }
+
+    attributes #0 = { alwaysinline nounwind ssp uwtable }
+    """
+    return :(Base.llvmcall(($ir, "main"), Int32, Tuple{Ptr{StaticTools.FILE}, Ptr{UInt8}, $(args...)}, fp, fmt, args...))
+end
+@device_override StaticTools.printf_raw(fmt::Ptr{UInt8}, args::Vararg{StaticTools.CArgument, N}) where {N} = c_printf(fmt, args...)
+@device_override StaticTools.fprintf_raw(fp::Ptr{StaticTools.FILE}, fmt::Ptr{UInt8}, args::Vararg{StaticTools.CArgument, N}) where {N} = c_fprintf(fp, fmt, args...)
+
 ## `print`, `println` and `show` without an `IO` write to the standard output. In Base they use
 ## `stdout`, Base's global.
 ##

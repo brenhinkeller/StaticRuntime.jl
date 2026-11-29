@@ -2,6 +2,38 @@
 # that are only known then, and what a call that no method fits says. The answers for the types of the binary are made
 # when compiling, as tables.
 
+# The types (`kinds` of objects) that are in the binary, as `(address, object)` sorted by address, of those that `keep` takes
+function embedded_types(e; kinds = (DataType,), keep = Returns(true))
+    found = Tuple{UInt,Any}[]
+    for (addr, g) in e.globals
+        g === nothing && continue
+        object_type(addr) in kinds || continue
+        T = unsafe_pointer_to_objref(Ptr{Cvoid}(addr))
+        keep(T) && push!(found, (addr, T))
+    end
+    return sort!(found; by = first)
+end
+
+# How Julia shows a type (`show`, by the host's function, as for a type that is a constant), or `nothing` if it can't
+function type_text(T)
+    host_string = getfield(parentmodule(@__MODULE__), :host_string)
+    return try Base.invokelatest(host_string, show, T)::String catch; nothing end
+end
+
+# Private constant C strings in the module, named `prefix1`, `prefix2`, ...: the globals
+function private_strings!(mod::LLVM.Module, prefix::AbstractString, texts)
+    i8 = LLVM.Int8Type()
+    names = LLVM.Constant[]
+    for (k, text) in enumerate(texts)
+        bytes = Vector{UInt8}(codeunits(text)); push!(bytes, 0x00)
+        g = LLVM.GlobalVariable(mod, LLVM.ArrayType(i8, length(bytes)), string(prefix, k))
+        LLVM.initializer!(g, LLVM.ConstantDataArray(i8, bytes))
+        LLVM.constant!(g, true); LLVM.linkage!(g, LLVM.API.LLVMPrivateLinkage)
+        push!(names, g)
+    end
+    return names
+end
+
 # A call that has no method to run (`Core.throw_methoderror(f, args...)`: what union splitting leaves when the types
 # that were split on were all of them) aborts the program, and does not look at its arguments. The function and the
 # types in them are not needed, then: where the arguments are put (a frame on the stack), the addresses of objects are
@@ -128,28 +160,16 @@ function define_exception_names!(e)
     mod = e.mod
     fns = LLVM.functions(mod)
     any(n -> haskey(fns, n), ("ijl_throw", "ijl_rethrow", "ijl_rethrow_other")) || return
-    host_string = getfield(parentmodule(@__MODULE__), :host_string)
     found = Tuple{UInt,String,Bool}[]
-    for (addr, g) in e.globals
-        g === nothing && continue
-        object_type(addr) === DataType || continue
-        T = unsafe_pointer_to_objref(Ptr{Cvoid}(addr))
-        (T isa DataType && T <: Exception) || continue
-        text = try Base.invokelatest(host_string, show, T)::String catch; continue end
+    for (addr, T) in embedded_types(e; keep = T -> T isa DataType && T <: Exception)
+        text = type_text(T)
+        text === nothing && continue
         inspect = isconcretetype(T) && fieldcount(T) >= 1 && !Base.allocatedinline(fieldtype(T, 1))
         push!(found, (addr, text, inspect))
     end
-    sort!(found; by = first)
     ptrT, i64, i8 = LLVM.PointerType(), LLVM.Int64Type(), LLVM.Int8Type()
     n = length(found)
-    names = LLVM.Constant[]
-    for (k, (_, text, _)) in enumerate(found)
-        bytes = Vector{UInt8}(codeunits(text)); push!(bytes, 0x00)
-        g = LLVM.GlobalVariable(mod, LLVM.ArrayType(i8, length(bytes)), "static_exception_text_$k")
-        LLVM.initializer!(g, LLVM.ConstantDataArray(i8, bytes))
-        LLVM.constant!(g, true); LLVM.linkage!(g, LLVM.API.LLVMPrivateLinkage)
-        push!(names, g)
-    end
+    names = private_strings!(mod, "static_exception_text_", (text for (_, text, _) in found))
     m = max(n, 1) # (an array of no elements is not one that a global has)
     count_g = LLVM.GlobalVariable(mod, i64, "static_exception_count")
     LLVM.initializer!(count_g, LLVM.ConstantInt(Int64(n))); LLVM.constant!(count_g, true)
@@ -262,14 +282,7 @@ function define_subtype!(e, queries::Vector{UInt}) # (e::ObjectEmbedder, which i
     haskey(LLVM.functions(mod), "ijl_subtype") && LLVM.isdeclaration(LLVM.functions(mod)["ijl_subtype"]) || return
     fn = LLVM.functions(mod)["ijl_subtype"]
     # the concrete types that are in the binary
-    concrete = Tuple{UInt,DataType}[]
-    for (addr, g) in e.globals
-        g === nothing && continue
-        object_type(addr) === DataType || continue
-        T = unsafe_pointer_to_objref(Ptr{Cvoid}(addr))
-        T isa DataType && isconcretetype(T) && push!(concrete, (addr, T))
-    end
-    sort!(concrete; by = first)
+    concrete = embedded_types(e; keep = T -> T isa DataType && isconcretetype(T))
     # (a type that was asked about but is not in the binary is left for the exit at the end)
     asked = [(addr, unsafe_pointer_to_objref(Ptr{Cvoid}(addr))) for addr in queries if get(e.globals, addr, nothing) !== nothing]
     LLVM.linkage!(fn, LLVM.API.LLVMLinkOnceODRLinkage)
@@ -359,14 +372,7 @@ function define_subtype_table!(e)
     mod = e.mod
     haskey(LLVM.functions(mod), "ijl_subtype") && LLVM.isdeclaration(LLVM.functions(mod)["ijl_subtype"]) || return
     fn = LLVM.functions(mod)["ijl_subtype"]
-    found = Tuple{UInt,Any}[]
-    for (addr, g) in e.globals
-        g === nothing && continue
-        K = object_type(addr)
-        (K === DataType || K === Union || K === UnionAll || K === Core.TypeofBottom) || continue
-        push!(found, (addr, unsafe_pointer_to_objref(Ptr{Cvoid}(addr))))
-    end
-    sort!(found; by = first)
+    found = embedded_types(e; kinds = (DataType, Union, UnionAll, Core.TypeofBottom))
     n = length(found)
     rowbytes = (n + 7) >> 3
     bits = zeros(UInt8, n * rowbytes)
@@ -437,26 +443,14 @@ function define_type_name_table!(e)
     mod = e.mod
     haskey(LLVM.functions(mod), "static_type_name") && LLVM.isdeclaration(LLVM.functions(mod)["static_type_name"]) || return
     fn = LLVM.functions(mod)["static_type_name"]
-    host_string = getfield(parentmodule(@__MODULE__), :host_string)
     found = Tuple{UInt,String}[]
-    for (addr, g) in e.globals
-        g === nothing && continue
-        object_type(addr) === DataType || continue
-        T = unsafe_pointer_to_objref(Ptr{Cvoid}(addr))
-        text = try Base.invokelatest(host_string, show, T)::String catch; continue end
-        push!(found, (addr, text))
+    for (addr, T) in embedded_types(e)
+        text = type_text(T)
+        text === nothing || push!(found, (addr, text))
     end
-    sort!(found; by = first)
     ptrT, i64, i8 = LLVM.PointerType(), LLVM.Int64Type(), LLVM.Int8Type()
     n = length(found)
-    names = LLVM.Constant[]
-    for (k, (_, text)) in enumerate(found)
-        bytes = Vector{UInt8}(codeunits(text)); push!(bytes, 0x00)
-        g = LLVM.GlobalVariable(mod, LLVM.ArrayType(i8, length(bytes)), "static_type_name_$k")
-        LLVM.initializer!(g, LLVM.ConstantDataArray(i8, bytes))
-        LLVM.constant!(g, true); LLVM.linkage!(g, LLVM.API.LLVMPrivateLinkage)
-        push!(names, g)
-    end
+    names = private_strings!(mod, "static_type_name_", (text for (_, text) in found))
     types_t, names_t = LLVM.ArrayType(ptrT, n), LLVM.ArrayType(ptrT, n)
     types_g = LLVM.GlobalVariable(mod, types_t, "static_type_name_types")
     LLVM.initializer!(types_g, LLVM.ConstantArray(ptrT, LLVM.Constant[embed_ref!(e, addr) for (addr, _) in found]))

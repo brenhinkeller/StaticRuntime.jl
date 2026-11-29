@@ -30,6 +30,16 @@ function constant_cstring(g)
     return String(bytes[1:something(findfirst(==(0x00), bytes), length(bytes) + 1) - 1])
 end
 
+# The module that `ir` (text) is, given the data layout and the triple of `mod`, linked into it (which consumes it); `adjust!(part)` can change it first
+function link_ir!(mod::LLVM.Module, ir::AbstractString; adjust! = identity)
+    part = parse(LLVM.Module, ir)
+    LLVM.datalayout!(part, LLVM.datalayout(mod))
+    LLVM.triple!(part, LLVM.triple(mod))
+    adjust!(part)
+    LLVM.link!(mod, part)
+    return mod
+end
+
 # The function `name` of the module, declared (with the type `ftype`) if the module does not have it yet
 function declare!(mod::LLVM.Module, name::AbstractString, ftype::LLVM.FunctionType)
     fns = LLVM.functions(mod)
@@ -89,7 +99,32 @@ function link_runtime!(mod::LLVM.Module; kwargs...)
     end
 end
 
+# Julia on a Windows host makes `try` a call of `ijl_setjmp(buf)` (the function of its own runtime), where on the other systems it is `sigsetjmp(buf, 0)`, which is what the handlers of the runtime of this package are made for (a `throw` is
+# `siglongjmp`). The call is made the one that the other hosts have; the same buffer, and the value of it is the same (0, and what `throw` gives).
+function rename_julia_setjmp!(mod::LLVM.Module)
+    for name in ("ijl_setjmp", "jl_setjmp")
+        haskey(LLVM.functions(mod), name) || continue
+        old = LLVM.functions(mod)[name]
+        ptr, i32 = LLVM.PointerType(), LLVM.IntType(32)
+        sigsetjmp = haskey(LLVM.functions(mod), "sigsetjmp") ? LLVM.functions(mod)["sigsetjmp"] : LLVM.Function(mod, "sigsetjmp", LLVM.FunctionType(i32, [ptr, i32]))
+        push!(LLVM.function_attributes(sigsetjmp), LLVM.EnumAttribute("returns_twice"))
+        for use in collect(LLVM.uses(old))
+            call = LLVM.user(use)
+            call isa LLVM.CallBase || continue
+            LLVM.@dispose builder = LLVM.IRBuilder() begin
+                LLVM.position!(builder, LLVM.before(call))
+                replacement = LLVM.call!(builder, LLVM.function_type(sigsetjmp), sigsetjmp, LLVM.Value[first(LLVM.operands(call)), LLVM.ConstantInt(i32, 0)])
+                LLVM.replace_uses!(call, replacement)
+                LLVM.erase!(call)
+            end
+        end
+        isempty(collect(LLVM.uses(old))) && LLVM.erase!(old)
+    end
+    return mod
+end
+
 function link_runtime_resolving!(mod::LLVM.Module; strict::Bool = true, stub_errors::Bool = true, allow = (), gc = Sys.isapple() || Sys.islinux() ? :auto : false, libraries::Symbol = :system, bounded::Bool = false, optimize::Bool = false, cfunctions::AbstractVector{CFunctionRoot} = CFunctionRoot[], libraries_used::Base.RefValue{LibraryPlan} = Ref(LibraryPlan()), strip::Bool = false, known_objects::AbstractVector = Any[])
+    rename_julia_setjmp!(mod)
     link_cfunctions!(mod, cfunctions) && run!(GlobalDCEPass(), mod)
     blas = resolve_blas_lookups!(mod) # (before what they are given is embedded)
     library_plan = resolve_library_lookups!(mod; libraries)
@@ -135,10 +170,7 @@ function link_runtime_resolving!(mod::LLVM.Module; strict::Bool = true, stub_err
     linked = !isempty(needed)
     if linked
         well_known_object!(e, "jl_nothing", nothing) # (the shim refers to it, from the task)
-        shim = parse(LLVM.Module, shim_ir())
-        LLVM.datalayout!(shim, LLVM.datalayout(mod))
-        LLVM.triple!(shim, LLVM.triple(mod))
-        LLVM.link!(mod, shim) # consumes `shim`
+        link_ir!(mod, shim_ir())
         # (the tags that the shim writes, of `Float32` and of the types that have no small tag, are the addresses of the
         # types in this process: the objects of the types that the code compares them with are in the binary, so they
         # are the numbers of those)

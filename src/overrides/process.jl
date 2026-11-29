@@ -7,7 +7,7 @@
 # stderr, append)`: to a file, to `devnull`, to `stdout`/`stderr`/`stdin` of the program. What is not: a pipe from a command to
 # another (`pipeline(a, b)`, `a & b`), `run(cmd; wait = false)`, a stream that is not one of those as a redirect, `open(cmd)`,
 # `eachline(cmd)`, and a program that is started with `detach`, `cpus`, `uid` or `gid` (these are not looked at). A command that
-# can not be started (not found, not executable) throws a `SystemError`, where Base's is an `IOError`.
+# can not be started (not found, not executable) throws a `SystemError`, where Base's is an `IOError`. On Windows the same is done with `_wspawnvp` of the C library (see `windows_spawn_and_wait`).
 
 # the flags of `open`, as the system has them
 @inline spawn_o_creat() = target_choice(0x200, 0x40)
@@ -28,6 +28,9 @@ function spawn_environ()
 end
 
 spawn_error(cmd::Base.Cmd, what::AbstractString, code::Integer) = throw(SystemError(string(what, " ", join(cmd.exec, ' ')), Int(code)))
+
+# The number of a `RawFD` (a primitive type of 32 bits in Julia 1.14, a struct with a field `fd` before: `reinterpret` is of both)
+rawfd_int(fd::RawFD) = reinterpret(Int32, fd)
 
 # `cmd`, and the redirects of it: the file descriptors and what they are made to be, innermost first (the order that they are made
 # in): `pipeline(cmd, stdout = a, stderr = b)` is `CmdRedirect(CmdRedirect(cmd, a, 1), b, 2)`
@@ -69,7 +72,7 @@ function spawn_redirect!(actions::Ptr{Cvoid}, fd::Int, handle)
     elseif handle isa StaticIO{:stderr}
         spawn_action_dup!(actions, 2, fd)
     elseif handle isa Base.RawFD
-        spawn_action_dup!(actions, Int(handle.fd), fd)
+        spawn_action_dup!(actions, Int(rawfd_int(handle)), fd)
     else
         error("a redirect of a command to a stream that is not a file, `devnull`, `stdin`, `stdout` or `stderr` is not supported in a compiled program")
     end
@@ -80,6 +83,7 @@ end
 # as Base's `read` has it), and is the second value. The first is the `Process` that Base has for a command that has ended (the
 # status is in `exitcode` and `termsignal`), which is what `ProcessFailedException` holds.
 function spawn_and_wait(cmds::Base.AbstractCmd, capture::Bool)
+    target_windows() && return windows_spawn_and_wait(cmds, capture)
     cmd, redirect_fds, redirect_handles = spawn_parts(cmds)
     isempty(cmd.exec) && throw(ArgumentError("cannot spawn an empty command"))
     # (what the program has written is out before what the other writes)
@@ -166,6 +170,170 @@ function spawn_and_wait(cmds::Base.AbstractCmd, capture::Bool)
         proc.exitcode = 0
         proc.termsignal = st & 0x7f
     end
+    return proc, out
+end
+
+## Windows: `_wspawnvp` of the C library, which is given the arguments as one command line (so each is quoted, as `CommandLineToArgvW` and the C library read it back) and the file descriptors that the program has
+## for the standard streams: the redirects are made on those of this program, and put back after the start (`_dup`, `_dup2`); what the program writes to its standard output is read from a pipe (`_pipe`) while it runs, and the status
+## is that of `_cwait`. The commands are those of the other systems (the `exec`, `env`, `dir` and redirects of a `Cmd`), and the same are not supported.
+
+# one argument of the command line: as it is if it has no space, tab or quote; else in quotes, where the backslashes that come before a quote (or the end) are doubled
+function windows_quote_argument(arg::String)
+    isempty(arg) && return "\"\""
+    plain = true
+    for b in codeunits(arg)
+        (b == UInt8(' ') || b == UInt8('\t') || b == UInt8('\n') || b == UInt8('\v') || b == UInt8('"')) && (plain = false)
+    end
+    plain && return arg
+    out = UInt8[UInt8('"')]
+    slashes = 0
+    for b in codeunits(arg)
+        if b == UInt8('\\')
+            slashes += 1
+            push!(out, b)
+        elseif b == UInt8('"')
+            for _ in 0:slashes
+                push!(out, UInt8('\\'))
+            end
+            push!(out, b)
+            slashes = 0
+        else
+            slashes = 0
+            push!(out, b)
+        end
+    end
+    for _ in 1:slashes
+        push!(out, UInt8('\\'))
+    end
+    push!(out, UInt8('"'))
+    return String(out)
+end
+
+# the flags of `_wopen` for a redirect to a file: `_O_BINARY` (0x8000) and, to write, `_O_WRONLY` (1), `_O_CREAT` (0x100) and `_O_TRUNC` (0x200) or `_O_APPEND` (8)
+windows_redirect_flags(fd::Int, append::Bool) = fd == 0 ? Int32(0x8000) : Int32(0x8000 | 0x1 | 0x100 | (append ? 0x8 : 0x200))
+
+function windows_redirect_open(path::String, flags::Int32)
+    w = wide_cstring(path)
+    fd = GC.@preserve w @symbolcall _wopen(pointer(w)::Ptr{UInt16}, flags::Int32, Int32(0x180)::Int32)::Int32
+    fd < 0 && throw(SystemError(string("open ", path), Int(unsafe_load(windows_errno_pointer()))))
+    return fd
+end
+
+# the descriptor `fd` is made to be a copy of the descriptor `from` (after `saved[fd + 1]` is what it was)
+function windows_dup_onto!(saved::Vector{Int32}, from::Int32, fd::Int)
+    saved[fd + 1] < 0 && (saved[fd + 1] = @symbolcall _dup(Int32(fd)::Int32)::Int32)
+    @symbolcall _dup2(from::Int32, Int32(fd)::Int32)::Int32
+    return nothing
+end
+
+# the descriptor `fd` is made to be what `handle` is (after `saved[fd + 1]` is what it was)
+function windows_redirect!(saved::Vector{Int32}, fd::Int, handle)
+    saved[fd + 1] < 0 && (saved[fd + 1] = @symbolcall _dup(Int32(fd)::Int32)::Int32)
+    from = Int32(-1)
+    if handle isa Base.FileRedirect
+        from = windows_redirect_open(handle.filename, windows_redirect_flags(fd, handle.append))
+    elseif handle isa Base.DevNull
+        from = windows_redirect_open("NUL", windows_redirect_flags(fd, true))
+    elseif handle isa StaticIO{:stdin}
+        @symbolcall _dup2(Int32(0)::Int32, Int32(fd)::Int32)::Int32
+    elseif handle isa StaticIO{:stdout}
+        @symbolcall _dup2(Int32(1)::Int32, Int32(fd)::Int32)::Int32
+    elseif handle isa StaticIO{:stderr}
+        @symbolcall _dup2(Int32(2)::Int32, Int32(fd)::Int32)::Int32
+    elseif handle isa Base.RawFD
+        @symbolcall _dup2(rawfd_int(handle)::Int32, Int32(fd)::Int32)::Int32
+    else
+        error("a redirect of a command to a stream that is not a file, `devnull`, `stdin`, `stdout` or `stderr` is not supported in a compiled program")
+    end
+    if from >= 0
+        @symbolcall _dup2(from::Int32, Int32(fd)::Int32)::Int32
+        @symbolcall _close(from::Int32)::Int32
+    end
+    return nothing
+end
+
+function windows_spawn_and_wait(cmds::Base.AbstractCmd, capture::Bool)
+    cmd, redirect_fds, redirect_handles = spawn_parts(cmds)
+    isempty(cmd.exec) && throw(ArgumentError("cannot spawn an empty command"))
+    @symbolcall fflush(Ptr{UInt8}(0)::Ptr{UInt8})::Int32 # (what the program has written is out before what the other writes)
+    exec = cmd.exec
+    file = wide_cstring(exec[1])
+    wargs = Vector{Vector{UInt16}}(undef, length(exec))
+    for i in eachindex(exec)
+        wargs[i] = wide_cstring(windows_quote_argument(String(exec[i])))
+    end
+    argv = Vector{Ptr{UInt16}}(undef, length(exec) + 1)
+    for i in eachindex(exec)
+        argv[i] = pointer(wargs[i])
+    end
+    argv[end] = Ptr{UInt16}(0)
+    env = cmd.env
+    wenv = Vector{Vector{UInt16}}(undef, env === nothing ? 0 : length(env))
+    envp = Vector{Ptr{UInt16}}(undef, env === nothing ? 0 : length(env) + 1)
+    if env !== nothing
+        for i in eachindex(env)
+            wenv[i] = wide_cstring(env[i])
+            envp[i] = pointer(wenv[i])
+        end
+        envp[end] = Ptr{UInt16}(0)
+    end
+    saved = Int32[-1, -1, -1]
+    pipefds = Int32[-1, -1]
+    out = UInt8[]
+    handle = 0
+    previous = isempty(cmd.dir) ? "" : windows_pwd()
+    try
+        if capture
+            r = GC.@preserve pipefds @symbolcall _pipe(pointer(pipefds)::Ptr{Int32}, UInt32(65536)::UInt32, Int32(0x8000)::Int32)::Int32
+            r == 0 || throw(SystemError("pipe", Int(unsafe_load(windows_errno_pointer()))))
+            windows_redirect!(saved, 0, Base.devnull)
+            windows_dup_onto!(saved, pipefds[2], 1)
+        end
+        for i in eachindex(redirect_fds)
+            windows_redirect!(saved, redirect_fds[i], redirect_handles[i])
+        end
+        isempty(cmd.dir) || win_chdir(cmd.dir) == 0 || throw(SystemError(string("chdir ", cmd.dir), Int(unsafe_load(windows_errno_pointer()))))
+        GC.@preserve file wargs argv wenv envp begin
+            if env === nothing
+                handle = @symbolcall _wspawnvp(Int32(1)::Int32, pointer(file)::Ptr{UInt16}, pointer(argv)::Ptr{Ptr{UInt16}})::Int
+            else
+                handle = @symbolcall _wspawnvpe(Int32(1)::Int32, pointer(file)::Ptr{UInt16}, pointer(argv)::Ptr{Ptr{UInt16}}, pointer(envp)::Ptr{Ptr{UInt16}})::Int
+            end
+        end
+        if handle == -1
+            code = Int(unsafe_load(windows_errno_pointer()))
+            spawn_error(cmd, "could not spawn", code)
+        end
+    finally
+        # what the program has for its standard streams, as it was
+        for fd in 0:2
+            if saved[fd + 1] >= 0
+                @symbolcall _dup2(saved[fd + 1]::Int32, Int32(fd)::Int32)::Int32
+                @symbolcall _close(saved[fd + 1]::Int32)::Int32
+            end
+        end
+        isempty(cmd.dir) || win_chdir(previous)
+        if pipefds[2] >= 0
+            @symbolcall _close(pipefds[2]::Int32)::Int32 # (so that the end of what it writes is the end of the file)
+            pipefds[2] = Int32(-1)
+        end
+        (handle <= 0 && pipefds[1] >= 0) && @symbolcall _close(pipefds[1]::Int32)::Int32 # (it was not started)
+    end
+    if capture
+        buf = Vector{UInt8}(undef, 4096)
+        while true
+            n = GC.@preserve buf @symbolcall _read(pipefds[1]::Int32, pointer(buf)::Ptr{UInt8}, UInt32(4096)::UInt32)::Int32
+            n <= 0 && break
+            append!(out, view(buf, 1:Int(n)))
+        end
+        @symbolcall _close(pipefds[1]::Int32)::Int32
+    end
+    status = Int32[0]
+    r = GC.@preserve status @symbolcall _cwait(pointer(status)::Ptr{Int32}, handle::Int, Int32(0)::Int32)::Int
+    r == -1 && spawn_error(cmd, "could not wait for", Int(unsafe_load(windows_errno_pointer())))
+    proc = Base.Process(cmd, Ptr{Cvoid}(0), Task[])
+    proc.exitcode = Int64(reinterpret(UInt32, status[1]))
+    proc.termsignal = 0
     return proc, out
 end
 

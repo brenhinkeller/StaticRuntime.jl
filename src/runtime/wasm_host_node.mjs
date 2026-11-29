@@ -9,7 +9,7 @@ const wasmPath = process.env.STATIC_RUNTIME_WASM || path.join(path.dirname(here)
 const sleepCell = new Int32Array(new SharedArrayBuffer(4));
 const platform = {
   fs, os,
-  process: { env: process.env, pid: process.pid, cwd: () => process.cwd(), chdir: (d) => process.chdir(d), hrtime: { bigint: () => process.hrtime.bigint() }, onExit: (f) => process.on('exit', f) },
+  process: { platform: process.platform, env: process.env, pid: process.pid, cwd: () => process.cwd(), chdir: (d) => process.chdir(d), hrtime: { bigint: () => process.hrtime.bigint() }, onExit: (f) => process.on('exit', f) },
   sleep: (ms) => { Atomics.wait(sleepCell, 0, 0, ms); },
 };
 process.exitCode = runProgram(platform, fs.readFileSync(wasmPath), [wasmPath, ...process.argv.slice(2)]);

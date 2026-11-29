@@ -12,4 +12,4 @@ include("support.jl")
 include("programs.jl")
 include("check.jl") # (`run_program`: what a program prints and its exit status)
 
-@testset verbose=true "Cross-compilation, run here" include_timed("here.jl")
+@testset verbose=true "Cross-compilation" include_timed("here.jl")

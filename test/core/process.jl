@@ -16,6 +16,7 @@
         "signal"              => () -> (try run(`sh -c "kill -9 \$\$"`) catch e; e isa ProcessFailedException && println(e.procs[1].termsignal, " ", e.procs[1].exitcode) end; 0),
         "devnull"             => () -> (run(pipeline(`echo hidden`, stdout = devnull)); run(pipeline(`sh -c "echo hidden >&2"`, stderr = devnull)); println("done"); 0),
         "stderr to stdout"    => () -> (run(pipeline(`sh -c "echo e >&2; echo o"`, stderr = stdout)); 0),
+        "stdout to a descriptor" => () -> (run(pipeline(`echo to a descriptor`, stdout = Base.RawFD(1))); run(pipeline(`sh -c "echo e >&2"`, stderr = Base.RawFD(1))); 0),
         "stdout to a file"    => () -> (f = tempname(); run(pipeline(`echo one`, stdout = f)); run(pipeline(`echo two`, stdout = f, append = true)); print(read(f, String)); rm(f); 0),
         "stdin from a file"   => () -> (f = tempname(); write(f, "from a file\n"); run(pipeline(f, `cat`)); run(pipeline(`cat`, stdin = f)); rm(f); 0),
         "dir"                 => () -> (println(read(Cmd(`pwd`, dir = "/"), String)); 0),

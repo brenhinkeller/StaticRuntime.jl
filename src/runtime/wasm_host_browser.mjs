@@ -100,6 +100,12 @@ class MemoryFS {
     if (pos == null) rec.pos = end;
     return bytes.length;
   }
+  ftruncateSync(fd, length) {
+    const rec = this.fds.get(fd); if (!rec) throw fail('EBADF', 'ftruncate');
+    const n = rec.node, len = Number(length);
+    if (len > n.data.length) { const grown = new Uint8Array(len); grown.set(n.data.subarray(0, n.size)); n.data = grown; } else if (len > n.size) n.data.fill(0, n.size, len);
+    n.size = len; n.mtime = Date.now();
+  }
   fstatSync(fd) { const rec = this.fds.get(fd); if (!rec) throw fail('EBADF', 'fstat'); return this.stats(rec.node); }
   statSync(path) { return this.stats(this.existing(path)); }
   lstatSync(path) { return this.stats(this.existing(path, false)); }
@@ -136,6 +142,7 @@ class MemoryFS {
     if (to.node && to.node.type === 'dir' && (from.node.type !== 'dir' || to.node.entries.size > 0)) throw fail(from.node.type === 'dir' ? 'ENOTEMPTY' : 'EISDIR', b);
     from.parent.entries.delete(from.name); to.parent.entries.set(to.name, from.node);
   }
+  utimesSync(path, atime, mtime) { this.existing(path).mtime = Number(mtime) * 1000; }
   chmodSync(path, mode) { this.existing(path).mode = Number(mode) & 0o7777; }
   realpathSync(path) { const r = this.lookup(path); if (!r.node) throw fail('ENOENT', path); return '/' + r.parts.join('/'); }
   symlinkSync(target, path) {

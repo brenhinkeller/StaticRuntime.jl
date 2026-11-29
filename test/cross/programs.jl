@@ -3,7 +3,7 @@
 
 module CrossPrograms
 
-using StaticRuntime, LinearAlgebra
+using StaticRuntime, LinearAlgebra, Random
 
 add_dispatch_candidates!(Int8, Int16, Int32, Int64, Int128, UInt8, UInt16, UInt32, UInt64, UInt128, Float16, Float32, Float64, String, Char, Symbol, Bool, Nothing, Missing)
 opaque(x::Int) = x + Int(time_ns() >> 63) # (a number that the compiler does not know: the top bit of the clock is zero)
@@ -31,9 +31,13 @@ const PROGRAMS = [
     "vectors"     => () -> (v = UInt8[(i * 37) % 251 for i in 1:opaque(1000)]; h = UInt32(0); for b in v; h = (h << 5 | h >> 27) ⊻ UInt32(b); end; println(sum(Int, v), " ", h, " ", round(sum(abs2, Float64.(v) ./ 7); digits = 6), " ", maximum(v), " ", count(>(100), v)); 0),
     "linear algebra" => () -> (A = [4.0 3 2; 6 3 opaque(1.0); 2 1 5]; b = [1.0, 2, 3]; S = [4.0 2 1; 2 5 3; 1 3 6]; r(x) = round.(x; digits = 9) .+ 0.0;
                                println(r(A \ b), " ", r(inv(A)), " ", round(det(A); digits = 9), " ", r(cholesky(S) \ b), " ", r(A * S), " ", r(A' * b), " ", round(dot(b, A * b); digits = 9), " ", round(norm(A); digits = 9)); 0),
+    "file utilities" => () -> (d = mktempdir(); f = joinpath(d, "t.txt"); touch(f); println(isfile(f), " ", filesize(f), " ", isreadable(f), iswritable(f)); open(f, "w") do io; print(io, "hello world"); end; open(f, "r+") do io; truncate(io, 5); end; println(read(f, String), " ", filesize(f)); println(isreadable(joinpath(d, "nope")), iswritable(joinpath(d, "nope"))); cd(d) do; println(isfile("t.txt")); end; touch(f); println(mtime(f) > 1.0e9); n = 0; for (k, v) in ENV; n += 1; end; println(n > 0, " ", length(ENV) == n, " ", length(gethostname()) > 0); rm(d; recursive = true); 0),
+    "random"      => () -> (rng = Xoshiro(42); println(rand(rng), " ", rand(rng, 1:100), " ", randn(rng) < 10); Random.seed!(7); println(rand(1:1000), " ", length(randstring(5))); Random.seed!(); println(0.0 <= rand() < 1.0, " ", rand(RandomDevice(), UInt8) >= 0x00); 0),
     "directory"   => () -> (d = mktempdir(); write(joinpath(d, "b"), "1"); write(joinpath(d, "a"), "2"); println(readdir(d)); rm(d; recursive = true); 0),
     "environment" => () -> (println(get(ENV, "STATIC_RUNTIME_CROSS_NO_SUCH_VARIABLE", "unset")); 0),
-    "process"     => () -> (run(`echo from a process`); println(success(`true`), success(`false`)); 0),
+    # (`echo`, `true` and `false` are not programs on Windows: `cmd /c` is, and writes a carriage return as well, which `strip` takes away)
+    "process"     => () -> (say = StaticRuntime.target_windows() ? `cmd /c echo from a process` : `echo from a process`; run(pipeline(say; stdout = devnull)); println(strip(read(say, String)));
+                            println(success(StaticRuntime.target_windows() ? `cmd /c exit 0` : `true`), success(StaticRuntime.target_windows() ? `cmd /c exit 1` : `false`)); 0),
 ]
 
 # the ones that the tests make: a program of each kind, which takes a few seconds for each target
@@ -62,13 +66,22 @@ function build_programs(target, outdir::AbstractString; programs = PROGRAMS, rec
         try
             Base.invokelatest(compile_executable, main, entry, dir, string(nameof(main)); target, filename = "exe")
         catch e
-            e isa ArgumentError || rethrow()
-            push!(refused, name => first(split(e.msg, '\n')))
+            # (a program that uses what the host's packages have for the host's system, which another target has not, is refused with a message; so is one that needs the Julia runtime, on a host whose code for it is not that of the other hosts)
+            (e isa ArgumentError || e isa StaticRuntime.UnsupportedCodeError) || rethrow()
+            push!(refused, name => (e isa ArgumentError ? first(split(e.msg, '\n')) : join(first(filter(!isempty, split(sprint(showerror, e), '\n')), 6), " ")))
             rm(dir; recursive = true)
             continue
         end
         if record
-            native = Base.invokelatest(compile_executable, main, entry, mktempdir(), string(nameof(main)); filename = "native")
+            # (the native program is what the others are compared with: a host that can not make it has nothing to compare the program for another target with)
+            native = try
+                Base.invokelatest(compile_executable, main, entry, mktempdir(), string(nameof(main)); filename = "native")
+            catch e
+                (e isa ArgumentError || e isa StaticRuntime.UnsupportedCodeError) || rethrow()
+                push!(refused, name => string("no program of this host to compare it with: ", first(split(e isa ArgumentError ? e.msg : sprint(showerror, e), '\n'))))
+                rm(dir; recursive = true)
+                continue
+            end
             out, err = joinpath(dir, "stdout"), joinpath(dir, "stderr")
             p = run(ignorestatus(pipeline(`$native`; stdout = out, stderr = err)))
             write(joinpath(dir, "status"), string(p.exitcode))

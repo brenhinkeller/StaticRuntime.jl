@@ -195,7 +195,7 @@ mutable struct HeapNode; v::Int; next::Union{HeapNode,Nothing}; end
             HEAP_SINK[] = Int[] # (so that the last one is garbage too)
             GC.gc()
             # (`s` is printed, so that the loop is not dead code: the allocations are what this is about, and the compiler may remove a loop that has no result)
-            printf(c"%d %d %d %ld\n", gc_collections() > 0, gc_heap_bytes() < 64 << 20, gc_live_bytes() < 1 << 20, s)
+            printf(c"%d %d %d %lld\n", gc_collections() > 0, gc_heap_bytes() < 64 << 20, gc_live_bytes() < 1 << 20, s)
             return 0
         end
         total = 3_000_000 * 3_000_001 ÷ 2

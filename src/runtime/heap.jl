@@ -171,18 +171,7 @@ else
     @noinline stack_size() = rlimit_stack_size()
 end
 
-@noinline function out_of_memory()
-    msg = c"Out of memory error"
-    nl = c"\n"
-    GC.@preserve msg nl begin
-        @symbolcall fflush(Ptr{UInt8}(0)::Ptr{UInt8})::Int32 # (what the program wrote is out before the message)
-        n = @symbolcall strlen(pointer(msg)::Ptr{UInt8})::UInt
-        @symbolcall write(Int32(2)::Int32, pointer(msg)::Ptr{UInt8}, n::UInt)::Int # (to the standard error)
-        @symbolcall write(Int32(2)::Int32, pointer(nl)::Ptr{UInt8}, UInt(1)::UInt)::Int
-    end
-    @symbolcall exit(Int32(1)::Int32)::Int32
-    return nothing
-end
+include("out_of_memory.jl")
 
 @inline function zero_words(p::UInt, nbytes::UInt)
     i = 0
@@ -1009,7 +998,8 @@ end
     if scan_stack
         # the registers are saved in the state (a buffer in memory that is not the stack), and the stack is from here to
         # the base
-        buffer = state() + (S_REGS - 1) * 8
+        # (16-byte aligned: the `_setjmp` of Windows keeps `xmm6` to `xmm15` with `movaps`, which faults on an address that is not. It is the last 512 bytes of the state, which is 2048 bytes)
+        buffer = (state() + (S_REGS - 1) * 8 + 15) & ~UInt(15)
         save_registers(buffer)
         scan(buffer, buffer + 512)
         scan(stack_pointer(), stack_base()) # (the base of the stack of the thread that is collecting, where that is known: a library may be called from other threads than that of the first allocation)

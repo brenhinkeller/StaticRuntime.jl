@@ -29,7 +29,7 @@ end
 case_call(f, isolate::Bool) = isolate ? Expr(:macrocall, Base.var"@noinline", nothing, :($f())) : :($f())
 
 # a `main(argc, argv)` that prints `as_int(f())`
-make_main(f; isolate::Bool = false) = define_main(:static_main_, Any[:(printf(c"%ld\n", $as_int($(case_call(f, isolate)))))])
+make_main(f; isolate::Bool = false) = define_main(:static_main_, Any[:(printf(c"%lld\n", $as_int($(case_call(f, isolate)))))])
 
 """
     static_result(f; kwargs...) -> Int
@@ -93,16 +93,37 @@ Base.CoreLogging.catch_exceptions(l::NoDepwarnLogger) = Base.CoreLogging.catch_e
 Base.CoreLogging.handle_message(l::NoDepwarnLogger, args...; kwargs...) = Base.CoreLogging.handle_message(l.inner, args...; kwargs...)
 without_depwarns(f) = Base.CoreLogging.with_logger(f, NoDepwarnLogger(Base.CoreLogging.current_logger()))
 
+# On Windows what the C library writes to its descriptors 1 and 2 (the streams `STDOUT` and `STDERR` of a program, and `printf`) is not what `redirect_stdout` of Julia has: it moves the handles of the process, which the C library
+# does not read again. The descriptors are made the files too (as the same file, so that the order of what is written by Julia and by the C library is kept), while `f` runs. Elsewhere `redirect_stdout` is `dup2` of the descriptors.
+function with_crt_redirect(f, out_io, err_io)
+    Sys.iswindows() || return f()
+    Libc.flush_cstdio()
+    saved_out, saved_err = ccall(:_dup, Cint, (Cint,), 1), ccall(:_dup, Cint, (Cint,), 2)
+    ccall(:_dup2, Cint, (Cint, Cint), rawfd_int(Base.fd(out_io)), 1)
+    ccall(:_dup2, Cint, (Cint, Cint), rawfd_int(Base.fd(err_io)), 2)
+    try
+        return f()
+    finally
+        Libc.flush_cstdio()
+        ccall(:_dup2, Cint, (Cint, Cint), saved_out, 1)
+        ccall(:_dup2, Cint, (Cint, Cint), saved_err, 2)
+        ccall(:_close, Cint, (Cint,), saved_out)
+        ccall(:_close, Cint, (Cint,), saved_err)
+    end
+end
+
 function expected_output(f)
     out_path, out_io = mktemp()
     err_path, err_io = mktemp()
     result = try
         redirect_stdout(out_io) do
             redirect_stderr(err_io) do
-                r = without_depwarns(f)
-                flush(stdout); flush(stderr)
-                Libc.flush_cstdio() # what was written with the streams of libc
-                r
+                with_crt_redirect(out_io, err_io) do
+                    r = without_depwarns(f)
+                    flush(stdout); flush(stderr)
+                    Libc.flush_cstdio() # what was written with the streams of libc
+                    r
+                end
             end
         end
     finally
@@ -158,7 +179,7 @@ end
 function make_batch_main(fs; isolate::Bool = false)
     body = Any[]
     for (i, f) in enumerate(fs)
-        push!(body, :(printf(c"@@case %ld@@\n", $i)), :(printf($STDERR, c"@@case %ld@@\n", $i)), :(printf(c"%ld\n", $as_int($(case_call(f, isolate))))))
+        push!(body, :(printf(c"@@case %lld@@\n", $i)), :(printf($STDERR, c"@@case %lld@@\n", $i)), :(printf(c"%lld\n", $as_int($(case_call(f, isolate))))))
     end
     return define_main(:static_batch_, body)
 end
@@ -171,12 +192,14 @@ function expected_batch(fs)
     try
         redirect_stdout(out_io) do
             redirect_stderr(err_io) do
-                for (i, f) in enumerate(fs)
-                    print(stdout, "@@case ", i, "@@\n"); print(stderr, "@@case ", i, "@@\n")
-                    r = without_depwarns(f)
-                    print(stdout, as_int(r), "\n")
-                    flush(stdout); flush(stderr)
-                    Libc.flush_cstdio() # what was written with the streams of libc
+                with_crt_redirect(out_io, err_io) do
+                    for (i, f) in enumerate(fs)
+                        print(stdout, "@@case ", i, "@@\n"); print(stderr, "@@case ", i, "@@\n")
+                        r = without_depwarns(f)
+                        print(stdout, as_int(r), "\n")
+                        flush(stdout); flush(stderr)
+                        Libc.flush_cstdio() # what was written with the streams of libc
+                    end
                 end
             end
         end

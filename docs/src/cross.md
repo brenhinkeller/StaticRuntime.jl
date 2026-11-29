@@ -29,6 +29,15 @@ ensure_artifact_installed("LLVM_full", meta, toml; platform = Platform("x86_64",
 ENV["STATIC_RUNTIME_CROSS_CLANG"] = joinpath(artifact_path(Base.SHA1(meta["git-tree-sha1"])), "tools", "clang")
 ```
 
+### The host's own target and the others are made the same way
+
+The program for the host's own target and the one for another go through the same call, StaticCompiler's `compile_executable` (or `generate_obj` for `output = :object` or `:llvmir`), with what a target needs of the program given as its hooks
+(`llvm_finalize`, the module when it is complete, and `main_prologue`, what `main` does first: `target_hooks` in `src/cross.jl`). They depend on the system that the target is for and on nothing about the host, and not on how it is linked, so
+they are the same where a C compiler driver links the program (the IR goes to it, which is what the host's own target on Windows has) and where `lld` does. What differs is the `target` and its toolchain: `StaticTarget(triple; toolchain = ...)`
+with a [`CCToolchain`](https://tshort.github.io/StaticCompiler.jl/dev/api/#StaticCompiler.CCToolchain) or an [`LLDToolchain`](https://tshort.github.io/StaticCompiler.jl/dev/api/#StaticCompiler.LLDToolchain), for any of them. The flags of the link (the libraries, the stack, what makes a program smaller) are chosen by the toolchain
+and the system (`link_flags`), and the libraries of a toolchain that was not given a `sysroot` are those of `Glibc_jll` and `Mingw_jll` where they are loaded (`StaticCompiler.link` looks for them when the program is linked, not when
+the target is made).
+
 ## Linux
 
 A program for Linux needs the C library of the target to link with. `sysroot` is a directory with the `lib` of a glibc (`crt1.o`, `libc.so`, `libm.so`, ...), and the program is linked with the `lld` that Julia has, so nothing but the C library has to be found. The `Glibc_jll` artifact for the platform is one, and can be fetched for any host:
@@ -66,7 +75,46 @@ The code generator for the architecture has to be there too: Julia's LLVM has th
 
 ## Windows
 
-StaticCompiler.jl links a program for Windows (`StaticCompiler.LLDToolchain(:mingw)`, with the MinGW-w64 libraries that `StaticCompiler.mingw_sysroot` fetches with `using Mingw_jll, Pkg`), but the runtime of this package has no Windows support yet: the programs of this package are not made for it.
+`target = "x86_64-w64-mingw32"` makes a program for 64-bit Windows, from any host, and on Windows itself (where the programs that are made without a `target` are made this way too). The program is linked by the `lld` that Julia has, with the libraries of
+MinGW-w64 (`Mingw_jll`, fetched for any host, when the program is linked: IR and objects need none) and the C library of Windows that they link with, `msvcrt`; it is an `.exe` that needs no DLL but the system's. A program for the runtime of
+MSVC (`x86_64-pc-windows-msvc`) is refused. The architecture is x86-64 (the code for the host has to be made by a code generator for it, as for any other target: see above).
+
+**What it has, so far:** programs that print, that catch errors, that allocate and have the collector, that read the clock (`time_ns`, `time`), the arguments of the command line, **files, directories and the environment**, and that use the numbers of 128 bits and of
+`Float16` that the C library of Windows has no functions for (the program has them). How it is different from the other systems:
+
+* **Exceptions.** `try` and `throw` are LLVM's `llvm.eh.sjlj.setjmp` and `llvm.eh.sjlj.longjmp`, with a buffer of five words (the frame register, where to go, and the stack pointer), and not `sigsetjmp` and `siglongjmp`, which Windows has not (its `_setjmp`
+  keeps 256 bytes, which the handler of a program is not, and its `longjmp` unwinds by the information of the frames).
+* **The standard streams** are what `__iob_func()` of the C library has, and not the global variables that macOS and Linux have; and they are **binary** (`_setmode`) before the program starts, so that a line feed that a program writes is not turned into a
+  carriage return and a line feed, as it is not in Julia.
+* **The collector** asks the system for the stack of the thread (`GetCurrentThreadStackLimits`); the registers are saved by `_setjmp` of the C library. The stack of the main thread is 8 MiB, as it is on Linux and macOS (the linker's own is smaller).
+* **The clock** is the performance counter (`QueryPerformanceCounter`) and the file time of the system (`GetSystemTimePreciseAsFileTime`); `sleep` is `Sleep`, and the entropy of the system is `SystemFunction036`.
+* **Paths are UTF-8 in Julia**, and what the C library of Windows takes by default is the code page of the system: the functions that take a path are the wide ones (`_wfopen`, `_wopen`, `_wstat64`, `_wmkdir`, `_wunlink`, `_wgetcwd`, ...), given UTF-16 (`wide_cstring` in
+  `src/overrides/windows.jl`), so a file can have any name.
+* **Files** are streams of the C library, **binary** (the mode of `fopen` and the flags of `open` have `b` and `_O_BINARY`), with offsets of 64 bits (`_ftelli64`, `_fseeki64`: `ftell` and `fseek` take a `long`, which is 32 bits on Windows). **`rename`** (and so `mv`)
+  replaces what is there, and works from one volume to another, as Julia's (`MoveFileExW`); **directories** are read with `FindFirstFileW`; **`stat`** is `_wstat64` (the blocks and the size of a block are made up as libuv makes them, the number of links and the
+  times are the system's, and there are no links: `lstat` is `stat`); **`realpath`** is the full path of a file that is there (`GetFullPathNameW`); **temporary names** are made of the system's entropy and made new (`O_EXCL`); **`ENV`** is `_wgetenv` and `_wputenv_s`
+  (a variable that is set to nothing is removed); and **`chmod`** is whether the file can be written, which is all that Windows has of a mode.
+* **Small calls of the file system** are made for it as well: `touch` (`_wutime64`), `isreadable`, `iswritable` and `isexecutable` (`_waccess`; Windows has no mode for executing, so a file that is there is one, as libuv has it), `truncate` of a file (`_chsize_s`), `cd(f, dir)`, `gethostname` (`GetComputerNameW`), and going through `ENV` (the block of `GetEnvironmentStringsW`, with the names in upper case, as Julia has them on Windows).
+* **Processes** (`run`, `success`, `read` of a command, with `pipeline(cmd; stdin, stdout, stderr)`, `setenv` and `dir`) are made with `_wspawnvp` of the C library: each argument is quoted as `CommandLineToArgvW` reads it back, the redirects are made on the program's own standard streams (`_dup2`) and put back after the start, what the command writes is read from a pipe (`_pipe`) while it runs, and the status is that of `_cwait`. A command is a program that Windows has: `echo` is a function of `cmd`, so it is `cmd /c echo`.
+* **Libraries opened when the program runs** (`Libdl.dlopen`, `dlsym`, `dlclose`, and the functions of libraries that a program calls, which the loader of the runtime opens the first time that one is needed) are `LoadLibraryW`, `GetProcAddress` and `FreeLibrary`. A library is looked for at the path that it had when the program was compiled (`libraries = :bundle`, which puts them next to the program, is not made for Windows yet). **The entropy of the system** (`rand()`, `RandomDevice`, `uuid4`) is `SystemFunction036`.
+* **The numbers of `errno`** are those of the C library of Windows (`ENOTEMPTY` is 41, where Linux has 39 and macOS 66), and an error of one of Windows's own functions (`GetLastError()`) is turned into the `errno` that the C library would have (`windows_errno`).
+* **The paths are POSIX ones**, whatever the host is: `joinpath("/tmp", "a")` is `/tmp/a` (Windows takes `/` as well as `\\`, and a path that starts with a drive letter and a separator is absolute). Base chooses the separator and the meaning of a drive when it is compiled, for the host's system; on a Windows host `src/overrides/paths.jl` gives a program the paths that Base has on the other hosts, so a program for Linux or WebAssembly that is made on Windows joins its paths as one made anywhere else does.
+
+**What it has not, yet:** pipes between commands (`pipeline(a, b)`), links (`symlink` and `readlink` need a privilege), loading libraries when the program runs, `mmap`, locks, ownership and permissions other than whether a file can be written, and paths that are longer than 260
+characters (they need the prefix `\\?\`). A program that uses them is refused when it is made, with the functions that it uses (`ONLY_POSIX` in `src/cross.jl`). Shared libraries (`compile_shlib`) are not made for Windows. The code page of the console is not
+changed: text that is not ASCII is written as UTF-8, which a console shows as it is set to.
+
+**What has been checked.** The programs are made, linked (against the libraries of MinGW-w64, so every function that they call is one that the libraries have) and, on a Mac, the IR and the code that LLVM makes for the exceptions are looked at; the tests
+(`test/core/target.jl`, "A program for Windows") check the IR on any host. That the programs run is checked in CI, on Windows (`.github/workflows/cross.yml`: the programs of `test/cross/programs.jl` that Windows is not refused for are made on every kind of host and
+run on a Windows machine): that is the one thing here that has not been run by the person who wrote it, as there was no Windows machine to run it on.
+
+### Which C library a program for Windows has
+
+A program for Windows is linked with MinGW-w64's `msvcrt` (the `LLDToolchain(:mingw)` that `cross_target` makes, with the libraries of `Mingw_jll`), or with whatever C library a toolchain that is given has: the universal C library (`libucrt`) is found
+in a C compiler driver by asking it (`clang -print-file-name=libucrt.a`), and an `LLDToolchain` has it if `"ucrt"` is in its `libs`. The two have the standard streams differently (`__iob_func()[i]` and `__acrt_iob_func(i)`) and `printf` is inline in the
+headers of the universal one, so the program is given what its C library has not: the streams, and `printf` and `fprintf` over `__stdio_common_vfprintf`. The program for `msvcrt` is the one that is tested; the other is made the same way, and not run yet.
+
+On a Windows host, the host's own target is made by `StaticCompiler`'s default: the IR is given to the host's `clang` (`Clang_jll`), which links it. `target = cross_target("x86_64-w64-mingw32")`, or `StaticTarget(...; toolchain = LLDToolchain(:mingw))`, makes it with `lld` and the libraries of `Mingw_jll`, as it is made on every other host.
 
 ## WebAssembly
 
@@ -103,10 +151,11 @@ The program runs to its end where `run` is called, so in a page it belongs in a 
 
 | host | target | state |
 |:-----|:-------|:------|
-| macOS, AArch64 | `x86_64-apple-macosx...` | works, with the `llc` above; the programs run with Rosetta (all 21 programs of `test/cross/programs.jl`, files, directories, processes and the collector among them, in a local run of the tests) |
-| macOS, AArch64 | `aarch64-apple-macosx...`, `aarch64-unknown-linux-gnu`, `x86_64-unknown-linux-gnu` | made and linked (21 programs) by `lld` with a glibc sysroot (Linux: with the `llc` above for x86-64), and by Apple's linker for macOS; the Linux ones are run in CI on a Linux machine of the architecture (`cross.yml`) |
+| macOS, AArch64 | `x86_64-apple-macosx...` | works, with the `llc` above; the programs run with Rosetta (all 23 programs of `test/cross/programs.jl`, files, directories, processes and the collector among them, in a local run of the tests) |
+| macOS, AArch64 | `aarch64-apple-macosx...`, `aarch64-unknown-linux-gnu`, `x86_64-unknown-linux-gnu` | made and linked (23 programs) by `lld` with a glibc sysroot (Linux: with the `llc` above for x86-64), and by Apple's linker for macOS; the Linux ones are run in CI on a Linux machine of the architecture (`cross.yml`) |
 | Linux, x86-64 and AArch64 | Linux and macOS of the architecture | made in CI (macOS with a downloaded SDK), and run on a machine of the target: Linux on both architectures, macOS on Intel and on Apple Silicon |
-| any | `wasm64-unknown-unknown` | works, with Node.js 24 or later; 19 of the 21 programs of `test/cross/programs.jl` do what the native ones do, exceptions, files and the collector included (the others use processes, or vectors of `Float16`) |
+| any | `wasm64-unknown-unknown` | works, with Node.js 24 or later; 21 of the 23 programs of `test/cross/programs.jl` do what the native ones do, exceptions, files and the collector included (the others use processes, or vectors of `Float16`) |
+| any | `x86_64-w64-mingw32` | made and linked (all 23 programs); run in CI on Windows (see above) |
 | others | | not tried |
 
 Code that Base chooses by the host's system when Base is compiled is the host's: what a program that uses it does on another system is not checked (the standard library functions that this package replaces are, see above). Libraries that are loaded when the program runs (BigInt, BLAS) are the host's, and are not for another system. The conversions between `Float16` and `Float32` on x86-64 use the instructions of F16C (a CPU of 2012 or later); on WebAssembly they are made by integer arithmetic.

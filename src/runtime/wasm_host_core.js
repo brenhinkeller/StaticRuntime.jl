@@ -1,7 +1,7 @@
 // The host of a program for wasm64: what a program has of a C library and of a system is in these functions, which the program imports (`env.name`), written for Node.js 24 or later
 // (memory64 and 64-bit tables are on by default). Pointers and sizes are 64 bits: `BigInt`s here. Run: `node name.mjs [arguments]`.
 // The functions are those of `WASM_HOST_FUNCTIONS` in src/cross.jl (the others are refused when the program is made). Not here: files, processes, threads.
-// Not a module of its own: `cross_link` puts this function after a shell for the platform (`wasm_host_node.mjs`, `wasm_host_browser.mjs`), which gives it what the platform has: `P.fs` (the functions of
+// Not a module of its own: `write_wasm_hosts` puts this function after a shell for the platform (`wasm_host_node.mjs`, `wasm_host_browser.mjs`), which gives it what the platform has: `P.fs` (the functions of
 // Node's `fs` that are used here), `P.process` (`env`, `pid`, `cwd`, `chdir`, `hrtime.bigint`, `onExit`), `P.os` (`hostname`, `totalmem`, `freemem`) and `P.sleep(milliseconds)`.
 function runProgram(P, wasmBytes, args) {
 const { fs, os, process } = P;
@@ -217,7 +217,8 @@ const STRERROR = { 0: 'Success', 1: 'Operation not permitted', 2: 'No such file 
                    40: 'Too many levels of symbolic links' };
 let errnoPtr = 0n;
 const fail = (e) => { dv().setInt32(Number(errnoPtr), ERRNO[e && e.code] || 5, true); return -1; };
-const pathOf = (p) => cstring(p).toString();
+// (the program's temporary directory is `/tmp`, which is not a directory on Windows: it is the user's temporary directory there)
+const pathOf = (p) => { const s = cstring(p).toString(); return (typeof process !== 'undefined' && process.platform === 'win32' && process.env.TEMP && (s === '/tmp' || s.startsWith('/tmp/'))) ? process.env.TEMP + s.slice(4) : s; };
 const files = new Map();                           // fd => { pos, block, blockStart, blockLength, append }
 const BLOCK = 65536;
 const record = (fd, append = false) => { files.set(fd, { pos: 0, block: null, blockStart: 0, blockLength: 0, append }); return BigInt(fd); };
@@ -283,12 +284,15 @@ const filesEnv = {
   rmdir: (path) => guard(() => { fs.rmdirSync(pathOf(path)); return 0; }),
   unlink: (path) => guard(() => { fs.unlinkSync(pathOf(path)); return 0; }),
   rename: (a, b) => guard(() => { fs.renameSync(pathOf(a), pathOf(b)); return 0; }),
+  fileno: (stream) => Number(stream),
+  ftruncate: (fd, length) => guard(() => { fs.ftruncateSync(Number(fd), Number(length)); return 0; }),
+  utimes: (path, times) => guard(() => { const now = Date.now() / 1000; fs.utimesSync(pathOf(path), now, now); return 0; }),
   chmod: (path, mode) => guard(() => { fs.chmodSync(pathOf(path), mode); return 0; }),
   getcwd: (buf, size) => { const b = Buffer.from(process.cwd() + '\0'); if (buf === 0n) { const p = allocate(BigInt(b.length)); u8().set(b, Number(p)); return p; } if (BigInt(b.length) > size) { fail({ code: 'EINVAL' }); return 0n; } u8().set(b, Number(buf)); return buf; },
   chdir: (path) => guard(() => { process.chdir(pathOf(path)); return 0; }),
   realpath: (path, resolved) => { try { const b = Buffer.from(fs.realpathSync(pathOf(path)) + '\0'); const p = resolved === 0n ? allocate(BigInt(b.length)) : resolved; u8().set(b, Number(p)); return p; } catch (e) { fail(e); return 0n; } },
-  mkstemp: (template) => { const t = pathOf(template); if (!t.endsWith('XXXXXX')) { fail({ code: 'EINVAL' }); return -1; } for (let tries = 0; tries < 100; tries++) { const name = t.slice(0, -6) + Array.from({ length: 6 }, () => 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'[Math.floor(Math.random() * 62)]).join(''); try { const fd = fs.openSync(name, 'wx+', 0o600); u8().set(Buffer.from(name.slice(-6)), Number(template) + Buffer.byteLength(t) - 6); record(fd); return fd; } catch (e) { if (e.code !== 'EEXIST') return fail(e); } } return fail({ code: 'EEXIST' }); },
-  mkdtemp: (template) => { const t = pathOf(template); if (!t.endsWith('XXXXXX')) { fail({ code: 'EINVAL' }); return 0n; } for (let tries = 0; tries < 100; tries++) { const name = t.slice(0, -6) + Array.from({ length: 6 }, () => 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'[Math.floor(Math.random() * 62)]).join(''); try { fs.mkdirSync(name, 0o700); u8().set(Buffer.from(name.slice(-6)), Number(template) + Buffer.byteLength(t) - 6); return template; } catch (e) { if (e.code !== 'EEXIST') { fail(e); return 0n; } } } fail({ code: 'EEXIST' }); return 0n; },
+  mkstemp: (template) => { const t = pathOf(template); if (!t.endsWith('XXXXXX')) { fail({ code: 'EINVAL' }); return -1; } for (let tries = 0; tries < 100; tries++) { const name = t.slice(0, -6) + Array.from({ length: 6 }, () => 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'[Math.floor(Math.random() * 62)]).join(''); try { const fd = fs.openSync(name, 'wx+', 0o600); u8().set(Buffer.from(name.slice(-6)), Number(template) + cstring(template).length - 6); record(fd); return fd; } catch (e) { if (e.code !== 'EEXIST') return fail(e); } } return fail({ code: 'EEXIST' }); },
+  mkdtemp: (template) => { const t = pathOf(template); if (!t.endsWith('XXXXXX')) { fail({ code: 'EINVAL' }); return 0n; } for (let tries = 0; tries < 100; tries++) { const name = t.slice(0, -6) + Array.from({ length: 6 }, () => 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'[Math.floor(Math.random() * 62)]).join(''); try { fs.mkdirSync(name, 0o700); u8().set(Buffer.from(name.slice(-6)), Number(template) + cstring(template).length - 6); return template; } catch (e) { if (e.code !== 'EEXIST') { fail(e); return 0n; } } } fail({ code: 'EEXIST' }); return 0n; },
   opendir: (path) => { try { const entries = fs.readdirSync(pathOf(path), { withFileTypes: true }); const h = nextDir++; dirs.set(h, { entries, next: 0, entry: allocate(280n) }); return h; } catch (e) { fail(e); return 0n; } },
   readdir: (handle) => { const d = dirs.get(handle); if (!d || d.next >= d.entries.length) return 0n; const e = d.entries[d.next++], at = Number(d.entry); u8().fill(0, at, at + 280); const type = e.isDirectory() ? 4 : e.isSymbolicLink() ? 10 : e.isFile() ? 8 : 0; u8()[at + 18] = type; u8().set(Buffer.from(e.name), at + 19); return d.entry; },
   closedir: (handle) => { const d = dirs.get(handle); if (d) { release(d.entry); dirs.delete(handle); } return 0; },
@@ -303,6 +307,8 @@ const filesEnv = {
   sysconf: (name) => ({ 2: 100n, 30: 65536n, 84: 1n, 83: 1n, 85: BigInt(Math.floor(os.totalmem() / 65536)), 86: BigInt(Math.floor(os.freemem() / 65536)) })[Number(name)] ?? -1n,
   symlink: (target, link) => guard(() => { fs.symlinkSync(pathOf(target), pathOf(link)); return 0; }),
   readlink: (path, buf, size) => { try { const b = Buffer.from(fs.readlinkSync(pathOf(path))).subarray(0, Number(size)); u8().set(b, Number(buf)); return BigInt(b.length); } catch (e) { fail(e); return -1n; } },
+  // the entry `NAME=value` of the environment that is at that place (`environ` of a C library is an array in memory, which a module for WebAssembly has not): 0 where there is no more
+  environ_at: (i) => { const e = Object.entries(process.env)[Number(i)]; if (!e) return 0n; const b = Buffer.from(e[0] + '=' + e[1] + '\0'); const p = allocate(BigInt(b.length)); u8().set(b, Number(p)); return p; },
   getenv: (name) => { const v = process.env[cstring(name).toString()]; if (v === undefined) return 0n; const b = Buffer.from(v + '\0'); const p = allocate(BigInt(b.length)); u8().set(b, Number(p)); return p; },
 };
 
