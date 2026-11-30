@@ -906,6 +906,8 @@ end
 # `system` (or `:cross`: any target that is not the host's) the call `g(args...)`, which has a method for each form of call of `f`. A package that gives them (`ext/StaticRuntimeLinearAlgebraExt.jl`: the functions of BLAS and LAPACK, for a program for WebAssembly,
 # which has no library to call) registers them when it is loaded (`replace_on_target!`).
 const TARGET_REPLACEMENTS = Dict{Symbol,Dict{Any,Any}}()
+# Whether the program is made with `libraries = :replace`: the functions of libraries that have a replacement in Julia (`TARGET_REPLACEMENTS[:replace]`: the functions of `Base.PCRE`, in `overrides/regex_replace.jl`) are replaced
+const REPLACE_LIBRARIES = Base.ScopedValues.ScopedValue{Bool}(false)
 replace_on_target!(system::Symbol, f, g) = (get!(Dict{Any,Any}, TARGET_REPLACEMENTS, system)[f] = g; nothing)
 kwcall_with(g, keywords, args...) = Core.kwcall(keywords, g, args...)
 function target_replacement(@nospecialize(f))
@@ -914,6 +916,8 @@ function target_replacement(@nospecialize(f))
     table === nothing || (g = get(table, f, nothing)) === nothing || return g
     # (`:cross`: for every program that is made for another target than the host's)
     table = TARGET_CROSS[] ? get(TARGET_REPLACEMENTS, :cross, nothing) : nothing
+    table === nothing || (g = get(table, f, nothing)) === nothing || return g
+    table = REPLACE_LIBRARIES[] ? get(TARGET_REPLACEMENTS, :replace, nothing) : nothing
     return table === nothing ? nothing : get(table, f, nothing)
 end
 

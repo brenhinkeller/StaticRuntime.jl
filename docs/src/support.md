@@ -219,6 +219,9 @@ end
 compile_executable(main, (Vector{String},), "build", "bignums"; libraries = :bundle)   # build/lib has libgmp, libmpfr, libpcre2
 ```
 
+* `:replace` — the libraries that have a replacement in Julia are replaced by it, and the others are bundled as for `:bundle`. So far
+  that is PCRE2, for `Regex`: see [Regex without PCRE2](@ref) below. (BLAS, `BigInt` and `BigFloat` still need their libraries.)
+
 Base features that work through this mechanism (and are included in the unit tests) include: 
 **`BigInt`**, **`BigFloat`**, and **`Regex`** (PCRE).
 Most other libraries, including JLLs and `LazyLibraries` in base or user code should be supported in the same way.
@@ -227,6 +230,37 @@ and libraries of the Julia runtime (libjulia, libuv, ...), which are not include
 
 Limits: a `Ptr` field (i.e., an address) as a constant of the program is null in compiled code, 
 and will trigger a warning during compilation.
+
+### Regex without PCRE2
+
+With `libraries = :replace`, a `Regex` is matched by code in Julia and the program does not have PCRE2 at all: no `libpcre2` to bundle or to find where the program runs, and it is the same for every target.
+Each pattern is parsed when the program is compiled, and made into a deterministic automaton over the bytes of UTF-8 by [Automa.jl](https://github.com/BioJulia/Automa.jl) (`using Automa` first:
+StaticRuntime has an extension for it), with the groups as its actions; the program has the tables of it. What `match`, `occursin`, `eachmatch`, `replace`, `split` and the rest of Base do with a `Regex` is Base's own code.
+
+```julia
+using StaticRuntime, Automa
+
+function main(args::Vector{String})
+    m = match(r"(?<key>[a-z]+)=(?<val>\d+)", get(args, 1, "answer=42"))
+    m === nothing && return 1
+    println(m[:key], " is ", parse(Int, m[:val]) + 1)
+    return 0
+end
+
+compile_executable(main, (Vector{String},), "build", "kv"; libraries = :replace)
+```
+
+* **A pattern is known when the program is compiled**: a literal (`r"..."`) or a `Regex` that is a constant of the program (compiling finds them). One that is made when the program runs
+  (`Regex(args[1])`) is an error, which says so. (Use `libraries = :bundle` for those.)
+* **What is accepted**: literals, `.`, bracket classes and the escapes of classes (`\d \w \s \h \p{..}`, `[[:alpha:]]`), groups (capturing, named, `(?:..)`, flags as `(?i)` and `(?i:..)`), `|`, the repetitions
+  `* + ? {n} {n,} {n,m}`, the flags `i m s x`, `\Q..\E`, and the anchors `^`, `$`, `\A`, `\z`, `\Z` at the start and the end of a pattern. The sets of characters are what PCRE2 says they are, by asking it for each
+  class when compiling: Unicode (`\w` matches `é`), caseless, and so on, without a table of ours that can differ.
+* **What is not** (compiling says which, with the pattern): lazy and possessive repetitions (`a*?`, `a++`), backreferences, assertions of what is before and after (`\b`, `(?=..)`, `(?<=..)`), atomic groups,
+  recursion, conditions and the verbs of PCRE2, anchors in the middle of a pattern or in an alternative, and a `Regex` that is not in UTF-8 mode (the `a` flag). Groups that an automaton can not tell apart (`(a|ab)(c|bcd)`) are refused too.
+* **The match is the longest** of those that start at the first place where there is one; PCRE2 takes the first that its rules find. They are the same unless the pattern has an alternative or an optional part that
+  makes the shorter way come first (`(a?)(ab)?` matches `ab` here and `a` in PCRE2). Where the place that it starts at, and that there is a match, is all that is needed, they never differ.
+
+The matcher is tested against PCRE2 for patterns, subjects and offsets (`test/core/regex_replace.jl`), and linear algebra, `BigInt` and `BigFloat` are meant to follow with replacements of their own.
 
 
 ## LinearAlgebra

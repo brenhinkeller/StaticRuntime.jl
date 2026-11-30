@@ -66,6 +66,7 @@ include("inference/cfunctions.jl")      # `@cfunction`: C functions that call fu
 include("inference/optimize.jl")        # the hooks of the optimizer, and the rewrites of the optimized code
 include("inference/passes.jl")          # the passes of a compilation, and what each takes from the one before
 include("inference/diagnostics.jl")     # why an entry point does not infer to a concrete type
+include("overrides/regex_replace.jl")   # Regex without PCRE2, for `libraries = :replace`: what replaces the functions of `Base.PCRE`
 
 # Testing programs: differential testing against Julia, and what the code of a program needs
 include("testing.jl")    # Differential testing: compiled executable vs. ordinary Julia
@@ -173,11 +174,20 @@ end
 
 include("cross.jl")                       # programs for another architecture or system: `target = "x86_64-apple-macosx11.0.0"`
 
+# What a compilation is made inside of: the target, and whether the libraries are replaced (`libraries = :replace`)
+with_libraries(f, replace_libs::Bool, target) = Base.ScopedValues.with(REPLACE_LIBRARIES => replace_libs) do
+    with_target_of(f, target)
+end
+# the `Regex`es that are constants of the program: each is given a program (see `overrides/regex_replace.jl`)
+register_regex_constants!(mod) = (for re in Runtime.regex_constants(mod); register_regex!(re.pattern, re.compile_options); end; nothing)
+
 for f in (:compile_executable, :compile_shlib, :static_code_typed, :static_llvm_module)
     @eval begin
         function $f(args...; method_table = method_table, params = nothing, strict::Bool = true, stub_errors::Bool = true, allow = (), gc = default_gc(), target = default_target(),
                     libraries::Symbol = :system, small::Bool = false, optimize::Bool = default_optimize(), strip::Bool = true, llvm_postprocess = nothing, inspect_llvm = nothing, kwargs...)
-            libraries in (:system, :bundle) || throw(ArgumentError("`libraries` is `:system` or `:bundle`, not `$(repr(libraries))`"))
+            libraries in (:system, :bundle, :replace) || throw(ArgumentError("`libraries` is `:system`, `:bundle` or `:replace`, not `$(repr(libraries))`"))
+            replace_libs = libraries === :replace
+            replace_libs && (libraries = :bundle) # (the libraries that are not replaced are bundled)
             target = resolve_target(target)
             $(f === :compile_executable ? :(output = get(kwargs, :output, :executable)) : :(output = :executable))
             output in (:executable, :object, :llvmir) || throw(ArgumentError("`output` is `:executable`, `:object` or `:llvmir`, not `$(repr(output))`"))
@@ -198,8 +208,8 @@ for f in (:compile_executable, :compile_shlib, :static_code_typed, :static_llvm_
             ours = llvm_postprocess === nothing
             # (`inspect_llvm`, for the tests: a function that is given the module as it is before the runtime is linked
             # to it, and does not change it; see `input_dependent_cases` in testing.jl)
-            postprocess = ours ? (mod -> (comp = compilation(); report_registered_dispatch(comp); inspect_llvm === nothing || inspect_llvm(mod); started = time(); linked = link_runtime!(mod; strict, stub_errors, allow, gc, libraries, optimize, strip, bounded = $(f in (:compile_executable, :static_llvm_module)), cfunctions = comp.closures.cfunction_roots, libraries_used = comp.libraries, known_objects = vcat(comp.objects.keyed_objects, collect(Any, keys(comp.slots.scan_cache)))); trace_on() && trace("linking the runtime (and embedding the constants): ", round(time() - started; digits = 1), " s"); linked)) : llvm_postprocess
-            result, c = with_target_of(made_for) do
+            postprocess = ours ? (mod -> (comp = compilation(); report_registered_dispatch(comp); inspect_llvm === nothing || inspect_llvm(mod); replace_libs && register_regex_constants!(mod); started = time(); linked = link_runtime!(mod; strict, stub_errors, allow, gc, libraries, optimize, strip, bounded = $(f in (:compile_executable, :static_llvm_module)), cfunctions = comp.closures.cfunction_roots, libraries_used = comp.libraries, known_objects = vcat(comp.objects.keyed_objects, collect(Any, keys(comp.slots.scan_cache)))); trace_on() && trace("linking the runtime (and embedding the constants): ", round(time() - started; digits = 1), " s"); linked)) : llvm_postprocess
+            result, c = with_libraries(replace_libs, made_for) do
             compile_passes(; strict) do c
                 job_params = explicit_params === nothing ? OverridesParams(c) : explicit_params
                 entry_args = rooted_arguments(c, args)
@@ -233,7 +243,9 @@ for f in (:compile_executable, :compile_shlib, :static_code_typed, :static_llvm_
 
         `libraries` is where a program looks for the libraries that it calls functions of (BigInt, Regex, a JLL, a library of yours): `:system` (the default)
         at the path that they have when compiling, or `:bundle`, in the folder `lib` next to the program, where they are copied (those that they need as
-        well), and, if they are not there, at that path.
+        well), and, if they are not there, at that path. `:replace` replaces the libraries that have a replacement in Julia by it, and bundles the others. So far that is
+        PCRE2 (`Regex`): the matcher is in Julia, over automata that are made when the program is compiled with [Automa.jl](https://github.com/BioJulia/Automa.jl) (`using Automa` first), so only
+        the patterns that are in the program then (literals, `r"..."`) can be used, and what they accept is in the section on Regex of the manual.
 
         `gc` says whether the program has a garbage collector. By default (`gc = :auto`, where the collector is available) it has one if it needs it: a program that allocates only a finite amount of memory in all
         (nothing that is allocated is in a loop, or in a function that is called from one or that calls itself, or that a library calls; what makes the arguments of the command line, and what is allocated only to

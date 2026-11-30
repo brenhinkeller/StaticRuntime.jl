@@ -1,0 +1,246 @@
+# Regex without PCRE2 (`libraries = :replace`): a matcher in Julia, over tables that are made when the program is compiled.
+#
+# `Regex` of Base keeps a compiled pattern as an address of PCRE2 (`regex.regex`), and calls the functions of `Base.PCRE` with it: `compile`, `exec`, the vector of
+# offsets that `ovec_ptr` gives, the names of the groups. With `libraries = :replace` each of those is replaced (`replace_on_target!(:replace, ...)`, see `TARGET_REPLACEMENTS`)
+# by one here, so that what Base does with a `Regex` (`match`, `occursin`, `eachmatch`, `replace`, `split`) is Base's, and only what is under it is not PCRE2's.
+#
+# The pattern is made into a deterministic automaton over the bytes of UTF-8 when the program is compiled, by the extension for Automa (`ext/StaticRuntimeAutomaExt.jl`: the
+# parser of the patterns, and Automa for the automaton, with the groups as its actions), and the program has the tables of it: the matcher here only follows them. So
+# a pattern is known when the program is compiled (a literal, `r"..."`, or a `Regex` that is a constant of the program: the compiling finds them), and one that is made when the program
+# runs, and is not one of those, is an error. The meaning of a pattern is that of PCRE2 for what is accepted (the parser says what is not, when compiling), with
+# the match that is the longest at the first place where there is one (PCRE2 takes the first that its rules give, which is the same for a pattern that does not have `|` or
+# `?` where the shorter way is the one that those prefer, and is not for the others).
+
+# What a pattern is made into: `trans` and `actions` are the tables of states by the 256 values of a byte, `ends` the actions at the end of a match in a state, and an action is
+# `k` (the group `k` starts here) or `-k` (it ends here), in the lists that `list_start` and `list_data` have
+struct RegexProgram
+    pattern::String
+    options::UInt32
+    ngroups::Int
+    names::Vector{String}      # of the groups 1..ngroups ("" for one that has none)
+    nstates::Int
+    start::Int32
+    trans::Vector{Int32}       # (state - 1) * 256 + byte + 1: the next state, 0 for none
+    actions::Vector{Int32}     # the same index: the list of actions on that transition (0 for none)
+    final::Vector{Bool}        # of each state
+    ends::Vector{Int32}        # of each state: the list of actions when a match ends there (0 for none)
+    list_start::Vector{Int32}  # of each list: where its actions start in `list_data` (and `list_start[id + 1]` is where they end)
+    list_data::Vector{Int32}
+    anchor_start::UInt8        # 0: none, 1: the start of the subject (`^`, `\A`), 2: the start of a line (`^` with `m`)
+    anchor_end::UInt8          # 0: none, 1: the end of the subject (`\z`), 2: that or before a newline that ends it (`$`, `\Z`), 3: the end of a line (`$` with `m`)
+    first::Vector{Bool}        # of each byte: whether a match can start with it
+    nullable::Bool             # whether it matches the empty string
+end
+
+# The programs that the compiling has made, by the pattern and the options of the `Regex`, and the list that an address of a program is the number in
+const REGEX_INDEX = Dict{Tuple{String,UInt32},Int}()
+const REGEX_PROGRAMS = RegexProgram[]
+
+"""
+    register_regex!(pattern, options = Base.DEFAULT_COMPILER_OPTS) -> Int
+
+Make the program of a pattern for `libraries = :replace`, if it is not made (the compiling does this for the `Regex`es that are constants of a program). It needs the extension for
+Automa (`using Automa`), and throws an `ArgumentError` for a pattern that it does not accept.
+"""
+function register_regex!(pattern::AbstractString, options::Integer = Base.DEFAULT_COMPILER_OPTS)
+    key = (String(pattern), UInt32(options))
+    index = get(REGEX_INDEX, key, 0)
+    index != 0 && return index
+    program = build_regex_program(key[1], key[2])::RegexProgram
+    push!(REGEX_PROGRAMS, program)
+    REGEX_INDEX[key] = length(REGEX_PROGRAMS)
+    return length(REGEX_PROGRAMS)
+end
+
+# (the extension has the method for a `String` and a `UInt32`)
+build_regex_program(pattern, options) =
+    throw(ArgumentError("`libraries = :replace` makes Regex with Automa: `using Automa` first (pattern: $(repr(pattern)))"))
+
+## What replaces the functions of `Base.PCRE`
+
+# the address of a program is its number in the list (`compile`), and what has it is a `Regex` that is a field of a program
+regex_program(re::Ptr{Cvoid}) = @inbounds REGEX_PROGRAMS[Int(UInt(re))]
+
+function replaced_pcre_compile(pattern::AbstractString, options::Integer)
+    index = get(REGEX_INDEX, (String(pattern), UInt32(options)), 0)
+    index == 0 && error("Regex made when the program runs is not supported with `libraries = :replace`: only the patterns that are in the program when it is compiled")
+    return Ptr{Cvoid}(UInt(index))
+end
+
+replaced_pcre_jit_compile(re::Ptr{Cvoid}) = true
+replaced_pcre_free_re(re::Ptr{Cvoid}) = nothing
+replaced_pcre_get_local_match_context() = Ptr{Cvoid}(0)
+
+# the match data: the number of pairs of offsets, the pairs of the match, and the pairs that the matcher works on (as many again)
+function replaced_pcre_create_match_data(re::Ptr{Cvoid})
+    pairs = regex_program(re).ngroups + 1
+    data = Ptr{Csize_t}(malloc(8 * (1 + 4 * pairs)))
+    data == C_NULL && error("PCRE error: could not allocate memory")
+    unsafe_store!(data, Csize_t(pairs), 1)
+    return Ptr{Cvoid}(data)
+end
+
+function replaced_pcre_free_match_data(match_data::Ptr{Cvoid})
+    free(Ptr{UInt8}(match_data))
+    return nothing
+end
+
+replaced_pcre_ovec_length(match_data::Ptr{Cvoid}) = 2 * Int(unsafe_load(Ptr{Csize_t}(match_data), 1))
+replaced_pcre_ovec_ptr(match_data::Ptr{Cvoid}) = Ptr{Csize_t}(match_data) + 8
+
+function replaced_pcre_capture_names(re::Ptr{Cvoid})
+    names = Dict{Int,String}()
+    program = regex_program(re)
+    for k in 1:program.ngroups
+        isempty(program.names[k]) || (names[k] = program.names[k])
+    end
+    return names
+end
+
+function replaced_pcre_substring_number_from_name(re::Ptr{Cvoid}, name)
+    program = regex_program(re)
+    text = String(name) # (a `Symbol`, for `m[:name]`)
+    for k in 1:program.ngroups
+        program.names[k] == text && return k
+    end
+    return -49 # (`PCRE2_ERROR_NOSUBSTRING`)
+end
+
+function replaced_pcre_substring_length_bynumber(match_data::Ptr{Cvoid}, number)
+    pairs = Int(unsafe_load(Ptr{Csize_t}(match_data), 1))
+    number < pairs || error("PCRE error: unknown substring")
+    p = Ptr{Csize_t}(match_data) + 8
+    first, last = unsafe_load(p, 2number + 1), unsafe_load(p, 2number + 2)
+    return first == Base.PCRE.UNSET ? 0 : Int(last - first)
+end
+
+# the match of the program at `subject`, from the offset (in bytes, from 0): `true` if there is one, and the offsets in the match data
+function replaced_pcre_exec(re::Ptr{Cvoid}, subject, offset, options, match_data::Ptr{Cvoid})
+    s = subject isa String ? subject : String(subject)
+    return regex_match!(regex_program(re), s, Int(offset), UInt32(options), Ptr{Csize_t}(match_data))
+end
+
+function replaced_pcre_exec_r(re::Ptr{Cvoid}, subject, offset, options)
+    data = replaced_pcre_create_match_data(re)
+    matched = replaced_pcre_exec(re, subject, offset, options, data)
+    replaced_pcre_free_match_data(data)
+    return matched
+end
+
+function replaced_pcre_exec_r_data(re::Ptr{Cvoid}, subject, offset, options)
+    data = replaced_pcre_create_match_data(re)
+    return replaced_pcre_exec(re, subject, offset, options, data), data
+end
+
+## The matcher
+
+# whether a match can end at `pos` (from 0) of the subject `s`, by the anchor of the end
+@inline function regex_end_ok(kind::UInt8, s::String, n::Int, pos::Int)
+    kind == 0x00 && return true
+    pos == n && return true
+    kind == 0x01 && return false
+    next = @inbounds codeunit(s, pos + 1)
+    kind == 0x03 && return next == 0x0a
+    return next == 0x0a && pos + 1 == n # (`$`: before a newline that ends the subject)
+end
+
+# run the automaton from `start` (from 0): the end of the longest match there, or -1. The offsets of the groups of it are written to `scratch`, which has a pair for each group
+# (and what a match that is longer overwrites is not: the groups are copied when a match is found, and the actions at its end are run on the copy)
+function regex_run!(program::RegexProgram, s::String, n::Int, start::Int, endanchored::Bool, notempty::Bool, scratch::Ptr{Csize_t}, best::Ptr{Csize_t})
+    pairs = program.ngroups + 1
+    unset = Base.PCRE.UNSET
+    i = 2
+    while i <= 2pairs
+        unsafe_store!(scratch, unset, i + 1)
+        i += 1
+    end
+    state = Int(program.start)
+    pos = start
+    found = -1
+    while true
+        # a match can end here
+        if @inbounds(program.final[state]) && regex_end_ok(program.anchor_end, s, n, pos) && (!endanchored || pos == n) && !(notempty && pos == start)
+            found = pos
+            j = 2
+            while j < 2pairs
+                unsafe_store!(best, unsafe_load(scratch, j + 1), j + 1)
+                j += 1
+            end
+            regex_actions!(program, @inbounds(program.ends[state]), pos, best)
+        end
+        pos >= n && break
+        byte = @inbounds codeunit(s, pos + 1)
+        at = (state - 1) * 256 + Int(byte) + 1
+        next = @inbounds program.trans[at]
+        next == 0 && break
+        regex_actions!(program, @inbounds(program.actions[at]), pos, scratch)
+        state = Int(next)
+        pos += 1
+    end
+    return found
+end
+
+# the actions of a list at `pos`, on the offsets in `where`: the start of the group `k` is `k`, its end `-k` (a group that ends without having started is empty, here)
+function regex_actions!(program::RegexProgram, list::Int32, pos::Int, where::Ptr{Csize_t})
+    list == 0 && return nothing
+    unset = Base.PCRE.UNSET
+    i = Int(@inbounds program.list_start[list])
+    stop = Int(@inbounds program.list_start[list + 1])
+    while i < stop
+        a = Int(@inbounds program.list_data[i])
+        if a > 0
+            unsafe_store!(where, Csize_t(pos), 2a + 1)
+            unsafe_store!(where, unset, 2a + 2)
+        else
+            k = -a
+            unsafe_load(where, 2k + 1) == unset && unsafe_store!(where, Csize_t(pos), 2k + 1)
+            unsafe_store!(where, Csize_t(pos), 2k + 2)
+        end
+        i += 1
+    end
+    return nothing
+end
+
+function regex_match!(program::RegexProgram, s::String, offset::Int, options::UInt32, data::Ptr{Csize_t})
+    n = ncodeunits(s)
+    pairs = program.ngroups + 1
+    out = data + 8                  # (the pairs of the match)
+    best = out                      # the offsets are written here as they are found, and kept
+    scratch = out + 8 * 2pairs      # (the pairs that the matcher works on)
+    anchored = options & Base.PCRE.ANCHORED != 0
+    endanchored = options & Base.PCRE.ENDANCHORED != 0
+    notempty = options & Base.PCRE.NOTEMPTY != 0
+    notempty_atstart = options & Base.PCRE.NOTEMPTY_ATSTART != 0
+    start = offset
+    while start <= n
+        # (a place where a match can start: not inside a character, and by what the pattern starts with)
+        ok = start == n || (@inbounds(codeunit(s, start + 1)) & 0xc0) != 0x80
+        if ok && program.anchor_start != 0x00
+            # (the start of a line is after a newline, but not after the one that ends the subject)
+            ok = start == 0 || (program.anchor_start == 0x02 && start < n && @inbounds(codeunit(s, start)) == 0x0a)
+        end
+        if ok && !program.nullable
+            ok = start < n && @inbounds(program.first[Int(codeunit(s, start + 1)) + 1])
+        end
+        if ok
+            last = regex_run!(program, s, n, start, endanchored, notempty || (notempty_atstart && start == offset), scratch, best)
+            if last >= 0
+                unsafe_store!(out, Csize_t(start), 1)
+                unsafe_store!(out, Csize_t(last), 2)
+                return true
+            end
+        end
+        anchored && break
+        start += 1
+    end
+    return false
+end
+
+## What replaces them, for `libraries = :replace`
+
+for (f, g) in ((:compile, :replaced_pcre_compile), (:jit_compile, :replaced_pcre_jit_compile), (:free_re, :replaced_pcre_free_re), (:get_local_match_context, :replaced_pcre_get_local_match_context),
+               (:create_match_data, :replaced_pcre_create_match_data), (:free_match_data, :replaced_pcre_free_match_data), (:ovec_length, :replaced_pcre_ovec_length), (:ovec_ptr, :replaced_pcre_ovec_ptr),
+               (:capture_names, :replaced_pcre_capture_names), (:substring_number_from_name, :replaced_pcre_substring_number_from_name),
+               (:substring_length_bynumber, :replaced_pcre_substring_length_bynumber), (:exec, :replaced_pcre_exec), (:exec_r, :replaced_pcre_exec_r), (:exec_r_data, :replaced_pcre_exec_r_data))
+    @eval replace_on_target!(:replace, getfield(Base.PCRE, $(QuoteNode(f))), $g)
+end

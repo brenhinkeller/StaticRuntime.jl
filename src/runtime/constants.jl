@@ -18,6 +18,15 @@ function inttoptr_constants(mod::LLVM.Module)
     return consts
 end
 
+# The `Regex`es that are constants of the code (literals, `r"..."`): for `libraries = :replace`, which makes a program for each (`register_regex!`)
+function regex_constants(mod::LLVM.Module)
+    found = Regex[]
+    for addr in keys(inttoptr_constants(mod))
+        object_type(addr) === Regex && push!(found, unsafe_pointer_to_objref(Ptr{Cvoid}(addr))::Regex)
+    end
+    return found
+end
+
 # The `inttoptr` constants in an operand: it is one, or has them in it, when it is an address that is an offset from one
 # (`getelementptr (i8, inttoptr (...), -8)`: the tag of an object is 8 bytes before it). Replacing the `inttoptr`
 # itself, and not the expression it is a part of, keeps the arithmetic as it is. (Or in a constant that is made of

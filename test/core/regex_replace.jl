@@ -1,0 +1,130 @@
+using Automa # (the patterns are made into automata by it: the extension of StaticRuntime for it)
+using Random
+
+# `libraries = :replace`: Regex without PCRE2. The matcher is in Julia and the patterns are automata that are made when the program is compiled (`src/overrides/regex_replace.jl`, `ext/StaticRuntimeAutomaExt.jl`).
+# What a pattern matches is what PCRE2 says, and the match is the longest where there are others that begin at the same place (PCRE2 takes the first by its rules): so the programs are compared with Julia's
+# for patterns that do not differ in that, and the matcher with PCRE2 for all.
+
+@testset "Regex with libraries = :replace" begin
+    s(x) = Base.inferencebarrier(x)::String
+    SR = StaticRuntime
+
+    @testset "Programs" begin
+        check_cases([
+            "match"          => () -> (m = match(r"b+", s("aabbb")); m === nothing ? 0 : length(m.match)),
+            "no match"       => () -> match(r"z", s("aabbb")) === nothing ? 1 : 0,
+            "occursin"       => () -> Int(occursin(r"^a+b", s("aabbb"))),
+            "captures"       => () -> (m = match(r"(\d+)-(\d+)", s("tel 555-1234 x")); m === nothing ? 0 : parse(Int, m[1]) + parse(Int, m[2])),
+            "named, string"  => () -> (m = match(r"(?<k>[a-z]+)=(?<v>\d+)", s("key=42")); m === nothing ? 0 : parse(Int, m["v"])),
+            "named, symbol"  => () -> (m = match(r"(?<k>[a-z]+)=(?<v>\d+)", s("key=42")); m === nothing ? 0 : parse(Int, m[:v])),
+            "offsets"        => () -> (m = match(r"(\w+)@(\w+)\.com", s("mail bob@example.com now")); m === nothing ? 0 : m.offset * 100 + m.offsets[1] * 10 + m.offsets[2]),
+            "replace"        => () -> length(replace(s("a1b22c333"), r"\d+" => "#")),
+            "replace, groups" => () -> length(replace(s("a1b22"), r"([a-z])(\d+)" => s"\2\1")),
+            "eachmatch"      => () -> count(_ -> true, eachmatch(r"\w+", s("one two three"))),
+            "empty matches"  => () -> count(_ -> true, eachmatch(r"x*", s("axxb"))),
+            "split"          => () -> length(split(s("a, b,c ,d"), r"\s*,\s*")),
+            "startswith"     => () -> Int(startswith(s("abc"), r"ab")),
+            "endswith"       => () -> Int(endswith(s("abc"), r"bc")),
+            "unicode"        => () -> (m = match(r"é+", s("caféé!")); m === nothing ? 0 : length(m.match)),
+            "unicode class"  => () -> (m = match(r"\w+", s("héllo wörld")); m === nothing ? 0 : length(m.match)),
+            "caseless"       => () -> Int(occursin(r"HELLO"i, s("say hello"))),
+            "dot and newline" => () -> Int(occursin(r"a.b", s("a\nb"))) + 2 * Int(occursin(r"a.b"s, s("a\nb"))),
+            "multiline"      => () -> (m = match(r"^b+$"m, s("aa\nbbb\ncc")); m === nothing ? 0 : length(m.match)),
+            "dollar before the last newline" => () -> Int(occursin(r"a$", s("a\n"))) + 2 * Int(occursin(r"a\z", s("a\n"))),
+            "counted"        => () -> (m = match(r"a{2,3}", s("a aaaa")); m === nothing ? 0 : length(m.match)),
+            "classes"        => () -> (m = match(r"[^a-c\s]+", s("abc def")); m === nothing ? 0 : length(m.match)),
+            "free-spacing"   => () -> (m = match(r"""(\d+) # digits
+                                                    -  (\d+)"""x, s("12-34")); m === nothing ? 0 : length(m[1]) * 10 + length(m[2])),
+            "quoted"         => () -> Int(occursin(r"\Qa.b\E", s("a.b"))) + 2 * Int(occursin(r"\Qa.b\E", s("axb"))),
+            "inline flags"   => () -> Int(occursin(r"(?i)abc", s("ABC"))) + 2 * Int(occursin(r"a(?i:b)c", s("aBc"))) + 4 * Int(occursin(r"a(?i:b)c", s("aBC"))),
+            "a regex in a struct" => () -> (v = Any[r"o+", r"x"]; Int(occursin(v[1]::Regex, s("foo"))) + 2 * Int(occursin(v[2]::Regex, s("foo")))),
+        ]; libraries = :replace)
+    end
+
+    @testset "The program is not linked with PCRE2" begin
+        f = () -> (m = match(r"(\d+)", s("a12")); m === nothing ? 0 : parse(Int, m[1]))
+        mod = StaticRuntime.static_llvm_module(f, (); libraries = :replace)
+        @test !occursin("pcre2_", string(mod))
+        exe = compile_main(f; libraries = :replace)
+        @test !isdir(joinpath(dirname(exe), "lib")) || !any(contains("pcre"), readdir(joinpath(dirname(exe), "lib")))
+        @test strip(read(`$exe`, String)) == "12"
+    end
+
+    @testset "What is not supported is said" begin
+        for (pattern, what) in (("\\bword\\b", "assertion"), ("(?=a)b", "lookahead"), ("a*?b", "lazy"), ("(a)\\1", "backreference"), ("a++", "possessive"), ("(?>a)", "atomic"), ("a|^b", "anchor"))
+            err = try; SR.register_regex!(pattern, Base.DEFAULT_COMPILER_OPTS); nothing; catch e; e; end
+            @test err isa ArgumentError && occursin("libraries = :replace", err.msg) && occursin(what, err.msg)
+        end
+        # (a Regex that is made when the program runs says so, and does not crash)
+        f = () -> (m = match(Regex(s("x+y")), s("axxy")); m === nothing ? 0 : m.offset)
+        status, detail = static_status(f; libraries = :replace)
+        @test status == :runtime_error && occursin("only the patterns that are in the program when it is compiled", string(detail))
+    end
+
+    # The matcher and PCRE2, for patterns that are the same by the rule of the first match and by the rule of the longest, and for any pattern by the place where the match starts and that it is at least as long
+    @testset "The matcher is PCRE2's" begin
+        function exec(idx, subject, offset, options)
+            md = SR.replaced_pcre_create_match_data(Ptr{Cvoid}(UInt(idx)))
+            ok = SR.replaced_pcre_exec(Ptr{Cvoid}(UInt(idx)), subject, offset, UInt32(options), md)
+            p = SR.replaced_pcre_ovec_ptr(md)
+            n = SR.replaced_pcre_ovec_length(md) ÷ 2
+            spans = ok ? [unsafe_load(p, 2i + 1) == Base.PCRE.UNSET ? nothing : (Int(unsafe_load(p, 2i + 1)), Int(unsafe_load(p, 2i + 2))) for i in 0:n-1] : nothing
+            SR.replaced_pcre_free_match_data(md)
+            return spans
+        end
+        function pcre(re::Regex, subject, offset, options)
+            md = Base.PCRE.create_match_data(re.regex)
+            ok = Base.PCRE.exec(re.regex, subject, offset, UInt32(options), md)
+            p = Base.PCRE.ovec_ptr(md)
+            n = Base.PCRE.ovec_length(md) ÷ 2
+            spans = ok ? [unsafe_load(p, 2i + 1) == Base.PCRE.UNSET ? nothing : (Int(unsafe_load(p, 2i + 1)), Int(unsafe_load(p, 2i + 2))) for i in 0:n-1] : nothing
+            Base.PCRE.free_match_data(md)
+            return spans
+        end
+        subjects = ["", "a", "ab", "aabbb", "bbb", "abab", "tel 555-1234 x", "key=42", "x=1 yy=22", "HeLLo wörld", "caféé!", "a\nb\n", "a1b22c333", "  a , b,c ,d ", "é", "😀a😀"]
+        patterns = [("b+", ""), ("(\\d+)-(\\d+)", ""), ("(?<k>[a-z]+)=(?<v>\\d+)", ""), ("^a+b", ""), ("a+\$", ""), ("a+\$", "m"), ("hello", "i"), ("é+", ""), ("\\w+", ""), ("a{2,3}", ""),
+                    ("\\s*,\\s*", ""), ("[^a-c\\s]+", ""), ("(a)(b)?", ""), ("x*", ""), (".", ""), (".", "s"), ("^\$", "m"), ("\\p{L}+", ""), ("\\d\\d?", ""), ("(\\w)(\\w)", ""), ("😀+", ""), ("[😀a]+", "")]
+        for (pattern, flags) in patterns
+            re = Regex(pattern, flags)
+            Base.compile(re)
+            idx = SR.register_regex!(re.pattern, re.compile_options)
+            bad = 0
+            for subject in subjects, offset in 0:ncodeunits(subject), options in (0, Base.PCRE.ANCHORED, Base.PCRE.NOTEMPTY_ATSTART, Base.PCRE.ANCHORED | Base.PCRE.NOTEMPTY_ATSTART)
+                offset < ncodeunits(subject) && !isvalid(subject, offset + 1) && continue
+                exec(idx, subject, offset, options) == pcre(re, subject, offset, options) || (bad += 1)
+            end
+            @test bad == 0
+        end
+
+        # random patterns: where the match starts, and that it is not shorter (patterns that an automaton can not tell the groups of are not made)
+        rng = Random.Xoshiro(0x5eed)
+        atoms = ["a", "b", "[ab]", "\\d", ".", "é", "(a)", "(?:ab)", "([ab]+)", "[^a]"]
+        quants = ["", "", "*", "+", "?", "{2}", "{1,2}"]
+        function random_pattern()
+            parts = [rand(rng, atoms) * rand(rng, quants) for _ in 1:rand(rng, 1:4)]
+            p = join(parts)
+            rand(rng) < 0.2 && (p = p * "|" * rand(rng, atoms) * rand(rng, quants))
+            return p
+        end
+        alphabet = ['a', 'b', '1', ' ', 'é', '\n']
+        made = skipped = bad = 0
+        for _ in 1:150
+            pattern = random_pattern()
+            re = Regex(pattern)
+            Base.compile(re)
+            idx = try; SR.register_regex!(re.pattern, re.compile_options); catch e; e isa ArgumentError || rethrow(); 0; end
+            idx == 0 && (skipped += 1; continue)
+            made += 1
+            for _ in 1:8
+                subject = String(rand(rng, alphabet, rand(rng, 0:7)))
+                got, want = exec(idx, subject, 0, 0), pcre(re, subject, 0, 0)
+                if (got === nothing) != (want === nothing) || (got !== nothing && (got[1][1] != want[1][1] || got[1][2] < want[1][2]))
+                    bad += 1
+                    bad <= 3 && @info "A random pattern differs" pattern subject got want
+                end
+            end
+        end
+        @test bad == 0
+        @test made > 50
+    end
+end
