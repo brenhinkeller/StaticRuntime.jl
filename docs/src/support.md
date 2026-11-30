@@ -192,24 +192,18 @@ A `ccall` into a compiled library (e.g., `ccall((:name, "libname"), ...)`) shoul
 Where the compiled code looks for those libraries may be specified with the `libraries` keyword argument:
 
 ```julia
-compile_executable(f, types, dir, name)                       # libraries = :system, the default (:replace for a target that cannot load libraries)
+compile_executable(f, types, dir, name)
 compile_executable(f, types, dir, name; libraries = :bundle)
 ```
 
-* `:system` — the program opens the library at the **path that it had when compiling** (for example, a JLL in `~/.julia/artifacts`). 
-  The compiled program is not independent of that file. 
-  If the library is missing when the compiled program is run, the program will error.
+* `:system` (default) — The executable opens the library at the **path that it had when compiling** (for example, a JLL in `~/.julia/artifacts`). The compiled program is not independent of that file. If the library is missing when the compiled program is run, the program will error.
 
-* `:replace` — the functions of libraries that have a replacement written in Julia (BLAS and LAPACK, PCRE2) are replaced by it, and the other libraries are bundled as for `:bundle`. It is **the default for a target that
-  cannot load the libraries of this machine**: WebAssembly, and another system or architecture than the host's. Calling a function of BLAS or LAPACK that has no replacement yet is then an
-  error when it is reached, which names the function (`BigInt`, `BigFloat` and the JLLs need a library and are refused there, as they were). A program for such a target is made with `libraries = :system` to ask for the libraries anyway.
+* `:bundle` — Any required libraries (and their dependencies) are copied to the folder `lib` next to the executable, and the program checks that relative path first, so that the folder of the program can be moved or copied to another machine of the same kind. If a library is not there, the path that it had when compiling is tried next. System libraries (`/usr/lib`, `/lib`, ...) are not copied. For `compile_shlib`, `lib` is next to the shared library.
 
-* `:bundle` — the libraries (and dependents: e.g.,  `libmpfr` needs `libgmp`) are copied to the folder `lib` next to the program, 
-  and the program looks there first, relative to where *it* is, 
-  so the folder of the program can be moved or copied to another machine of the same kind. 
-  If a library is not there, the path that it had when compiling is tried.
-  Libraries of the system (`/usr/lib`, `/lib`, ...) are not copied. 
-  For `compile_shlib`, `lib` is next to the shared library.
+* `:replace` — Calls to libraries that come with Julia (PCRE2, BLAS and LAPACK, possibly others in the future) are replaced with pure-Julia alternatives where possible, and any other libraries are bundled as in `:bundle`. This is **the default for any target that cannot load the libraries of the compiling (host) machine**: WebAssembly, and any system or architecture other than the host's. Calling an internal library function that cannot be replaced will error.
+
+* `:error` — No library calls are allowed; a function that attempts to call a library fails at compile-time with a `LibraryCallError`, which says which functions of which libraries, where in the Julia code they are called from, and what to do instead. This option is intended for making sure that a program is free of libraries (e.g., as one for WebAssembly has to be) or for finding what pulls one in. The functions of the C library and `libm` are not counted here.
+
 
 ```julia
 function main(args::Vector{String})

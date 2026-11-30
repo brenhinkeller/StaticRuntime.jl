@@ -153,3 +153,22 @@ end
 @testset "A literal as a C string" begin
     check_cases(["ccall with a Cstring literal" => () -> Int(ccall(:strlen, Csize_t, (Cstring,), "hello"))]) # (the address of the literal is passed as a number)
 end
+
+# Under `libraries = :error`, any library calls should be refused at compile time
+@testset "libraries = :error" begin
+    s(x) = Base.inferencebarrier(x)::String
+    refused(f) = try compile_main(f; libraries = :error); nothing catch e e end
+    text(e) = sprint(showerror, e)
+    e = refused(() -> Int(ccall((:crc32, "libz"), Culong, (Culong, Ptr{UInt8}, Cuint), 0, pointer("hello"), 5)))
+    @test e isa LibraryCallError && occursin("crc32", text(e)) && occursin("libz", text(e)) && occursin("libraries.jl:", text(e)) && occursin("libraries = :bundle", text(e))
+    e = refused(() -> Int(big(2)^70 % 1000))
+    @test e isa LibraryCallError && occursin("libgmp", text(e)) && occursin("Hint: BigInt and BigFloat", text(e))
+    e = refused(() -> (a = [sin(i + 2j) for i in 1:30, j in 1:30]; round(Int, 1000 * sum(a * a))))
+    @test e isa LibraryCallError && occursin("Hint: BLAS and LAPACK", text(e)) && occursin("libraries = :replace", text(e))
+    e = refused(() -> (m = match(r"a+", s("baaad")); m === nothing ? 0 : length(m.match)))
+    @test e isa LibraryCallError && occursin("libpcre2", text(e)) && occursin("Hint: Regex", text(e))
+    # (what does not call a library compiles, with the functions of the C library and libm that it has)
+    @test refused(() -> Int(round(1000 * sin(Float64(length(s("abc"))))) + length(s("hello")))) === nothing
+    # (and a program that the replacements are enough for, with `:replace`)
+    @test_throws ArgumentError compile_main(() -> 0; libraries = :nonsense)
+end

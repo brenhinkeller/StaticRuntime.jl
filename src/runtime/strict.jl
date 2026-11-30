@@ -244,6 +244,109 @@ function dynamic_call_sites(mod::LLVM.Module, found; limit::Int = 4)
     return sites
 end
 
+## `libraries = :error`: the calls of libraries, said when compiling
+
+"A call of a function of a library (`library` is its path), and the place in the Julia code that it is called from."
+struct LibraryCall
+    library::String
+    function_name::String
+    site::DynamicSite
+end
+
+"""
+    LibraryCallError
+
+The program calls functions of libraries, and `libraries = :error` says that none are wanted (see `compile_executable`). It says which functions, of which libraries, and where in the Julia code they are called from.
+"""
+struct LibraryCallError <: Exception
+    calls::Vector{LibraryCall}
+end
+
+# The calls of functions of libraries in `mod` (the functions of the C library, of the runtime of Julia, and `libm` are not): the lookups that the code makes of them, and its calls of `dlopen` and `dlsym`
+function library_calls(mod::LLVM.Module; limit::Int = 4)
+    fns = LLVM.functions(mod)
+    found = Tuple{LLVM.Instruction,String,String}[]
+    for f in ("ijl_lazy_load_and_lookup", "ijl_load_and_lookup")
+        haskey(fns, f) || continue
+        for use in LLVM.uses(fns[f])
+            call = LLVM.user(use)
+            call isa LLVM.CallInst || continue
+            target = lookup_target(call)
+            target === nothing && continue
+            _, name, path = target
+            any(p -> startswith(basename(path), p), LIBM_PREFIXES) && continue
+            push!(found, (call, path, name))
+        end
+    end
+    for name in ("dlopen", "dlsym")
+        haskey(fns, name) && LLVM.isdeclaration(fns[name]) || continue
+        for use in LLVM.uses(fns[name])
+            inst = LLVM.user(use)
+            inst isa LLVM.Instruction && push!(found, (inst, "(a library that the program opens when it runs)", name))
+        end
+    end
+    isempty(found) && return LibraryCall[]
+    # (a `ccall` has a function of its own that makes the lookup, `jlplt_name`, and a global that holds what it found (`jlplt_name_got`): the places that matter are the ones that read the global, in the code that calls)
+    globals = LLVM.globals(mod)
+    expanded = Tuple{LLVM.Instruction,String,String}[]
+    for (inst, library, name) in found
+        fn = LLVM.parent(LLVM.parent(inst))
+        got = startswith(LLVM.name(fn), "jlplt_") ? get(globals, LLVM.name(fn) * "_got", nothing) : nothing
+        users = got === nothing ? LLVM.Instruction[] :
+                LLVM.Instruction[LLVM.user(use) for use in LLVM.uses(got) if LLVM.user(use) isa LLVM.Instruction && LLVM.parent(LLVM.parent(LLVM.user(use))) != fn]
+        isempty(users) ? push!(expanded, (inst, library, name)) : append!(expanded, ((user, library, name) for user in users))
+    end
+    found = expanded
+    callers = callers_of(mod)
+    calls = LibraryCall[]
+    seen = Set{Any}()
+    per_function = Dict{Tuple{String,String},Int}()
+    for (inst, library, name) in found
+        fn = LLVM.parent(LLVM.parent(inst))
+        fname = LLVM.name(fn)
+        frames = debug_frames(inst)
+        key = (library, name, fname, first(frames, 1))
+        key in seen && continue
+        push!(seen, key)
+        n = per_function[(library, name)] = get(per_function, (library, name), 0) + 1
+        n > limit && continue
+        path = path_to_entry(callers, fname)
+        site = DynamicSite(function_of(inst), signature_of(fn), frames, String[readable_name(p) for p in path], site_methods(inst, path, fns),
+                           String[haskey(fns, p) ? signature_of(fns[p]) : readable_name(p) for p in path])
+        push!(calls, LibraryCall(library, name, site))
+    end
+    return calls
+end
+
+# what to do instead, for the libraries that there is a way around for
+function library_hint(path::AbstractString)
+    base = basename(path)
+    startswith(base, "libblastrampoline") || occursin("openblas", lowercase(base)) || startswith(base, "libopenblas") ?
+        "BLAS and LAPACK: `libraries = :replace` has Julia versions of many of the functions (products, `lu`, `cholesky`, `qr`, `\\`, `inv`, `det`, the eigenproblems of symmetric matrices, ...); the others are an error when the program reaches them." :
+    startswith(base, "libpcre2") ? "Regex (PCRE2): `libraries = :replace` matches with automata that are made when compiling, with Automa.jl (`using Automa` first), for the patterns that are in the program." :
+    startswith(base, "libgmp") || startswith(base, "libmpfr") ? "BigInt and BigFloat (GMP and MPFR) have no replacement written in Julia yet: `Int128` or a type of your own for numbers that are not large, otherwise `libraries = :system` or `:bundle`." :
+    ""
+end
+
+function Base.showerror(io::IO, e::LibraryCallError)
+    print(io, "LibraryCallError: the program calls functions of libraries, and `libraries = :error` does not allow any")
+    libraries = unique(call.library for call in e.calls)
+    for library in libraries
+        print(io, "\n\n", startswith(library, "(") ? library : string("The library ", library), ":")
+        for call in e.calls
+            call.library == library || continue
+            site = call.site
+            print(io, "\n  ", call.function_name, ", called in ", site.signature)
+            isempty(site.frames) || print(io, "\n      at ", join(first(site.frames, 4), ", inlined into "))
+            length(site.path) > 1 && print(io, "\n      reached through ", join(site.path, " -> "))
+        end
+        hint = library_hint(library)
+        isempty(hint) || print(io, "\n  Hint: ", hint)
+    end
+    print(io, "\n\n`libraries = :system` (the default where the program can load libraries) has the program open the libraries that it was compiled with, at the same paths, when it runs, and `libraries = :bundle` copies them next to it. ",
+          "`libraries = :replace` replaces what has a replacement in Julia and bundles the rest.")
+end
+
 """
     UnsupportedCodeError
 

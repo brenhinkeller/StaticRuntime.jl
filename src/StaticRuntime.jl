@@ -19,7 +19,7 @@ include("registry.jl")
 
 # The runtime that is linked into programs (a module of its own), our method table, and our LLVM passes
 include("runtime/runtime.jl")
-using .Runtime: link_runtime!, UnsupportedCodeError, target_system, target_arch, target_macos, target_windows, target_wasm, target_ucrt, target_choice, target_value, with_target, TARGET_SYSTEM, TARGET_ARCH, TARGET_CROSS, TARGET_UCRT
+using .Runtime: link_runtime!, UnsupportedCodeError, LibraryCallError, target_system, target_arch, target_macos, target_windows, target_wasm, target_ucrt, target_choice, target_value, with_target, TARGET_SYSTEM, TARGET_ARCH, TARGET_CROSS, TARGET_UCRT
 include("method_table.jl")   # our method table, `@device_override`, and the parameters of our compilations
 include("extensions.jl")     # functions that package extensions add methods to (Makie)
 include("llvm/tags.jl")      # the type tags of the objects that a program allocates
@@ -185,7 +185,7 @@ for f in (:compile_executable, :compile_shlib, :static_code_typed, :static_llvm_
     @eval begin
         function $f(args...; method_table = method_table, params = nothing, strict::Bool = true, stub_errors::Bool = true, allow = (), gc = default_gc(), target = default_target(),
                     libraries::Union{Symbol,Nothing} = nothing, small::Bool = false, optimize::Bool = default_optimize(), strip::Bool = true, llvm_postprocess = nothing, inspect_llvm = nothing, kwargs...)
-            libraries === nothing || libraries in (:system, :bundle, :replace) || throw(ArgumentError("`libraries` is `:system`, `:bundle` or `:replace`, not `$(repr(libraries))`"))
+            libraries === nothing || libraries in (:system, :bundle, :replace, :error) || throw(ArgumentError("`libraries` is `:system`, `:bundle`, `:replace` or `:error`, not `$(repr(libraries))`"))
             target = resolve_target(target)
             $(f === :compile_executable ? :(output = get(kwargs, :output, :executable)) : :(output = :executable))
             output in (:executable, :object, :llvmir) || throw(ArgumentError("`output` is `:executable`, `:object` or `:llvmir`, not `$(repr(output))`"))
@@ -247,7 +247,7 @@ for f in (:compile_executable, :compile_shlib, :static_code_typed, :static_llvm_
         `libraries` is where a program looks for the libraries that it calls functions of (BigInt, Regex, a JLL, a library of yours): `:system` (the default)
         at the path that they have when compiling, or `:bundle`, in the folder `lib` next to the program, where they are copied (those that they need as
         well), and, if they are not there, at that path. The default is `:system`, but `:replace` for the targets that cannot load a library (WebAssembly, another system or architecture than the host's: a call of
-        a function of a library that has no replacement in Julia is then an error when it is reached, which says so). `:replace` replaces the libraries that have a replacement in Julia by it, and bundles the others. So far that is
+        a function of a library that has no replacement in Julia is then an error when it is reached, which says so). `:error` allows no library: compiling a program that calls a function of one fails with a [`LibraryCallError`](@ref) that says which functions of which libraries, where in the Julia code they are called from, and what to do instead. `:replace` replaces the libraries that have a replacement in Julia by it, and bundles the others. So far that is
         PCRE2 (`Regex`): the matcher is in Julia, over automata that are made when the program is compiled with [Automa.jl](https://github.com/BioJulia/Automa.jl) (`using Automa` first), so only
         the patterns that are in the program then (literals, `r"..."`) can be used, and what they accept is in the section on Regex of the manual.
 
@@ -386,7 +386,7 @@ end
 export compile_script, compile_script_string, cross_target
 export compile_executable, compile_shlib, static_code_llvm, static_code_typed, static_code_native,
        static_llvm_module, @device_override
-export UnsupportedCodeError, InferenceError, add_dispatch_candidates!, add_deserialize_types!, @assume, @assume_field, @assume_field_embedded
+export UnsupportedCodeError, LibraryCallError, InferenceError, add_dispatch_candidates!, add_deserialize_types!, @assume, @assume_field, @assume_field_embedded
 export StaticIO, StaticFile, STDIN, STDOUT, STDERR
 export static_result, static_status, static_status_batch, undefined_symbols, allocation_sites, @static_test
 export gc_live_bytes, gc_collections, gc_heap_bytes

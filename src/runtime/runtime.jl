@@ -17,7 +17,7 @@ using LLVM: LLVM, @dispose, run!
 using LLVM.Passes: GlobalDCEPass
 using StaticCompiler: isinttoptr, constant_address # from the pointer check
 
-export link_runtime!, UnsupportedCodeError
+export link_runtime!, UnsupportedCodeError, LibraryCallError
 
 # LLVM helpers
 
@@ -124,6 +124,11 @@ function rename_julia_setjmp!(mod::LLVM.Module)
 end
 
 function link_runtime_resolving!(mod::LLVM.Module; strict::Bool = true, stub_errors::Bool = true, allow = (), gc = Sys.isapple() || Sys.islinux() ? :auto : false, libraries::Symbol = :system, bounded::Bool = false, optimize::Bool = false, cfunctions::AbstractVector{CFunctionRoot} = CFunctionRoot[], libraries_used::Base.RefValue{LibraryPlan} = Ref(LibraryPlan()), strip::Bool = false, known_objects::AbstractVector = Any[])
+    # (`libraries = :error`: what the program calls of libraries is said now, before the lookups are resolved, with where in the Julia code it is)
+    if libraries === :error
+        calls = library_calls(mod)
+        isempty(calls) || throw(LibraryCallError(calls))
+    end
     rename_julia_setjmp!(mod)
     link_cfunctions!(mod, cfunctions) && run!(GlobalDCEPass(), mod)
     blas = resolve_blas_lookups!(mod) # (before what they are given is embedded)

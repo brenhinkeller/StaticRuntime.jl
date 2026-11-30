@@ -199,6 +199,31 @@ function register_library!(plan::LibraryPlan, lib, handle, libraries::Symbol)
     return i
 end
 
+# The library and the function that a lookup call (`ijl_lazy_load_and_lookup`, `ijl_load_and_lookup`) is for, and the path of the library, or `nothing` for a lookup that is not of a library of the program: a function of the C library, of
+# the runtime of Julia, or one that has no library
+function lookup_target(call::LLVM.CallInst)
+    ops = LLVM.operands(call)
+    lib_op = ops[1]
+    if LLVM.name(LLVM.called_operand(call)) == "ijl_load_and_lookup"
+        libname, name = constant_cstring(lib_op), constant_cstring(ops[2])
+        name === nothing && return nothing
+        (name in RUNTIME_SHIM_FUNCTIONS || name in LIBC_FUNCTIONS || haskey(LIBJULIA_ALIASES, name)) && return nothing
+        # (no library: the function is looked for in the ones that are loaded, as a library that was opened with
+        # `RTLD_GLOBAL` has it, MPI.jl's `libmpi`: it is the library that has it now)
+        libname === nothing && (libname = symbol_owner(name))
+        libname === nothing && return nothing
+        lib = libname
+    else
+        lib, sym = constant_object(lib_op), constant_object(ops[2])
+        (sym isa Union{Symbol,String}) || return nothing
+        name = String(sym)
+    end
+    path = library_path(lib)
+    path === nothing && return nothing
+    any(p -> startswith(basename(path), p), RUNTIME_LIBRARIES) && return nothing
+    return lib, name, path
+end
+
 # The lookups of `mod` that can be resolved: the names of those that are called by name (libm), and, of the others, the
 # libraries and the functions, which the loader makes the lookups of when the program runs. The calls are replaced: by
 # the function, or by `static_library_symbol(i)`.
@@ -216,26 +241,11 @@ function resolve_library_lookups!(mod::LLVM.Module; libraries::Symbol = :system)
         append!(calls, (LLVM.user(use) for use in LLVM.uses(fns[f]) if LLVM.user(use) isa LLVM.CallInst))
     end
     for call in calls
-        ops = LLVM.operands(call)
-        lib_op = ops[1]
-        if LLVM.name(LLVM.called_operand(call)) == "ijl_load_and_lookup"
-            libname, name = constant_cstring(lib_op), constant_cstring(ops[2])
-            name === nothing && continue
-            (name in RUNTIME_SHIM_FUNCTIONS || name in LIBC_FUNCTIONS || haskey(LIBJULIA_ALIASES, name)) && continue
-            # (no library: the function is looked for in the ones that are loaded, as a library that was opened with
-            # `RTLD_GLOBAL` has it, MPI.jl's `libmpi`: it is the library that has it now)
-            libname === nothing && (libname = symbol_owner(name))
-            libname === nothing && continue
-            lib = libname
-        else
-            lib, sym = constant_object(lib_op), constant_object(ops[2])
-            (sym isa Union{Symbol,String}) || continue
-            name = String(sym)
-        end
-        path = library_path(lib)
-        path === nothing && continue
+        target = lookup_target(call)
+        target === nothing && continue
+        lib, name, path = target
+        lib_op = LLVM.operands(call)[1]
         base = basename(path)
-        any(p -> startswith(base, p), RUNTIME_LIBRARIES) && continue
         handle = open_library(lib)
         (handle !== nothing && Libdl.dlsym_e(handle, name) != C_NULL) || continue
         if any(p -> startswith(base, p), LIBM_PREFIXES)
