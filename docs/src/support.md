@@ -191,13 +191,17 @@ A `ccall` into a compiled library (e.g., `ccall((:name, "libname"), ...)`) shoul
 Where the compiled code looks for those libraries may be specified with the `libraries` keyword argument:
 
 ```julia
-compile_executable(f, types, dir, name)                       # libraries = :system, the default
+compile_executable(f, types, dir, name)                       # libraries = :system, the default (:replace for a target that cannot load libraries)
 compile_executable(f, types, dir, name; libraries = :bundle)
 ```
 
 * `:system` — the program opens the library at the **path that it had when compiling** (for example, a JLL in `~/.julia/artifacts`). 
   The compiled program is not independent of that file. 
   If the library is missing when the compiled program is run, the program will error.
+
+* `:replace` — the functions of libraries that have a replacement written in Julia (BLAS and LAPACK, PCRE2) are replaced by it, and the other libraries are bundled as for `:bundle`. It is **the default for a target that
+  cannot load the libraries of this machine**: WebAssembly, and another system or architecture than the host's. Calling a function of BLAS or LAPACK that has no replacement yet is then an
+  error when it is reached, which names the function (`BigInt`, `BigFloat` and the JLLs need a library and are refused there, as they were). A program for such a target is made with `libraries = :system` to ask for the libraries anyway.
 
 * `:bundle` — the libraries (and dependents: e.g.,  `libmpfr` needs `libgmp`) are copied to the folder `lib` next to the program, 
   and the program looks there first, relative to where *it* is, 
@@ -292,9 +296,9 @@ other types use generic Julia code, which compiles like any other.
 ### Without the libraries: `libraries = :replace`
 
 With `libraries = :replace` the functions of BLAS and LAPACK that have a replacement written in Julia (the ones that a program for WebAssembly uses, which has no libraries to load) are those that the program calls, and
-it does not load libblastrampoline or the library that backs it: matrix products and `mul!`, `dot`, `norm`, `axpy!`, `scal!`, matrix-vector products, `\`, `inv`, `det`, `lu`, `cholesky`, `qr` (also with pivoting; least squares for a matrix that has not the rank of its size is refused) and triangular solves. They are blocked algorithms, written in Julia, and not the ones of OpenBLAS (or Accelerate, or MKL): the sums are in another order, so the last
+it does not load libblastrampoline or the library that backs it: matrix products and `mul!`, `dot`, `norm`, `axpy!`, `scal!`, matrix-vector products, `\`, `inv`, `det`, `lu`, `cholesky`, `qr` (also with pivoting; least squares for a matrix that has not the rank of its size is refused), triangular solves, and the eigenvalues and eigenvectors of symmetric and Hermitian matrices (also generalized, `eigen(A, B)` for a positive definite `B`) and of symmetric tridiagonal ones. They are blocked algorithms, written in Julia, and not the ones of OpenBLAS (or Accelerate, or MKL): the sums are in another order, so the last
 digits of a result can differ from the library's, and they run on one thread. On an M1 a product of matrices takes about 1.1 times as long as OpenBLAS's does on one thread (Float32: 1.5), and a
-LU or Cholesky factorization 1.3 to 2 times. The others that LAPACK has (`eigen`, `eigvals`, `svd`, `svdvals`, `schur`, ...) still call the library, and
+LU or Cholesky factorization 1.3 to 2 times. The symmetric eigenproblem is the reduction to a tridiagonal matrix by Householder reflectors (`hetrd!`, as LAPACK has it) and the implicit QL iteration, so the eigenvalues have the accuracy of the matrix, not the relative accuracy of each that the library's representations of the tridiagonal matrix (`stemr`) can give, and for large matrices it is slower than they are. The others that LAPACK has (`eigen` and `eigvals` of matrices that are not symmetric, `svd`, `svdvals`, `schur`, ...) still call the library, and
 the program needs it where it runs as it does without `:replace`.
 
 ## SparseArrays

@@ -914,10 +914,11 @@ function target_replacement(@nospecialize(f))
     isempty(TARGET_REPLACEMENTS) && return nothing
     table = get(TARGET_REPLACEMENTS, TARGET_SYSTEM[], nothing)
     table === nothing || (g = get(table, f, nothing)) === nothing || return g
-    # (`:cross`: for every program that is made for another target than the host's)
-    table = TARGET_CROSS[] ? get(TARGET_REPLACEMENTS, :cross, nothing) : nothing
-    table === nothing || (g = get(table, f, nothing)) === nothing || return g
+    # (`libraries = :replace`: what is written in Julia for a function of a library)
     table = REPLACE_LIBRARIES[] ? get(TARGET_REPLACEMENTS, :replace, nothing) : nothing
+    table === nothing || (g = get(table, f, nothing)) === nothing || return g
+    # (`:cross`: for every program that is made for another target than the host's: what a function of a library is, where there is no library to call)
+    table = TARGET_CROSS[] ? get(TARGET_REPLACEMENTS, :cross, nothing) : nothing
     return table === nothing ? nothing : get(table, f, nothing)
 end
 

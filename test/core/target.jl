@@ -48,6 +48,26 @@ end
     end
 end
 
+# `libraries` is `:replace` for a target that cannot load the libraries of the machine, and a replacement written in Julia comes before the error that says that there is none
+@testset "libraries is :replace where there is no library to load" begin
+    SC = StaticRuntime.StaticCompiler
+    @test StaticRuntime.can_load_libraries(SC.StaticTarget())
+    @test !StaticRuntime.can_load_libraries(StaticRuntime.cross_target("wasm64-unknown-unknown"))
+    @test !StaticRuntime.can_load_libraries(StaticRuntime.cross_target("aarch64-unknown-linux-gnu"))
+    @test !StaticRuntime.can_load_libraries(StaticRuntime.cross_target(SC.target_triple(SC.StaticTarget()))) # (made for by retargeting, whichever machine)
+    f, stub, real = () -> 1, () -> 2, () -> 3
+    StaticRuntime.replace_on_target!(:cross, f, stub)
+    StaticRuntime.replace_on_target!(:replace, f, real)
+    try
+        cross(g) = StaticRuntime.Runtime.with_target(g, :wasm, :wasm64; cross = true)
+        @test cross(() -> StaticRuntime.target_replacement(f)) === stub
+        @test cross(() -> Base.ScopedValues.with(() -> StaticRuntime.target_replacement(f), StaticRuntime.REPLACE_LIBRARIES => true)) === real
+        @test Base.ScopedValues.with(() -> StaticRuntime.target_replacement(f), StaticRuntime.REPLACE_LIBRARIES => true) === real # (also for a program of the host's: `libraries = :replace`)
+    finally
+        delete!(StaticRuntime.TARGET_REPLACEMENTS[:cross], f); delete!(StaticRuntime.TARGET_REPLACEMENTS[:replace], f)
+    end
+end
+
 # the module of the program is made for the target by LLVM operations (`finalize_module!`), which these check without a tool or a target: the names of the C library of the system, the setjmp of WebAssembly,
 # the standard streams and the top of the stack
 # `cross_target` is StaticCompiler's `StaticTarget`: made for by retargeting (the triple, the CPU and the features of the target), with the toolchain that links it

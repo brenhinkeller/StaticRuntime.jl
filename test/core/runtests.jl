@@ -2,7 +2,7 @@
 println("\n")
 @info "Core tests:"
 
-# A group of tests that fails does not stop the ones after it (what a run on a machine that is not at hand, in CI, is for is to say what fails: one failure at the start would hide the rest): the groups that failed are said at the end, which is what fails
+# A group of tests that fails does not stop the ones after it
 const FAILED_GROUPS = String[]
 function run_group(f, name)
     try
@@ -36,10 +36,7 @@ run_group("Runtime") do
         @testset verbose=true "Finalizers" include_timed("finalizers.jl")
         @testset verbose=true "Exceptions" include_timed("exceptions.jl")
         @testset verbose=true "Default Entry" include_timed("executables.jl")
-        @testset verbose=true "Files and the system" include_timed("files.jl")
-        @testset verbose=true "Processes" include_timed("process.jl")
         @testset verbose=true "Scripts" include_timed("scripts.jl")
-        @testset verbose=true "Targets for cross-compilation" include_timed("target.jl")
     end
 end
 
@@ -62,6 +59,8 @@ run_group("Symbols") do; @testset verbose=true "Symbols" include_timed("symbols.
 run_group("Containers") do; @testset verbose=true "Containers" include_timed("containers.jl"); end
 run_group("Tuples") do; @testset verbose=true "Tuples" include_timed("tuples.jl"); end
 run_group("Tasks") do; @testset verbose=true "Tasks" include_timed("tasks.jl"); end
+run_group("Processes") do; @testset verbose=true "Processes" include_timed("process.jl"); end
+run_group("Filesystem") do; @testset verbose=true "Filesystem" include_timed("files.jl"); end
 
 # Printing
 run_group("Print, show, and display") do; @testset verbose=true "Print, show, and display" include_timed("printing.jl"); end
@@ -70,6 +69,9 @@ run_group("Print, show, and display") do; @testset verbose=true "Print, show, an
 run_group("Libraries") do; @testset verbose=true "Libraries" include_timed("libraries.jl"); end
 run_group("BLAS and LAPACK in Julia") do; @testset verbose=true "BLAS and LAPACK in Julia" include_timed("linalg_replace.jl"); end
 run_group("Regex without PCRE2") do; @testset verbose=true "Regex without PCRE2" include_timed("regex_replace.jl"); end
+
+# Cross-compilation
+@testset verbose=true "Targets for cross-compilation" include_timed("target.jl")
 
 # What is not supported, and what happens then
 run_group("Limitations") do; @testset verbose=true "Limitations" include_timed("limitations.jl"); end

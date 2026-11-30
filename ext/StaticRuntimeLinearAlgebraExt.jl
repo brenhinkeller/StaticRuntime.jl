@@ -1121,8 +1121,624 @@ function static_laic1!(job::Integer, x::AbstractVector{T}, sest::T, w::AbstractV
     return sestpr, s, c
 end
 # (the least squares problems of matrices that have not the rank of their size are not solved here)
-static_tzrzf!(A::AbstractMatrix) = error("least squares problems of rank deficient matrices are not supported in a program for WebAssembly")
-static_ormrz!(side::AbstractChar, trans::AbstractChar, A::AbstractMatrix, tau::AbstractVector, C::AbstractMatrix) = error("least squares problems of rank deficient matrices are not supported in a program for WebAssembly")
+static_tzrzf!(A::AbstractMatrix) = error("least squares problems of rank deficient matrices are not yet supported in pure Julia")
+static_ormrz!(side::AbstractChar, trans::AbstractChar, A::AbstractMatrix, tau::AbstractVector, C::AbstractMatrix) = error("least squares problems of rank deficient matrices are not yet supported in pure Julia")
+
+## Eigenvalue problems of symmetric and Hermitian matrices, and of symmetric tridiagonal ones (included by `StaticRuntimeLinearAlgebraExt.jl`)
+#
+# LAPACK reduces a matrix to the tridiagonal form by Householder reflectors (`sytrd`, `hetrd`), and finds the eigenvalues and vectors of that with an implicit QL iteration (`steqr`) or by
+# the methods that it has for them (`stemr`: the representations that are relatively robust; `stedc`: divide and conquer). Here the first is the same (the reflectors are the ones that LAPACK has, and so are
+# the tridiagonal matrix and the factors that `hetrd!` gives), and the second is the implicit QL iteration, which gives the eigenvalues to the accuracy of the matrix (not to the relative accuracy of each, which
+# `stemr` has for tridiagonal matrices that define their eigenvalues better than that), and the eigenvectors that it has are orthonormal to rounding. Which of `syev!`, `syevd!` and `syevr!` is called does not change what is done.
+
+using LinearAlgebra: LAPACKException, PosDefException, checksquare, norm, I, tril, triu
+
+# the Hermitian matrix of which the triangle `uplo` is stored, in full
+function full_hermitian(A::AbstractMatrix{T}, uplo::AbstractChar) where {T}
+    n = size(A, 1)
+    F = Matrix{T}(undef, n, n)
+    for j in 1:n, i in 1:n
+        F[i, j] = (uplo == 'L' ? i >= j : i <= j) ? A[i, j] : conj(A[j, i])
+        i == j && (F[i, j] = real(F[i, j]))
+    end
+    return F
+end
+
+# the reflector `H = I - tau * [1; v] * [1; v]'` with `H' * [alpha; x] = [beta; 0]` (`larfg`: `beta` is real): the vector `x` is made `v`, and `beta` and `tau` are returned
+function larfg!(alpha::T, x::AbstractVector{T}) where {T}
+    R = real(T)
+    xnorm = isempty(x) ? zero(R) : norm(x)
+    iszero(xnorm) && iszero(imag(alpha)) && return alpha, zero(T)
+    beta = -copysign(sqrt(abs2(alpha) + xnorm^2), real(alpha))
+    tau = T <: Complex ? complex((beta - real(alpha)) / beta, -imag(alpha) / beta) : convert(T, (beta - alpha) / beta)
+    scale = inv(alpha - beta)
+    for i in eachindex(x)
+        x[i] *= scale
+    end
+    return convert(T, beta), tau
+end
+
+# `w = tau * A[r0:r0+m-1, r0:r0+m-1] * v` for the Hermitian matrix of which the triangle `uplo` is stored (the diagonal is real)
+function hermitian_matvec!(w::AbstractVector{T}, A::AbstractMatrix{T}, r0::Int, m::Int, uplo::AbstractChar, v::AbstractVector{T}, tau::T) where {T}
+    fill!(w, zero(T))
+    @inbounds for k in 1:m
+        vk = v[k]
+        if uplo == 'L'
+            w[k] += real(A[r0+k-1, r0+k-1]) * vk
+            for j in k+1:m
+                a = A[r0+j-1, r0+k-1]
+                w[j] += a * vk
+                w[k] += conj(a) * v[j]
+            end
+        else
+            w[k] += real(A[r0+k-1, r0+k-1]) * vk
+            for j in 1:k-1
+                a = A[r0+j-1, r0+k-1]
+                w[j] += a * vk
+                w[k] += conj(a) * v[j]
+            end
+        end
+    end
+    @inbounds for j in 1:m
+        w[j] *= tau
+    end
+    return w
+end
+
+# `A -= v * w' + w * v'` on the triangle `uplo` of the `m` by `m` block of `A` that starts at `r0`
+function hermitian_rank2!(A::AbstractMatrix{T}, r0::Int, m::Int, uplo::AbstractChar, v::AbstractVector{T}, w::AbstractVector{T}) where {T}
+    @inbounds for k in 1:m
+        for j in (uplo == 'L' ? (k:m) : (1:k))
+            A[r0+j-1, r0+k-1] -= v[j] * conj(w[k]) + w[j] * conj(v[k])
+        end
+        T <: Complex && (A[r0+k-1, r0+k-1] = real(A[r0+k-1, r0+k-1]))
+    end
+end
+
+# the reduction to a real symmetric tridiagonal matrix `T = Q' * A * Q` (`hetd2`): the reflectors replace the triangle of `A` that is not the diagonal and the one next to it, the diagonal is `d`, the one next to it
+# is `e`, and `tau` are the factors of the reflectors
+function static_hetrd!(uplo::AbstractChar, A::AbstractMatrix{T}) where {T<:BlasFloat}
+    n = checksquare(A)
+    R = real(T)
+    d = zeros(R, n)
+    e = zeros(R, max(n - 1, 0))
+    tau = zeros(T, max(n - 1, 0))
+    n == 0 && return A, tau, d, e
+    if uplo == 'L'
+        T <: Complex && (A[1, 1] = real(A[1, 1]))
+        for i in 1:n-1
+            m = n - i
+            beta, taui = larfg!(A[i+1, i], i + 1 < n ? view(A, i+2:n, i) : view(A, 1:0, i))
+            e[i] = real(beta)
+            if !iszero(taui)
+                A[i+1, i] = one(T)
+                v = view(A, i+1:n, i)
+                w = Vector{T}(undef, m)
+                hermitian_matvec!(w, A, i + 1, m, 'L', v, taui)
+                s = zero(T)
+                for j in 1:m
+                    s += conj(w[j]) * v[j]
+                end
+                a2 = -(taui * s) / 2
+                for j in 1:m
+                    w[j] += a2 * v[j]
+                end
+                hermitian_rank2!(A, i + 1, m, 'L', v, w)
+            elseif T <: Complex
+                A[i+1, i+1] = real(A[i+1, i+1])
+            end
+            A[i+1, i] = convert(T, e[i])
+            d[i] = real(A[i, i])
+            tau[i] = taui
+        end
+        d[n] = real(A[n, n])
+    else
+        T <: Complex && (A[n, n] = real(A[n, n]))
+        for i in n-1:-1:1
+            beta, taui = larfg!(A[i, i+1], view(A, 1:i-1, i + 1))
+            e[i] = real(beta)
+            if !iszero(taui)
+                A[i, i+1] = one(T)
+                v = view(A, 1:i, i + 1)
+                w = Vector{T}(undef, i)
+                hermitian_matvec!(w, A, 1, i, 'U', v, taui)
+                s = zero(T)
+                for j in 1:i
+                    s += conj(w[j]) * v[j]
+                end
+                a2 = -(taui * s) / 2
+                for j in 1:i
+                    w[j] += a2 * v[j]
+                end
+                hermitian_rank2!(A, 1, i, 'U', v, w)
+            elseif T <: Complex
+                A[i, i] = real(A[i, i])
+            end
+            A[i, i+1] = convert(T, e[i])
+            d[i+1] = real(A[i+1, i+1])
+            tau[i] = taui
+        end
+        d[1] = real(A[1, 1])
+    end
+    return A, tau, d, e
+end
+
+# the reflectors of `hetrd!`, as the vectors that they are made of and their factors, in the order that `Q` is the product of them (`Q = H(1) * ... * H(n-1)` for `'L'`, and `Q = H(n-1) * ... * H(1)` for `'U'`)
+function tridiagonal_reflectors(uplo::AbstractChar, A::AbstractMatrix{T}, tau::AbstractVector{T}) where {T}
+    n = size(A, 1)
+    out = Tuple{Vector{T},T,UnitRange{Int}}[]
+    if uplo == 'L'
+        for i in 1:n-1
+            v = T[one(T); A[i+2:n, i]]
+            push!(out, (v, tau[i], i+1:n))
+        end
+    else
+        for i in n-1:-1:1 # (`H(i)` has `v(i) = 1` and `v(1:i-1)` in column `i + 1`)
+            v = T[A[1:i-1, i+1]; one(T)]
+            push!(out, (v, tau[i], 1:i))
+        end
+    end
+    return out
+end
+# `C = H * C` (`H = I - tau v v'`), for the rows `rows` of `C`, or `C = C * H` for its columns: `tau` is conjugated for `H'`
+function apply_reflector!(side::AbstractChar, C::AbstractMatrix{T}, v::AbstractVector{T}, tau::T, rows::UnitRange{Int}) where {T}
+    iszero(tau) && return C
+    if side == 'L'
+        for j in 1:size(C, 2)
+            s = zero(T)
+            @inbounds for (k, r) in enumerate(rows)
+                s += conj(v[k]) * C[r, j]
+            end
+            s *= tau
+            @inbounds for (k, r) in enumerate(rows)
+                C[r, j] -= v[k] * s
+            end
+        end
+    else
+        for i in 1:size(C, 1)
+            s = zero(T)
+            @inbounds for (k, r) in enumerate(rows)
+                s += C[i, r] * v[k]
+            end
+            s *= tau
+            @inbounds for (k, r) in enumerate(rows)
+                C[i, r] -= s * conj(v[k])
+            end
+        end
+    end
+    return C
+end
+function static_ormtr!(side::AbstractChar, uplo::AbstractChar, trans::AbstractChar, A::AbstractMatrix{T}, tau::AbstractVector{T}, C::AbstractMatrix{T}) where {T<:BlasFloat}
+    refl = tridiagonal_reflectors(uplo, A, tau)
+    adjoint = trans != 'N'
+    # `Q * C = H1 (H2 (... C))`: the last is applied first; for `Q' * C` the first; `C * Q = ((C H1) H2) ...`, and `C * Q'` with the last first
+    order = (side == 'L') != adjoint ? reverse(refl) : refl
+    for (v, t, rows) in order
+        apply_reflector!(side, C, v, adjoint ? conj(t) : t, rows)
+    end
+    return C
+end
+# `Q` of `hetrd!`, in `A`
+function static_orgtr!(uplo::AbstractChar, A::AbstractMatrix{T}, tau::AbstractVector{T}) where {T<:BlasFloat}
+    n = size(A, 1)
+    refl = tridiagonal_reflectors(uplo, A, tau)
+    Q = Matrix{T}(I, n, n)
+    for (v, t, rows) in reverse(refl)
+        apply_reflector!('L', Q, v, t, rows)
+    end
+    copyto!(A, Q)
+    return A
+end
+
+# The eigenvalues of the symmetric tridiagonal matrix of the diagonal `d` and the off-diagonal `e0` (which is `e0[i]` between the rows `i` and `i + 1`), in ascending order in `d`, by the implicit QL
+# iteration with shifts (`tql2` of EISPACK, which `steqr` is of LAPACK): and the rotations that it makes are applied to the columns of `V`, which are then the eigenvectors (of the matrix that `V` was made
+# of the tridiagonal form: the identity, for the matrix itself). Returns the index of the eigenvalue that did not converge, or 0.
+function tridiagonal_ql!(d::AbstractVector{R}, e0::AbstractVector{R}, V::Union{Nothing,AbstractMatrix}) where {R<:AbstractFloat}
+    n = length(d)
+    e = zeros(R, n + 1)
+    for i in 1:n-1
+        e[i] = e0[i]
+    end
+    f = zero(R)
+    tst1 = zero(R)
+    epsilon = eps(R)
+    for l in 1:n
+        tst1 = max(tst1, abs(d[l]) + abs(e[l]))
+        m = l
+        while m < n && abs(e[m]) > epsilon * tst1
+            m += 1
+        end
+        if m > l
+            iter = 0
+            while true
+                iter += 1
+                iter > 60 && return l
+                g = d[l]
+                p = (d[l+1] - g) / (2 * e[l])
+                r = hypot(p, one(R))
+                p < 0 && (r = -r)
+                d[l] = e[l] / (p + r)
+                d[l+1] = e[l] * (p + r)
+                dl1 = d[l+1]
+                h = g - d[l]
+                for i in l+2:n
+                    d[i] -= h
+                end
+                f += h
+                p = d[m]
+                c = one(R); c2 = c; c3 = c
+                el1 = e[l+1]
+                s = zero(R); s2 = zero(R)
+                for i in m-1:-1:l
+                    c3 = c2
+                    c2 = c
+                    s2 = s
+                    g = c * e[i]
+                    h = c * p
+                    r = hypot(p, e[i])
+                    e[i+1] = s * r
+                    s = e[i] / r
+                    c = p / r
+                    p = c * d[i] - s * g
+                    d[i+1] = h + s * (c * g + s * d[i])
+                    if V !== nothing
+                        @inbounds for k in 1:size(V, 1)
+                            t = V[k, i+1]
+                            V[k, i+1] = s * V[k, i] + c * t
+                            V[k, i] = c * V[k, i] - s * t
+                        end
+                    end
+                end
+                p = -s * s2 * c3 * el1 * e[l] / dl1
+                e[l] = s * p
+                d[l] = c * p
+                abs(e[l]) <= epsilon * tst1 && break
+            end
+        end
+        d[l] += f
+        e[l] = zero(R)
+    end
+    # ascending
+    for i in 1:n-1
+        k = i
+        p = d[i]
+        for j in i+1:n
+            if d[j] < p
+                k = j
+                p = d[j]
+            end
+        end
+        if k != i
+            d[k] = d[i]
+            d[i] = p
+            if V !== nothing
+                @inbounds for r in 1:size(V, 1)
+                    V[r, i], V[r, k] = V[r, k], V[r, i]
+                end
+            end
+        end
+    end
+    return 0
+end
+
+# the indices of the eigenvalues (ascending in `w`) that `range` asks for: all, those in `(vl, vu]`, or the `il`th to the `iu`th
+function selected_eigenvalues(w::AbstractVector, range::AbstractChar, vl, vu, il::Integer, iu::Integer)
+    range in ('A', 'V', 'I') || throw(ArgumentError("range must be 'A', 'V' or 'I', but $range was passed"))
+    n = length(w)
+    if range == 'A'
+        return collect(1:n)
+    elseif range == 'V'
+        vl < vu || throw(ArgumentError("vl must be less than vu"))
+        return [i for i in 1:n if vl < w[i] <= vu]
+    end
+    (1 <= il <= max(iu, 1) && iu <= n) || (n == 0 && il == 1 && iu == 0) || throw(ArgumentError("invalid index range: il = $il, iu = $iu for n = $n"))
+    return collect(il:iu)
+end
+
+# eigenvalues, and the eigenvectors of the Hermitian matrix of which the triangle `uplo` of `A` is stored, and what was asked of them
+function hermitian_eigen!(jobz::AbstractChar, uplo::AbstractChar, A::AbstractMatrix{T}) where {T<:BlasFloat}
+    jobz in ('N', 'V') || throw(ArgumentError("jobz must be 'N' or 'V', but $jobz was passed"))
+    uplo in ('U', 'L') || throw(ArgumentError("uplo must be 'U' or 'L', but $uplo was passed"))
+    n = checksquare(A)
+    _, tau, d, e = static_hetrd!(uplo, A)
+    V = nothing
+    if jobz == 'V'
+        V = copy(A)
+        static_orgtr!(uplo, V, tau)
+    end
+    info = tridiagonal_ql!(d, e, V)
+    info == 0 || throw(LAPACKException(info))
+    return d, V
+end
+function static_syevr!(jobz::AbstractChar, range::AbstractChar, uplo::AbstractChar, A::AbstractMatrix{T}, vl::Real, vu::Real, il::Integer, iu::Integer, abstol::Real) where {T<:BlasFloat}
+    n = checksquare(A)
+    w, V = hermitian_eigen!(jobz, uplo, A)
+    sel = selected_eigenvalues(w, range, vl, vu, il, iu)
+    return w[sel], jobz == 'V' ? V[:, sel] : Matrix{T}(undef, n, 0)
+end
+static_syevr!(jobz::AbstractChar, A::AbstractMatrix) = static_syevr!(jobz, 'A', 'U', A, 0.0, 0.0, 0, 0, -1.0)
+function static_syev!(jobz::AbstractChar, uplo::AbstractChar, A::AbstractMatrix{T}) where {T<:BlasFloat}
+    w, V = hermitian_eigen!(jobz, uplo, A)
+    V === nothing || copyto!(A, V)
+    return w, A
+end
+static_syevd!(jobz::AbstractChar, uplo::AbstractChar, A::AbstractMatrix) = static_syev!(jobz, uplo, A)
+
+# the generalized problem of a symmetric (Hermitian) matrix and a positive definite one: `A x = lambda B x` (`itype` 1), `A B x = lambda x` (2), `B A x = lambda x` (3). `B` is factored (`B = L L'`, or `U' U`), the problem
+# is made into the standard one of `C` (`sygst`), and the eigenvectors of that are taken back
+function static_sygvd!(itype::Integer, jobz::AbstractChar, uplo::AbstractChar, A::AbstractMatrix{T}, B::AbstractMatrix{T}) where {T<:BlasFloat}
+    itype in 1:3 || throw(ArgumentError("itype must be 1, 2 or 3, but $itype was passed"))
+    n = checksquare(A)
+    n == checksquare(B) || throw(DimensionMismatch("dimensions of A, ($n,$n), and B, ($(checksquare(B)),$(checksquare(B))), must match"))
+    _, info = static_potrf!(uplo, B)
+    info == 0 || throw(PosDefException(info))
+    F = full_hermitian(A, uplo)
+    one_, zero_ = one(T), zero(T)
+    low = uplo == 'L'
+    Fac = low ? tril(B) : triu(B) # (the factor: `L`, or `U`)
+    if itype == 1 # C = inv(L) A inv(L'), or inv(U') A inv(U)
+        static_trsm!('L', uplo, low ? 'N' : 'C', 'N', one_, Fac, F)
+        static_trsm!('R', uplo, low ? 'C' : 'N', 'N', one_, Fac, F)
+    else          # C = L' A L, or U A U'
+        P = similar(F)
+        static_gemm!(low ? 'C' : 'N', 'N', one_, Fac, F, zero_, P)
+        static_gemm!('N', low ? 'N' : 'C', one_, P, Fac, zero_, F)
+    end
+    for j in 1:n, i in 1:j # (the matrix is Hermitian: what rounding made different is not)
+        v = (F[i, j] + conj(F[j, i])) / 2
+        F[i, j] = v
+        F[j, i] = conj(v)
+    end
+    w, V = hermitian_eigen!(jobz, 'L', F)
+    if jobz == 'V'
+        if itype == 3 # x = L y, or U' y
+            static_trmm!('L', uplo, low ? 'N' : 'C', 'N', one_, Fac, V)
+        else          # x = inv(L') y, or inv(U) y
+            static_trsm!('L', uplo, low ? 'C' : 'N', 'N', one_, Fac, V)
+        end
+        copyto!(A, V)
+    end
+    return w, A, B
+end
+
+## symmetric tridiagonal matrices
+
+static_stev!(job::AbstractChar, dv::AbstractVector{R}, ev::AbstractVector{R}) where {R<:BlasReal} = begin
+    n = length(dv)
+    job in ('N', 'V') || throw(ArgumentError("job must be 'N' or 'V', but $job was passed"))
+    length(ev) == n - 1 || length(ev) == n || throw(DimensionMismatch("ev has length $(length(ev)) but needs $(n - 1)"))
+    V = job == 'V' ? Matrix{R}(I, n, n) : nothing
+    info = tridiagonal_ql!(dv, ev, V)
+    info == 0 || throw(LAPACKException(info))
+    dv, V === nothing ? Matrix{R}(undef, n, 0) : V
+end
+function static_stegr!(jobz::AbstractChar, range::AbstractChar, dv::AbstractVector{R}, ev::AbstractVector{R}, vl::Real, vu::Real, il::Integer, iu::Integer) where {R<:BlasReal}
+    n = length(dv)
+    w = copy(dv)
+    V = jobz == 'V' ? Matrix{R}(I, n, n) : nothing
+    info = tridiagonal_ql!(w, ev, V)
+    info == 0 || throw(LAPACKException(info))
+    sel = selected_eigenvalues(w, range, vl, vu, il, iu)
+    return w[sel], V === nothing ? Matrix{R}(undef, n, 0) : V[:, sel]
+end
+# the blocks of the matrix: where the off-diagonal is zero (`isplit` is the last row of each block)
+function tridiagonal_splits(dv::AbstractVector{R}, ev::AbstractVector{R}) where {R}
+    n = length(dv)
+    splits = Int[]
+    for i in 1:n-1
+        iszero(ev[i]) && push!(splits, i)
+    end
+    push!(splits, n)
+    return splits
+end
+function static_stebz!(range::AbstractChar, order::AbstractChar, vl::R, vu::R, il::Integer, iu::Integer, abstol::Real, dv::AbstractVector{R}, ev::AbstractVector{R}) where {R<:BlasReal}
+    order in ('B', 'E') || throw(ArgumentError("order must be 'B' or 'E', but $order was passed"))
+    n = length(dv)
+    splits = tridiagonal_splits(dv, ev)
+    values = R[]
+    blocks = BlasInt[]
+    first_row = 1
+    for (b, last_row) in enumerate(splits)
+        m = last_row - first_row + 1
+        w = copy(dv[first_row:last_row])
+        info = tridiagonal_ql!(w, ev[first_row:last_row-1], nothing)
+        info == 0 || throw(LAPACKException(info))
+        append!(values, w)
+        append!(blocks, fill(BlasInt(b), m))
+        first_row = last_row + 1
+    end
+    global_order = sortperm(values)
+    sorted = values[global_order]
+    sel = selected_eigenvalues(sorted, range, vl, vu, il, iu)
+    chosen = global_order[sel] # (indices in `values`)
+    # `order = 'B'`: by block, and by value in each; `'E'`: by value
+    chosen = order == 'B' ? sort!(chosen; by = i -> (blocks[i], values[i])) : sort!(chosen; by = i -> values[i])
+    return values[chosen], blocks[chosen], BlasInt.(splits)
+end
+# eigenvectors for the eigenvalues `w_in` of the tridiagonal matrix (each of the block that `iblock_in` says): the vectors of the block, taken for the eigenvalue of the block that is the nearest, extended with zeros
+function static_stein!(dv::AbstractVector{R}, ev_in::AbstractVector{R}, w_in::AbstractVector{R}, iblock_in::AbstractVector{BlasInt}, isplit_in::AbstractVector{BlasInt}) where {R<:BlasReal}
+    n = length(dv)
+    m = length(w_in)
+    Z = zeros(R, n, m)
+    first_row = 1
+    for (b, last_row) in enumerate(isplit_in)
+        last_row = Int(last_row)
+        rows = first_row:last_row
+        mb = length(rows)
+        wanted = [k for k in 1:m if iblock_in[k] == b]
+        if !isempty(wanted)
+            w = copy(dv[rows])
+            V = Matrix{R}(I, mb, mb)
+            info = tridiagonal_ql!(w, ev_in[first_row:last_row-1], V)
+            info == 0 || throw(LAPACKException(info))
+            used = falses(mb)
+            for k in wanted
+                best, bj = Inf, 0
+                for j in 1:mb
+                    used[j] && continue
+                    dist = abs(w[j] - w_in[k])
+                    dist < best && ((best, bj) = (dist, j))
+                end
+                bj == 0 && (bj = argmin(abs.(w .- w_in[k])))
+                used[bj] = true
+                for (r, row) in enumerate(rows)
+                    Z[row, k] = V[r, bj]
+                end
+            end
+        end
+        first_row = last_row + 1
+    end
+    return Z
+end
+
+
+## The rest of the BLAS and LAPACK that `LinearAlgebra` calls on common paths (`axpby!`, `copytrito!`, `rot!`, ...)
+
+# `Y = a * X + b * Y` (`axpby!`): where `b` is zero `Y` is not read, as the library's
+function static_axpby!(n::Integer, a, X, incx::Integer, b, Y, incy::Integer)
+    GC.@preserve X Y begin
+        px, py = ptr(X), ptr(Y)
+        T = eltype(py)
+        alpha, beta = convert(T, a), convert(T, b)
+        ix, iy = static_start(n, incx), static_start(n, incy)
+        for i in 0:Int(n)-1
+            x = unsafe_load(px, ix + i * incx + 1)
+            y = iszero(beta) ? zero(T) : beta * unsafe_load(py, iy + i * incy + 1)
+            unsafe_store!(py, alpha * x + y, iy + i * incy + 1)
+        end
+    end
+    return Y
+end
+function static_axpby!(a::Number, X::AbstractArray, b::Number, Y::AbstractArray)
+    length(X) == length(Y) || throw(DimensionMismatch("x has length $(length(X)), but y has length $(length(Y))"))
+    return static_axpby!(length(X), a, X, stride(X, 1), b, Y, stride(Y, 1))
+end
+
+function static_blascopy!(n::Integer, X, incx::Integer, Y, incy::Integer)
+    GC.@preserve X Y begin
+        px, py = ptr(X), ptr(Y)
+        ix, iy = static_start(n, incx), static_start(n, incy)
+        for i in 0:Int(n)-1
+            unsafe_store!(py, unsafe_load(px, ix + i * incx + 1), iy + i * incy + 1)
+        end
+    end
+    return Y
+end
+
+# the index of the first element of the largest `abs` (`|re| + |im|` for complex numbers, as the library's), and 0 where there is none
+function static_iamax(n::Integer, X, incx::Integer)
+    (n < 1 || incx <= 0) && return BlasInt(0)
+    GC.@preserve X begin
+        px = ptr(X)
+        best, k = -one(real(eltype(px))), 0
+        for i in 0:Int(n)-1
+            x = unsafe_load(px, i * incx + 1)
+            m = abs(real(x)) + abs(imag(x))
+            if m > best
+                best, k = m, i + 1
+            end
+        end
+    end
+    return BlasInt(k)
+end
+static_iamax(X::AbstractArray) = static_iamax(length(X), X, stride(X, 1))
+
+# the plane rotation `x = c x + s y`, `y = c y - s x`
+function static_rot!(n::Integer, X, incx::Integer, Y, incy::Integer, c, s)
+    GC.@preserve X Y begin
+        px, py = ptr(X), ptr(Y)
+        T = eltype(px)
+        ix, iy = static_start(n, incx), static_start(n, incy)
+        for i in 0:Int(n)-1
+            x = unsafe_load(px, ix + i * incx + 1)
+            y = unsafe_load(py, iy + i * incy + 1)
+            unsafe_store!(px, c * x + s * y, ix + i * incx + 1)
+            unsafe_store!(py, c * y - s * x, iy + i * incy + 1)
+        end
+    end
+    return X, Y
+end
+
+# `A += alpha * x * x.'` (`syr!`), or `x * x'` with a real `alpha` and a real diagonal (`her!`), on the triangle `uplo`
+function rank_one_update!(uplo::AbstractChar, alpha, x::AbstractVector, A::AbstractMatrix, hermitian::Bool)
+    n = checksquare(A)
+    length(x) == n || throw(DimensionMismatch("A has size ($n,$n), but x has length $(length(x))"))
+    T = eltype(A)
+    a = convert(T, alpha)
+    for j in 1:n
+        xj = hermitian ? conj(x[j]) : x[j]
+        for i in (uplo == 'U' ? (1:j) : (j:n))
+            A[i, j] += a * x[i] * xj
+        end
+        hermitian && (A[j, j] = real(A[j, j]))
+    end
+    return A
+end
+static_syr!(uplo::AbstractChar, alpha::Real, x::AbstractVector, A::AbstractMatrix) = rank_one_update!(uplo, alpha, x, A, false)
+static_syr!(uplo::AbstractChar, alpha::Number, x::AbstractVector, A::AbstractMatrix) = rank_one_update!(uplo, alpha, x, A, false)
+static_her!(uplo::AbstractChar, alpha::Real, x::AbstractVector, A::AbstractMatrix) = rank_one_update!(uplo, alpha, x, A, true)
+
+# `b = op(A) * b` for the triangle `uplo` of `A` (`trmv!`)
+function static_trmv!(uplo::AbstractChar, trans::AbstractChar, diag::AbstractChar, A::AbstractMatrix, b::AbstractVector)
+    n = checksquare(A)
+    length(b) == n || throw(DimensionMismatch("A has size ($n,$n), but b has length $(length(b))"))
+    T = eltype(b)
+    x = collect(b)
+    unit = diag == 'U'
+    upper = uplo == 'U'
+    for i in 1:n
+        s = zero(T)
+        for j in 1:n
+            # element `(r, c)` of `op(A)` is `A[r, c]` for 'N', and `A[c, r]` (conjugated for 'C') otherwise
+            r, c = trans == 'N' ? (i, j) : (j, i)
+            (upper ? r <= c : r >= c) || continue
+            a = r == c && unit ? one(T) : A[r, c]
+            trans == 'C' && (a = conj(a))
+            s += a * x[j]
+        end
+        b[i] = s
+    end
+    return b
+end
+
+# the triangle `uplo` of `A` copied to `B` (`lacpy!`), or all of it
+function static_lacpy!(B::AbstractMatrix, A::AbstractMatrix, uplo::AbstractChar)
+    m, n = size(A)
+    (size(B, 1) >= m && size(B, 2) >= n) || throw(DimensionMismatch("B has size $(size(B)), but A has size $(size(A))"))
+    for j in 1:n
+        rows = uplo == 'U' ? (1:min(j, m)) : uplo == 'L' ? (j:m) : (1:m)
+        for i in rows
+            B[i, j] = A[i, j]
+        end
+    end
+    return B
+end
+
+# one thread, whatever is asked
+static_set_num_threads(args...; kwargs...) = nothing
+static_get_num_threads(args...; kwargs...) = 1
+
+## The functions that have no replacement in Julia
+
+# The functions of BLAS and LAPACK that are called with a library: in a program for a target that cannot load one (WebAssembly, another system or architecture than the host's: `libraries` is `:replace` there, unless it is
+# given), the functions that have no replacement written in Julia are these, which say so (the table `:cross`, which is where `replace_on_target!` finds a function for any target that is not the host's, after `:replace`).
+const LIBRARY_FUNCTIONS = let found = Pair{Module,Symbol}[]
+    for (M, wanted) in ((BLAS, name -> endswith(string(name), "!") || name in (:dot, :dotc, :dotu, :nrm2, :asum, :iamax, :get_config) || startswith(string(name), "lbt_")),
+                        (LAPACK, name -> (endswith(string(name), "!") && !startswith(string(name), "_")) || name === :version))
+        for name in names(M; all = true)
+            s = string(name)
+            (startswith(s, "#") || startswith(s, "@") || name in (:eval, :include)) && continue
+            isdefined(M, name) && getfield(M, name) isa Function && wanted(name) && push!(found, M => name)
+        end
+    end
+    found
+end
+for (M, name) in LIBRARY_FUNCTIONS
+    stub = Symbol("no_library_", M, "_", name)
+    message = "$(M).$(name) is a function of a library: a program for this target cannot load one, and `libraries = :replace` has no replacement written in Julia for it. " *
+              "(What has one: matrix and vector products, `lu`, `cholesky`, `qr`, `\\`, `inv`, `det`, the eigenproblems of symmetric and Hermitian matrices, and triangular solves. Make the program with `libraries = :replace`: see `libraries` in the documentation of `compile_executable`.)"
+    @eval $stub(args...; kwargs...) = error($message)
+end
 
 function __init__()
     for (f, g) in ((BLAS.dot, static_dot), (BLAS.dotc, static_dotc), (BLAS.dotu, static_dotu), (BLAS.nrm2, static_nrm2), (BLAS.asum, static_asum), (BLAS.axpy!, static_axpy!), (BLAS.scal!, static_scal!),
@@ -1130,9 +1746,16 @@ function __init__()
                    (BLAS.gemm!, static_gemm!), (BLAS.symm!, static_symm!), (BLAS.hemm!, static_hemm!), (BLAS.syrk!, static_syrk!), (BLAS.herk!, static_herk!),
                    (BLAS.trsv!, static_trsv!), (BLAS.trsm!, static_trsm!), (BLAS.trmm!, static_trmm!),
                    (LAPACK.trtrs!, static_trtrs!), (LAPACK.geqp3!, static_geqp3!), (LAPACK.ormqr!, static_ormqr!), (LAPACK.laic1!, static_laic1!), (LAPACK.tzrzf!, static_tzrzf!), (LAPACK.ormrz!, static_ormrz!),
-                   (LAPACK.getri!, static_getri!), (LAPACK.getrf!, static_getrf!), (LAPACK.getrs!, static_getrs!), (LAPACK.potrf!, static_potrf!), (LAPACK.potrs!, static_potrs!))
-        StaticRuntime.replace_on_target!(:cross, f, g)
-        StaticRuntime.replace_on_target!(:replace, f, g) # (and for `libraries = :replace`: the same functions, in place of the library that backs BLAS)
+                   (LAPACK.getri!, static_getri!), (LAPACK.getrf!, static_getrf!), (LAPACK.getrs!, static_getrs!), (LAPACK.potrf!, static_potrf!), (LAPACK.potrs!, static_potrs!),
+                   (LAPACK.syevr!, static_syevr!), (LAPACK.syev!, static_syev!), (LAPACK.syevd!, static_syevd!), (LAPACK.sygvd!, static_sygvd!), (LAPACK.hetrd!, static_hetrd!), (LAPACK.ormtr!, static_ormtr!), (LAPACK.orgtr!, static_orgtr!),
+                   (LAPACK.stev!, static_stev!), (LAPACK.stegr!, static_stegr!), (LAPACK.stebz!, static_stebz!), (LAPACK.stein!, static_stein!),
+                   (BLAS.axpby!, static_axpby!), (BLAS.blascopy!, static_blascopy!), (BLAS.iamax, static_iamax), (BLAS.rot!, static_rot!), (BLAS.syr!, static_syr!), (BLAS.her!, static_her!), (BLAS.trmv!, static_trmv!),
+                   (LAPACK.lacpy!, static_lacpy!), (BLAS.set_num_threads, static_set_num_threads), (BLAS.get_num_threads, static_get_num_threads))
+        StaticRuntime.replace_on_target!(:replace, f, g) # (`libraries = :replace`, which is the default for the targets that cannot load a library: in place of the one that backs BLAS)
+    end
+    # (the others, for such a target: an error that says so, in place of a call of a library that is not there)
+    for (M, name) in LIBRARY_FUNCTIONS
+        StaticRuntime.replace_on_target!(:cross, getfield(M, name), getfield(@__MODULE__, Symbol("no_library_", M, "_", name)))
     end
 end
 

@@ -85,6 +85,11 @@ function is_foreign(target::StaticCompiler.StaticTarget)
     return !(triple_arch(triple) == host_arch() && triple_system(triple) == host_system())
 end
 
+# whether a program for the target can load the libraries that are on this machine (`Libdl.dlopen`, and the libraries that BLAS, `BigInt` and the JLLs call): not one for WebAssembly, or for another system or
+# architecture than the host's, or one that is made for the generic CPU of the host. For those `libraries` is `:replace` unless it is given (the functions of libraries that have a replacement in Julia are
+# replaced by it, and a call of the others is an error that says so, where there is no library to call)
+can_load_libraries(target) = !(is_cross(target) || (target isa StaticCompiler.StaticTarget && is_foreign(target)))
+
 # run `f` for the target: the system and the architecture of it are what the code of the runtime and of the overrides that differs between systems chooses by (runtime/target.jl)
 function with_target_of(f, target::StaticCompiler.StaticTarget)
     system = triple_system(StaticCompiler.target_triple(target))

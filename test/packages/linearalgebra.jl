@@ -31,6 +31,12 @@
         "lu"                  => () -> round(Int, 100 * det(lu([2.0 1.0; 1.0 3.0]))),
         "cholesky"            => () -> round(Int, 100 * sum(cholesky([4.0 2.0; 2.0 3.0]).L)),
         "qr"                  => () -> round(Int, 100 * abs(det(qr([1.0 2.0; 3.0 4.0]).R))),
+        "eigvals Symmetric"   => () -> (a = [sin(i + 2j) for i in 1:6, j in 1:6]; round(Int, 1000 * sum(abs, eigvals(Symmetric(a))))),
+        "eigen Symmetric"     => () -> (a = [sin(i + 2j) for i in 1:6, j in 1:6]; F = eigen(Symmetric(a)); round(Int, 1e6 * sum(abs, Symmetric(a) * F.vectors - F.vectors * Diagonal(F.values)) + 1000 * sum(F.values))),
+        "eigen Hermitian"     => () -> (a = [cis(i * j) + (i == j ? 3.0 : 0.0) for i in 1:5, j in 1:5]; h = Hermitian(a + a'); round(Int, 1000 * sum(eigvals(h)))),
+        "eigen generalized"   => () -> (a = [sin(i + 2j) for i in 1:5, j in 1:5]; b = [cos(i - j) + (i == j ? 5.0 : 0.0) for i in 1:5, j in 1:5]; round(Int, 1000 * sum(eigvals(Symmetric(a + a'), Symmetric(b + b'))))),
+        "eigen SymTridiagonal" => () -> round(Int, 1000 * sum(eigvals(SymTridiagonal([2.0, 3.0, 4.0, 5.0], [1.0, 0.5, 0.25])))),
+        "hessenberg Symmetric" => () -> (a = [sin(i + 2j) for i in 1:5, j in 1:5]; round(Int, 1000 * sum(abs, hessenberg(Symmetric(a)).H))),
         ]; libraries = :replace)
         # (and the library is not in the program)
         exe = compile_main(() -> (a = [sin(i + 2j) for i in 1:10, j in 1:10]; round(Int, 1000 * sum(a * a))); libraries = :replace)

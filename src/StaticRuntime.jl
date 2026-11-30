@@ -184,10 +184,8 @@ register_regex_constants!(mod) = (for re in Runtime.regex_constants(mod); regist
 for f in (:compile_executable, :compile_shlib, :static_code_typed, :static_llvm_module)
     @eval begin
         function $f(args...; method_table = method_table, params = nothing, strict::Bool = true, stub_errors::Bool = true, allow = (), gc = default_gc(), target = default_target(),
-                    libraries::Symbol = :system, small::Bool = false, optimize::Bool = default_optimize(), strip::Bool = true, llvm_postprocess = nothing, inspect_llvm = nothing, kwargs...)
-            libraries in (:system, :bundle, :replace) || throw(ArgumentError("`libraries` is `:system`, `:bundle` or `:replace`, not `$(repr(libraries))`"))
-            replace_libs = libraries === :replace
-            replace_libs && (libraries = :bundle) # (the libraries that are not replaced are bundled)
+                    libraries::Union{Symbol,Nothing} = nothing, small::Bool = false, optimize::Bool = default_optimize(), strip::Bool = true, llvm_postprocess = nothing, inspect_llvm = nothing, kwargs...)
+            libraries === nothing || libraries in (:system, :bundle, :replace) || throw(ArgumentError("`libraries` is `:system`, `:bundle` or `:replace`, not `$(repr(libraries))`"))
             target = resolve_target(target)
             $(f === :compile_executable ? :(output = get(kwargs, :output, :executable)) : :(output = :executable))
             output in (:executable, :object, :llvmir) || throw(ArgumentError("`output` is `:executable`, `:object` or `:llvmir`, not `$(repr(output))`"))
@@ -198,6 +196,11 @@ for f in (:compile_executable, :compile_shlib, :static_code_typed, :static_llvm_
             # (the code for a target that is made by retargeting does not use what only the host's CPU has)
             made_for = target
             is_cross(target) && (target = generic_host_target())
+            # (`libraries` is `:system` where the program can load the libraries that are on this machine, and `:replace` where it cannot: WebAssembly, another system or architecture than the host's)
+            libraries === nothing && (libraries = can_load_libraries(made_for) ? :system : :replace)
+            replace_libs = libraries === :replace
+            # (the libraries that are not replaced are bundled, where there are some for the program to load)
+            replace_libs && (libraries = can_load_libraries(made_for) ? :bundle : :system)
             check_gc(gc)
             register_custom_deepcopy!() # (this can change the registry, which the compilation takes a copy of when it starts)
             explicit_params = params
@@ -243,7 +246,8 @@ for f in (:compile_executable, :compile_shlib, :static_code_typed, :static_llvm_
 
         `libraries` is where a program looks for the libraries that it calls functions of (BigInt, Regex, a JLL, a library of yours): `:system` (the default)
         at the path that they have when compiling, or `:bundle`, in the folder `lib` next to the program, where they are copied (those that they need as
-        well), and, if they are not there, at that path. `:replace` replaces the libraries that have a replacement in Julia by it, and bundles the others. So far that is
+        well), and, if they are not there, at that path. The default is `:system`, but `:replace` for the targets that cannot load a library (WebAssembly, another system or architecture than the host's: a call of
+        a function of a library that has no replacement in Julia is then an error when it is reached, which says so). `:replace` replaces the libraries that have a replacement in Julia by it, and bundles the others. So far that is
         PCRE2 (`Regex`): the matcher is in Julia, over automata that are made when the program is compiled with [Automa.jl](https://github.com/BioJulia/Automa.jl) (`using Automa` first), so only
         the patterns that are in the program then (literals, `r"..."`) can be used, and what they accept is in the section on Regex of the manual.
 

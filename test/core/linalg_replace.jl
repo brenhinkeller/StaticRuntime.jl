@@ -174,4 +174,107 @@ using Random
         N = Matrix{T}(I, 40, 40); N[30, 30] = -1
         @test LA.static_potrf!('L', copy(N))[2] == LAPACK.potrf!('L', copy(N))[2] == 30
     end
+
+    @testset "Symmetric eigenproblems: $T" for T in types
+        R = real(T)
+        for n in (0, 1, 2, 3, 5, 12, 40), uplo in ('U', 'L')
+            tol = 200 * eps(R) * max(n, 1)
+            X = rand(rng, T, n, n)
+            A = X + X'
+            H = Hermitian(A, uplo == 'U' ? :U : :L)
+            ref = eigvals(H)
+            scale = max(1, norm(A))
+            w, V = LA.static_syevr!('V', 'A', uplo, copy(A), 0.0, 0.0, 0, 0, -1.0)
+            @test isapprox(w, ref; atol = tol * scale)
+            @test norm(Matrix(H) * V - V * Diagonal(w)) <= tol * scale
+            @test norm(V' * V - I) <= tol
+            if n >= 3
+                w2, V2 = LA.static_syevr!('V', 'I', uplo, copy(A), 0.0, 0.0, 2, n - 1, -1.0)
+                @test isapprox(w2, ref[2:n-1]; atol = tol * scale) && size(V2) == (n, n - 2)
+                w3, _ = LA.static_syevr!('N', 'V', uplo, copy(A), R((ref[1] + ref[2]) / 2), R((ref[n-1] + ref[n]) / 2), 0, 0, -1.0)
+                @test length(w3) == n - 2
+            end
+            F = copy(A)
+            _, tau, d, e = LA.static_hetrd!(uplo, F)
+            _, _, d2, e2 = LAPACK.hetrd!(uplo, copy(A))
+            @test isapprox(d, d2; atol = tol * scale) && isapprox(abs.(e), abs.(e2); atol = tol * scale)
+            Q = copy(F)
+            LA.static_orgtr!(uplo, Q, tau)
+            @test norm(Q' * A * Q - Matrix(SymTridiagonal(d, e))) <= tol * scale
+            C = rand(rng, T, n, 3)
+            C0 = copy(C)
+            LA.static_ormtr!('L', uplo, 'N', F, tau, C)
+            @test norm(C - Q * C0) <= tol * max(1, norm(C0))
+            B = let Bx = rand(rng, T, n, n)
+                Bx' * Bx + n * I
+            end
+            for itype in 1:3
+                w, Vg, _ = LA.static_sygvd!(itype, 'V', uplo, copy(A), copy(B))
+                wr, = LAPACK.sygvd!(itype, 'N', uplo, copy(A), copy(B))
+                @test isapprox(w, wr; atol = 1e4 * eps(R) * max(1, maximum(abs, wr; init = zero(R))))
+            end
+        end
+    end
+
+    @testset "Symmetric tridiagonal eigenproblems: $R" for R in (Float64, Float32)
+        for n in (1, 2, 3, 10, 40)
+            dv, ev = rand(rng, R, n), rand(rng, R, n - 1)
+            Tm = SymTridiagonal(dv, ev)
+            ref = eigvals(Tm)
+            w, Z = LA.static_stev!('V', copy(dv), copy(ev))
+            @test isapprox(w, ref; atol = 100 * eps(R) * n) && norm(Matrix(Tm) * Z - Z * Diagonal(w)) <= 100 * eps(R) * n
+            w, _ = LA.static_stegr!('V', 'A', copy(dv), copy(ev), 0.0, 0.0, 1, n)
+            @test isapprox(w, ref; atol = 100 * eps(R) * n)
+            if n >= 3
+                ev[2] = 0 # (two blocks)
+                vals, ib, isp = LA.static_stebz!('A', 'B', R(0), R(0), 1, n, -1.0, dv, ev)
+                rv, rib, risp = LAPACK.stebz!('A', 'B', R(0), R(0), 1, n, -1.0, dv, ev)
+                @test isapprox(vals, rv; atol = 100 * eps(R) * n) && ib == rib && isp == risp
+                Z = LA.static_stein!(dv, ev, vals, ib, isp)
+                @test norm(Matrix(SymTridiagonal(dv, ev)) * Z - Z * Diagonal(vals)) <= 1000 * eps(R) * n
+            end
+        end
+    end
+
+    @testset "Other BLAS and LAPACK: $T" for T in types
+        R = real(T)
+        tol = 100 * eps(R)
+        for n in (0, 1, 5, 17), (incx, incy) in ((1, 1), (2, 3), (-1, 2))
+            x, y = rand(rng, T, 1 + max(0, n - 1) * abs(incx)), rand(rng, T, 1 + max(0, n - 1) * abs(incy))
+            a, b = rand(rng, T), (n == 5 ? zero(T) : rand(rng, T))
+            @test isapprox(LA.static_axpby!(n, a, x, incx, b, copy(y), incy), BLAS.axpby!(n, a, x, incx, b, copy(y), incy); rtol = tol)
+            @test LA.static_blascopy!(n, x, incx, copy(y), incy) == BLAS.blascopy!(n, x, incx, copy(y), incy)
+            @test LA.static_iamax(n, x, abs(incx)) == BLAS.iamax(n, x, abs(incx))
+            c, s = rand(rng, R), rand(rng, R)
+            rx, ry = LA.static_rot!(n, copy(x), incx, copy(y), incy, c, s)
+            bx, by = BLAS.rot!(n, copy(x), incx, copy(y), incy, c, s)
+            @test isapprox(rx, bx; rtol = tol) && isapprox(ry, by; rtol = tol)
+        end
+        @test LA.static_axpby!(T(2), T[1, 2, 3], T(3), T[1, 1, 1]) == T[5, 7, 9]
+        for n in (0, 1, 4, 9), uplo in ('U', 'L')
+            x, A = rand(rng, T, n), rand(rng, T, n, n)
+            @test isapprox(LA.static_syr!(uplo, T(0.5), x, copy(A)), BLAS.syr!(uplo, T(0.5), x, copy(A)); rtol = tol)
+            T <: Complex && @test isapprox(LA.static_her!(uplo, R(0.5), x, copy(A)), BLAS.her!(uplo, R(0.5), x, copy(A)); rtol = tol)
+            for trans in ('N', 'T', 'C'), diag in ('N', 'U')
+                trans == 'C' && !(T <: Complex) && continue
+                bb = rand(rng, T, n)
+                @test isapprox(LA.static_trmv!(uplo, trans, diag, A, copy(bb)), BLAS.trmv!(uplo, trans, diag, A, copy(bb)); rtol = tol * n)
+            end
+            for u in ('U', 'L', 'A')
+                @test LA.static_lacpy!(zeros(T, n, n), A, u) == LAPACK.lacpy!(zeros(T, n, n), A, u)
+            end
+        end
+        @test LA.static_get_num_threads() == 1 && LA.static_set_num_threads(4) === nothing
+    end
+
+    @testset "The functions that have no replacement are errors that say so" begin
+        stubs = Dict(first(p) => last(p) for p in StaticRuntime.TARGET_REPLACEMENTS[:cross])
+        for f in (LAPACK.gesdd!, LAPACK.geev!, LAPACK.geqrf!, LAPACK.gees!, LAPACK.trtri!, BLAS.get_config)
+            @test haskey(stubs, f)
+            err = try stubs[f](); nothing catch e e end
+            @test err isa ErrorException && occursin(string(nameof(f)), err.msg) && occursin("libraries = :replace", err.msg)
+        end
+        replaced = StaticRuntime.TARGET_REPLACEMENTS[:replace]
+        @test haskey(replaced, LAPACK.syevr!) && haskey(replaced, LAPACK.lacpy!) && haskey(replaced, BLAS.gemm!)
+    end
 end
