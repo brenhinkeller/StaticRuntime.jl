@@ -155,11 +155,15 @@ end
 # program (embedded, since the objects of them have them as their tags), their names as `show` gives them in this process,
 # and whether the first field of one is a pointer, which can be a string (`msg` of `ErrorException`, `ArgumentError`, ...:
 # it is not looked at where it holds bits, which are not an address). Four globals that the shim has by name: the number of
-# types, and the arrays of the types, of the names, and of the flags. Only for a program that has a `throw`.
+# types, and the arrays of the types, of the names, and of the flags. For a program that has a `throw`, and for one that the shim is
+# linked into, which reads them (it declares them: this is run again after it is linked, for the programs that do not call `throw` before it is,
+# whose uncaught exceptions are the shim's own, as `Base.assert`'s, and would otherwise find nothing to link to).
 function define_exception_names!(e)
     mod = e.mod
-    fns = LLVM.functions(mod)
-    any(n -> haskey(fns, n), ("ijl_throw", "ijl_rethrow", "ijl_rethrow_other")) || return
+    fns, gs = LLVM.functions(mod), LLVM.globals(mod)
+    existing = haskey(gs, "static_exception_count") ? gs["static_exception_count"] : nothing
+    existing !== nothing && !LLVM.isdeclaration(existing) && return # (defined already)
+    existing !== nothing || any(n -> haskey(fns, n), ("ijl_throw", "ijl_rethrow", "ijl_rethrow_other")) || return
     found = Tuple{UInt,String,Bool}[]
     for (addr, T) in embedded_types(e; keep = T -> T isa DataType && T <: Exception)
         text = type_text(T)
@@ -171,18 +175,32 @@ function define_exception_names!(e)
     n = length(found)
     names = private_strings!(mod, "static_exception_text_", (text for (_, text, _) in found))
     m = max(n, 1) # (an array of no elements is not one that a global has)
-    count_g = LLVM.GlobalVariable(mod, i64, "static_exception_count")
+    count_g = exception_table!(mod, i64, "static_exception_count")
     LLVM.initializer!(count_g, LLVM.ConstantInt(Int64(n))); LLVM.constant!(count_g, true)
-    types_g = LLVM.GlobalVariable(mod, LLVM.ArrayType(ptrT, m), "static_exception_types")
+    types_g = exception_table!(mod, LLVM.ArrayType(ptrT, m), "static_exception_types")
     LLVM.initializer!(types_g, LLVM.ConstantArray(ptrT, LLVM.Constant[[embed_ref!(e, addr) for (addr, _, _) in found]; fill(LLVM.null(ptrT), m - n)]))
     LLVM.constant!(types_g, true)
-    names_g = LLVM.GlobalVariable(mod, LLVM.ArrayType(ptrT, m), "static_exception_names")
+    names_g = exception_table!(mod, LLVM.ArrayType(ptrT, m), "static_exception_names")
     LLVM.initializer!(names_g, LLVM.ConstantArray(ptrT, LLVM.Constant[names; fill(LLVM.null(ptrT), m - n)]))
     LLVM.constant!(names_g, true)
-    flags_g = LLVM.GlobalVariable(mod, LLVM.ArrayType(i8, m), "static_exception_flags")
+    flags_g = exception_table!(mod, LLVM.ArrayType(i8, m), "static_exception_flags")
     LLVM.initializer!(flags_g, LLVM.ConstantDataArray(i8, UInt8[[UInt8(f) for (_, _, f) in found]; zeros(UInt8, m - n)]))
     LLVM.constant!(flags_g, true)
     return
+end
+
+# The global `name` of the type `T`: a new one, which takes the place of the shim's declaration of it if the module has one (that has another type: the
+# shim only says where the array starts)
+function exception_table!(mod::LLVM.Module, T::LLVM.LLVMType, name::String)
+    gs = LLVM.globals(mod)
+    old = haskey(gs, name) ? gs[name] : nothing
+    g = LLVM.GlobalVariable(mod, T, old === nothing ? name : string(name, ".defined"))
+    if old !== nothing
+        LLVM.replace_uses!(old, g)
+        LLVM.erase!(old)
+        LLVM.name!(g, name)
+    end
+    return g
 end
 
 # The name of the function that is the object at `addr` (a function is an object of a type of its own, without contents,

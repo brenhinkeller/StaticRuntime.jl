@@ -206,18 +206,11 @@ function windows_tempdir()
     return windows_trimmed(narrow_string(pointer(buffer), Int(n)))
 end
 
-# bytes from the system (`SystemFunction036`, which is `RtlGenRandom`)
-function windows_random_bytes!(p::Ptr{UInt8}, n::Int)
-    n == 0 && return true
-    ok = @symbolcall SystemFunction036(p::Ptr{UInt8}, UInt32(n)::UInt32)::UInt8
-    return ok != 0
-end
-
 # a name that is made of the prefix and six characters of the system's choice, as `mkstemp` makes one
 function windows_temp_name(prefix::String)
     chars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
     raw = zeros(UInt8, 6)
-    GC.@preserve raw windows_random_bytes!(pointer(raw), 6) || error("could not get entropy from the system")
+    GC.@preserve raw getentropy(pointer(raw), 6) == 0 || error("could not get entropy from the system") # (`getentropy` of StaticTools: `SystemFunction036` on Windows)
     suffix = UInt8[UInt8(chars[1 + Int(b) % 62]) for b in raw]
     return string(prefix, String(suffix))
 end

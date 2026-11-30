@@ -374,7 +374,7 @@ function loader_ir()
 end
 
 # What the loader asks of the system, for Windows: `LoadLibraryExA` and `GetProcAddress` (the paths of libraries are those that they had when compiling, which the system gives to `LoadLibraryExA` as they are), and nothing for
-# where the program is: the loader then looks for a library at the path that it had, and not next to the program (a program that has its libraries bundled finds where it is by `GetModuleFileNameA`, as `loader.jl` has it). The loader was compiled for the host, and asks for what the
+# where the program is: the loader then looks for a library at the path that it had, and not next to the program (a program that has its libraries bundled finds where it is by `StaticTools.executable_path!`, which is `GetModuleFileNameA` there). The loader was compiled for the host, and asks for what the
 # host has (`dlopen`, `readlink` or `_NSGetExecutablePath` for the file of the program): these are defined here, in the program, by what Windows has, or by nothing, so that the program does not need a function that its C library has not.
 const WINDOWS_LOADER_IR = """
 declare ptr @LoadLibraryExA(ptr, ptr, i32)

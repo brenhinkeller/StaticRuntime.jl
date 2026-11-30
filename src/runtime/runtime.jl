@@ -175,6 +175,7 @@ function link_runtime_resolving!(mod::LLVM.Module; strict::Bool = true, stub_err
         # types in this process: the objects of the types that the code compares them with are in the binary, so they
         # are the numbers of those)
         embed_type_numbers!(e)
+        define_exception_names!(e) # (the shim reads the tables: see there)
     end
     linked |= link_blas!(mod, blas)
     linked |= link_libraries!(mod, library_plan; libraries)

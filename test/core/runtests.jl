@@ -15,9 +15,6 @@ function run_group(f, name)
 end
 
 # Strict mode, method tables, and the entry points that are not accepted; the functions that test a program
-# An experiment on a Windows host, which prints and does not fail: the same programs made by `clang` and by `lld` (see the file). First, so that it runs whatever the other groups do.
-Sys.iswindows() && include_timed("windows_routes.jl")
-
 run_group("Internals") do; @testset verbose=true "Internals" include_timed("internals.jl"); end
 
 # What goes into the binary: constants, objects, types and their tags

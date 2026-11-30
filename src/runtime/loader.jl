@@ -15,7 +15,7 @@
 
 module Loader
 
-using StaticTools: calloc, free, @symbolcall, @c_str
+using StaticTools: calloc, free, @symbolcall, @c_str, executable_path!, parent_directory!
 
 const RTLD_NOW = Int32(2)
 const S_HANDLES, S_SYMBOLS, S_DIRECTORY, S_LBT = 1, 2, 3, 4 # (S_LBT: whether libblastrampoline has been told what to forward to) # the handles of the libraries, the functions that were found, the folder of the program (a C string; 1 if not known)
@@ -93,7 +93,8 @@ include("out_of_memory.jl") # (the same as the heap has)
 end
 
 # The folder of the program, as a C string that is never freed (or 1: not known): the path of the file up to its last
-# slash.
+# separator (StaticTools has the path of the program, `executable_path!`, and the cut, `parent_directory!`). It is allocated once, for the
+# whole run, and not again.
 @noinline function program_directory()
     d = sget(S_DIRECTORY)
     d != 0 && return d
@@ -101,54 +102,16 @@ end
     buffer = UInt(calloc(1, cap + 1))
     buffer == 0 && out_of_memory()
     n = image_path(buffer, cap)
-    n == 0 && (n = executable_path(buffer, cap))
+    n == 0 && (n = executable_path!(Ptr{UInt8}(buffer), cap))
     if n <= 0
         free(Ptr{UInt8}(buffer))
         sset(S_DIRECTORY, UInt(1))
         return UInt(1)
     end
-    # (up to the last slash, which is replaced by the end of the string; "/" if it is the first character, and "." if
-    # there is none)
-    k = n
-    while k > 0 && byte(buffer, k - 1) != UInt8('/') && !(Sys.iswindows() && byte(buffer, k - 1) == UInt8('\\'))
-        k -= 1
-    end
-    if k > 1
-        unsafe_store!(Ptr{UInt8}(buffer), 0x00, k) # (the byte at index k - 1)
-    elseif k == 1
-        unsafe_store!(Ptr{UInt8}(buffer), 0x00, 2)
-    else
-        unsafe_store!(Ptr{UInt8}(buffer), UInt8('.'), 1)
-        unsafe_store!(Ptr{UInt8}(buffer), 0x00, 2)
-    end
+    # (up to the last separator, which is replaced by the end of the string: "/" if it is the first character, and "." if there is none)
+    parent_directory!(Ptr{UInt8}(buffer), n)
     sset(S_DIRECTORY, buffer)
     return buffer
-end
-
-# the path of the running program in `buffer`, which has room for `cap` bytes: its length, or 0
-@static if Sys.islinux()
-    @inline function executable_path(buffer::UInt, cap::Int)
-        path = c"/proc/self/exe"
-        n = GC.@preserve path @symbolcall readlink(pointer(path)::Ptr{UInt8}, Ptr{UInt8}(buffer)::Ptr{UInt8}, cap::Int)::Int
-        return n < 0 ? 0 : n
-    end
-elseif Sys.isapple()
-    @inline function executable_path(buffer::UInt, cap::Int)
-        size = UInt(calloc(1, 8))
-        size == 0 && out_of_memory()
-        unsafe_store!(Ptr{UInt32}(size), UInt32(cap))
-        ok = @symbolcall _NSGetExecutablePath(Ptr{UInt8}(buffer)::Ptr{UInt8}, Ptr{UInt32}(size)::Ptr{UInt32})::Int32
-        free(Ptr{UInt8}(size))
-        return ok != 0 ? 0 : cstring_length(buffer)
-    end
-elseif Sys.iswindows()
-    @inline function executable_path(buffer::UInt, cap::Int)
-        size = cap % UInt32
-        n = @symbolcall GetModuleFileNameA(Ptr{Cvoid}(0)::Ptr{Cvoid}, Ptr{UInt8}(buffer)::Ptr{UInt8}, size::UInt32)::UInt32
-        return n >= cap ? 0 : Int(n)
-    end
-else
-    @inline executable_path(buffer::UInt, cap::Int) = 0
 end
 
 # the path `directory/lib/name` as a new C string (to be freed)
