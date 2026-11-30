@@ -69,7 +69,45 @@ function links_blastrampoline(path::String)
 end
 
 # Where a library is that is part of the system: it is not copied with the program, and is found by its name
-system_library(path::AbstractString) = any(p -> startswith(path, p), ("/usr/lib/", "/System/", "/lib/", "/lib64/", "/usr/lib64/", "/usr/lib32/"))
+system_library(path::AbstractString) = any(p -> startswith(path, p), ("/usr/lib/", "/System/", "/lib/", "/lib64/", "/usr/lib64/", "/usr/lib32/")) || (Sys.iswindows() && occursin(r"^[A-Za-z]:[\\/]Windows[\\/]"i, path))
+
+# The names of the libraries that a DLL imports (the import table of the file: the section that the data directory of imports points to, with a descriptor of 20 bytes for each library, the last one of zeros).
+function pe_imports(path::AbstractString)
+    names = String[]
+    bytes = read(path)
+    u16(o) = o + 2 <= length(bytes) ? Int(bytes[o+1]) | Int(bytes[o+2]) << 8 : 0
+    u32(o) = u16(o) | u16(o + 2) << 16
+    (length(bytes) > 0x40 && bytes[1] == UInt8('M') && bytes[2] == UInt8('Z')) || return names
+    pe = u32(0x3c)
+    u32(pe) == 0x00004550 || return names # ("PE\0\0")
+    nsections, optsize = u16(pe + 6), u16(pe + 20)
+    opt = pe + 24
+    magic = u16(opt)
+    directories = opt + (magic == 0x20b ? 112 : 96) # (PE32+ or PE32)
+    rva = u32(directories + 8) # (the second directory: imports)
+    rva == 0 && return names
+    sections = opt + optsize
+    offset(r) = begin
+        for i in 0:nsections-1
+            sec = sections + 40i
+            va, size, raw = u32(sec + 12), max(u32(sec + 8), u32(sec + 16)), u32(sec + 20)
+            va <= r < va + size && return r - va + raw
+        end
+        return 0
+    end
+    desc = offset(rva)
+    while desc != 0 && desc + 20 <= length(bytes)
+        name = u32(desc + 12)
+        name == 0 && break
+        o = offset(name)
+        o == 0 && break
+        e = findnext(==(0x00), bytes, o + 1)
+        e === nothing && break
+        push!(names, String(bytes[o+1:e-1]))
+        desc += 20
+    end
+    return names
+end
 
 # The libraries that the library `lib` (at `path`) needs, as (library, handle) that are loaded in this process: those
 # that its `LazyLibrary` has, and those that the file says (`otool -L`, or `ldd`) that are not of the system, as this
@@ -102,16 +140,20 @@ function library_needs(lib, path::String, libraries::Symbol)
                 push!(names, basename(m.captures[1]))
                 startswith(m.captures[2], "/") && push!(names, basename(m.captures[2]))
             end
+        elseif Sys.iswindows()
+            append!(names, pe_imports(path))
         end
     catch
     end
     loaded = Libdl.dllist()
+    # (the names of files are not case-sensitive on Windows)
+    same(a, b) = Sys.iswindows() ? lowercase(a) == lowercase(b) : a == b
     for name in unique(names)
-        name == basename(path) && continue
-        found = findfirst(p -> basename(p) == name && !system_library(p), loaded)
+        same(name, basename(path)) && continue
+        found = findfirst(p -> same(basename(p), name) && !system_library(p), loaded)
         # (a library that is loaded by the name of its file, `libpng16.16.59.0.dylib`, and that others ask for by the
         # name that it says it has, `libpng16.16.dylib`: looked for among those whose file name begins as the name does)
-        if found === nothing
+        if found === nothing && !Sys.iswindows()
             stem = first(split(name, '.'))
             found = findfirst(p -> !system_library(p) && startswith(basename(p), stem * ".") && library_install_name(p) == name, loaded)
         end
@@ -331,17 +373,18 @@ function loader_ir()
     return LOADER_IR[]
 end
 
-# What the loader asks of the system, for Windows: `LoadLibraryA` and `GetProcAddress` (the paths of libraries are those that they had when compiling, which the system gives to `LoadLibraryA` as they are), and nothing for
-# where the program is: the loader then looks for a library at the path that it had, and not next to the program (`libraries = :bundle` is not made for Windows yet). The loader was compiled for the host, and asks for what the
+# What the loader asks of the system, for Windows: `LoadLibraryExA` and `GetProcAddress` (the paths of libraries are those that they had when compiling, which the system gives to `LoadLibraryExA` as they are), and nothing for
+# where the program is: the loader then looks for a library at the path that it had, and not next to the program (a program that has its libraries bundled finds where it is by `GetModuleFileNameA`, as `loader.jl` has it). The loader was compiled for the host, and asks for what the
 # host has (`dlopen`, `readlink` or `_NSGetExecutablePath` for the file of the program): these are defined here, in the program, by what Windows has, or by nothing, so that the program does not need a function that its C library has not.
 const WINDOWS_LOADER_IR = """
-declare ptr @LoadLibraryA(ptr)
+declare ptr @LoadLibraryExA(ptr, ptr, i32)
 declare ptr @GetProcAddress(ptr, ptr)
 
 @_static_dl_message = private unnamed_addr constant [42 x i8] c"the library or the function was not found\\00"
 
+; (`LOAD_WITH_ALTERED_SEARCH_PATH`, 8, as Julia's own `dlopen` has it: the libraries that a library needs are looked for where it is, as OpenBLAS's are, next to LBT's)
 define linkonce_odr hidden ptr @dlopen(ptr %path, i32 %flags) {
-  %h = call ptr @LoadLibraryA(ptr %path)
+  %h = call ptr @LoadLibraryExA(ptr %path, ptr null, i32 8)
   ret ptr %h
 }
 define linkonce_odr hidden ptr @dlsym(ptr %handle, ptr %name) {
@@ -362,12 +405,16 @@ define linkonce_odr hidden i32 @_NSGetExecutablePath(ptr %buffer, ptr %size) {
 }
 """
 
+# `dlopen` and `dlsym` of the program for Windows: what the loaders of libraries and of BLAS call (defined `linkonce_odr`, so that it is defined once, whichever of them links it)
+link_windows_loader!(mod::LLVM.Module) = (target_windows() && link_ir!(mod, WINDOWS_LOADER_IR); mod)
+
 function link_libraries!(mod::LLVM.Module, plan::LibraryPlan; libraries::Symbol = :system)
     isempty(plan.symbols) && return false
     @debug "Functions of libraries, looked up when the program runs" plan.paths plan.symbols libraries
-    for ir in (library_table_ir(plan, libraries), loader_ir(), (target_windows() ? (WINDOWS_LOADER_IR,) : ())...)
+    for ir in (library_table_ir(plan, libraries), loader_ir())
         link_ir!(mod, ir)
     end
+    link_windows_loader!(mod)
     return true
 end
 
@@ -544,6 +591,7 @@ function link_blas!(mod::LLVM.Module, names::Vector{String})
     lbt, libs = blas_setup(linear_algebra())
     @debug "BLAS through libblastrampoline" lbt libs names
     link_ir!(mod, blas_loader_ir(lbt, libs, names))
+    link_windows_loader!(mod) # (it calls `dlopen` and `dlsym`, which Windows has not)
     return true
 end
 

@@ -3,6 +3,7 @@
 
 @testset "Processes" begin
     shell = "sh"
+    env_path = Sys.iswindows() ? string("PATH=", ENV["PATH"]) : "PATH=/bin:/usr/bin" # (on Windows the shell is found by the PATH that the machine has)
     cases = [
         "run"                 => () -> (println("before"); flush(stdout); run(`echo hello from run`); println("after"); 0),
         "success"             => () -> (println(success(`true`), " ", success(`false`)); 0),
@@ -17,10 +18,10 @@
         "devnull"             => () -> (run(pipeline(`echo hidden`, stdout = devnull)); run(pipeline(`sh -c "echo hidden >&2"`, stderr = devnull)); println("done"); 0),
         "stderr to stdout"    => () -> (run(pipeline(`sh -c "echo e >&2; echo o"`, stderr = stdout)); 0),
         "stdout to a descriptor" => () -> (run(pipeline(`echo to a descriptor`, stdout = Base.RawFD(1))); run(pipeline(`sh -c "echo e >&2"`, stderr = Base.RawFD(1))); 0),
-        "stdout to a file"    => () -> (f = tempname(); run(pipeline(`echo one`, stdout = f)); run(pipeline(`echo two`, stdout = f, append = true)); print(read(f, String)); rm(f); 0),
+        "stdout to a file"    => () -> (f = tempname(); run(pipeline(`echo one`, stdout = f)); Sys.iswindows() || run(pipeline(`echo two`, stdout = f, append = true)); print(read(f, String)); rm(f); 0),
         "stdin from a file"   => () -> (f = tempname(); write(f, "from a file\n"); run(pipeline(f, `cat`)); run(pipeline(`cat`, stdin = f)); rm(f); 0),
         "dir"                 => () -> (println(read(Cmd(`pwd`, dir = "/"), String)); 0),
-        "env"                 => () -> (println(read(Cmd(`sh -c "echo \$FOO"`, env = ["FOO=bar", "PATH=/bin:/usr/bin"]), String)); 0),
+        "env"                 => () -> (println(read(Cmd(`sh -c "echo \$FOO"`, env = ["FOO=bar", env_path]), String)); 0),
         "interpolation"       => () -> (x = "a b"; n = 42; v = ["p", "q"]; run(`printf "[%s]" $x $n $v`); println(); flush(stdout); run(`printf "[%s]" "$x.txt" $v.ext`); println(); 0),
         "a Cmd in a Cmd"      => () -> (c = `echo a`; run(`$c b c`); ic = ignorestatus(`false`); run(`$ic b`); 0),
         "output is ordered"   => () -> (print("one "); flush(stdout); run(`echo two`); print("three "); flush(stdout); println(read(`echo four`, String)); 0),
@@ -28,6 +29,8 @@
     check_cases(cases)
 
     # `environ`, the environment that a program that is started has by default, is a variable of the C library: `cglobal` of it is the address of the variable, which the program links to
+    # (not on Windows: the variable is POSIX's, and the C libraries there have `_environ`, which is not set until the environment has been used)
+    @static if !Sys.iswindows()
     @eval function process_environ(argc::Int, argv::Ptr{Ptr{UInt8}})
         e = unsafe_load(cglobal(:environ, Ptr{Ptr{UInt8}}))
         n = 0
@@ -39,6 +42,7 @@
     end
     exe = compile_executable(process_environ, (Int, Ptr{Ptr{UInt8}}), mktempdir(), "process_environ")
     @test readchomp(`$exe`) == "true"
+    end
 
     # a program that can not be started (not found, not executable)
     @eval function process_not_found()

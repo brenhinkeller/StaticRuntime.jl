@@ -143,7 +143,7 @@ end
     exe = cd(dir) do
         Base.invokelatest(compile_executable, no_args_nothing)
     end
-    @test basename(exe) == "no_args_nothing" && exit_code(exe) == 0
+    @test splitext(basename(exe))[1] == "no_args_nothing" && exit_code(exe) == 0
 
     # with `args`: `nothing` is 0 as well, and an integer is the status
     @eval args_nothing(args::Vector{String}) = println(length(args))
@@ -163,7 +163,7 @@ end
     end
     for llvm_to_clang in (false, true)
         exe = Base.invokelatest(compile_executable, EntryNamedMain.main, (Int, Ptr{Ptr{UInt8}}), mktempdir(); llvm_to_clang)
-        @test basename(exe) == "main" && read(`$exe a b`, String) == "21\n"
+        @test splitext(basename(exe))[1] == "main" && read(`$exe a b`, String) == "21\n"
     end
 end
 

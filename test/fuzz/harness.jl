@@ -82,7 +82,10 @@ function run_fuzz_case(kind::AbstractString, seed::UInt; limit::Float64 = fuzz_t
     verdict = text[last(marker)+1:end]
     ok = startswith(verdict, "ok")
     nl = findfirst('\n', verdict)
-    return FuzzResult(seed, ok, false, seconds, ok || nl === nothing ? "" : strip(verdict[nl+1:end]))
+    detail = ok || nl === nothing ? "" : strip(verdict[nl+1:end])
+    # what the case said before its verdict is what a program that crashed was, when run again (how many of 20 runs, and the backtrace of a debugger): kept for a case that failed, to the last of it
+    ok || (detail = string(detail, "\n--- what the case said (the end of it):\n", strip(last(text[1:prevind(text, first(marker))], 8000))))
+    return FuzzResult(seed, ok, false, seconds, detail)
 end
 
 # The cases of `seeds`, `workers` at a time, in the order of the seeds

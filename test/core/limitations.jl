@@ -101,7 +101,7 @@ end
         exe = compile_main(() -> recurse_forever(opaque(100_000_000)))
         p = run(pipeline(ignorestatus(`$exe`); stdout = devnull, stderr = devnull))
         @test !success(p)
-        @test p.termsignal != 0 # (a segmentation fault, not an exit with a message)
+        @test p.termsignal != 0 || p.exitcode == 0xC00000FD # (a segmentation fault, not an exit with a message: on Windows the status "stack overflow")
     end
     @testset "at most 256 `try` blocks are active at once" begin
         run_nested(n) = (exe = compile_main(() -> (v = Int[]; nested_try(opaque(n), v) + length(v)));

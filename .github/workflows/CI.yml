@@ -53,8 +53,8 @@ jobs:
             group: Core
             gc: auto
     steps:
-      - uses: actions/checkout@v2
-      - uses: julia-actions/setup-julia@v2
+      - uses: actions/checkout@v6
+      - uses: julia-actions/setup-julia@v3
         with:
           version: ${{ matrix.version }}
           arch: ${{ matrix.arch }}
@@ -79,8 +79,8 @@ jobs:
         os:
           - ubuntu-latest
     steps:
-      - uses: actions/checkout@v2
-      - uses: julia-actions/setup-julia@v2
+      - uses: actions/checkout@v6
+      - uses: julia-actions/setup-julia@v3
         with:
           version: 'pre'
       - uses: julia-actions/cache@v1
@@ -110,12 +110,15 @@ jobs:
         gc:
           - '3'
     steps:
-      - uses: actions/checkout@v2
-      - uses: julia-actions/setup-julia@v2
+      - uses: actions/checkout@v6
+      - uses: julia-actions/setup-julia@v3
         with:
           version: 'pre'
       - uses: julia-actions/cache@v1
       - uses: julia-actions/julia-buildpkg@v1
+      - name: Install a debugger (a program that crashes is run again under it, and the log has where)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y gdb
       - uses: julia-actions/julia-runtest@v1
         with:
           coverage: false
@@ -129,8 +132,8 @@ jobs:
     permissions:
       contents: write # to deploy to the gh-pages branch with GITHUB_TOKEN
     steps:
-      - uses: actions/checkout@v2
-      - uses: julia-actions/setup-julia@v2
+      - uses: actions/checkout@v6
+      - uses: julia-actions/setup-julia@v3
         with:
           version: 'pre' 
       - uses: julia-actions/julia-buildpkg@v1

@@ -172,7 +172,7 @@ end
 end
 
 # A file that was closed has no `FILE*`: reading it was a call of libc with a null pointer
-closed_read() = (path = "/tmp/static_overrides_closed_test.txt"; write(path, "abc"); io = open(path); close(io); try; read(io, UInt8); 0; catch; 1; end)
+closed_read() = (path = joinpath(tempdir(), "static_overrides_closed_test.txt"); write(path, "abc"); io = open(path); close(io); try; read(io, UInt8); 0; catch; 1; end)
 @testset "A file that is closed" begin
     @test static_status(closed_read)[1] == :ok
 end
@@ -193,7 +193,9 @@ end
 
 @testset "The file system and the process" begin
     dir() = (d = joinpath(tempdir(), string("static_cov_", Libc.getpid())); isdir(d) && rm(d; recursive = true); mkdir(d); d)
-    check_cases([
+    # (what a program for Windows has other: its paths are POSIX ones, where Julia's on Windows are not; it has no `symlink`, `readlink` or `sysconf`, which it refuses when it is made)
+    not_on_windows = ("paths", "symlink and readlink", "readlink of what is not there", "the memory of the machine")
+    check_cases(filter(c -> !(Sys.iswindows() && c.first in not_on_windows), Pair{String,Function}[
         "paths"                    => () -> (println(basename("/a/b.txt"), dirname("/a/b.txt"), splitext("b.txt"), joinpath("a", "b"), normpath("/a/../b")); 0),
         "mkdir, isdir, rm"         => () -> (d = dir(); r = Int(isdir(d)); rm(d); r + Int(isdir(d)) + Int(ispath(d))),
         "files: isfile, filesize"  => () -> (d = dir(); p = joinpath(d, "f"); write(p, "hello"); r = Int(isfile(p)) + Int(ispath(p)) + filesize(p) + Int(isdir(p)); rm(d; recursive = true); r),
@@ -216,7 +218,7 @@ end
         "gethostname"              => () -> (println(gethostname() == gethostname(), " ", !isempty(gethostname())); 0),
         "Libc.strftime"            => () -> (println(Libc.strftime("%Y-%m-%d %H:%M", 86400.0 * 400 + opaque(0.0))); 0),
         "the memory of the machine" => () -> (println(Sys.total_memory(), " ", Sys.total_physical_memory(), " ", Sys.free_memory() > 0, " ", Sys.free_physical_memory() > 0); 0),
-    ])
+    ]))
 end
 
 

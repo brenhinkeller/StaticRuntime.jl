@@ -4,7 +4,7 @@ What does not work yet, or works differently from Julia, gathered in one place. 
 
 **Platforms**
 
-* **macOS and Linux only** for the garbage collector. Linux is tested on CI (x86 and aarch64), but not by hand. The collector depends on the layout of the stack and `setjmp` of the C library, and BLAS on `dlopen`.
+* **macOS and Linux only** for the garbage collector. Linux is tested on CI (x86 and aarch64), but not by hand. The collector depends on the layout of the stack and `setjmp` of the C library, and BLAS on `dlopen` (`LoadLibraryExA` on Windows).
 * **The host is the target.** The heap and the runtime are made for the machine that compiles, so cross-compiling (a `target` that is not the host) is not supported.
 * BLAS and LAPACK need LBT and the libraries that back it **at the same paths when the program is run** (see [LinearAlgebra](@ref)); they are not in the binary. The same is true of any other library that the program calls, unless `libraries = :bundle` is used (see [Libraries: `BigInt`, `BigFloat`, `Regex`, JLLs and libraries of your own](@ref)); BLAS is not bundled yet.
 

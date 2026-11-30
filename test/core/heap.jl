@@ -459,3 +459,11 @@ heap_solve(argc::Int, argv::Ptr{Ptr{UInt8}}) = (println(heap_solve_value(argc));
     @test run_heap_program(heap_lu; gc = true) == string(heap_lu_value(1)) # (with no arguments, `argc` is 1)
     @test run_heap_program(heap_solve; gc = true) == string(heap_solve_value(1))
 end
+
+# The base of the stack of a host that is neither macOS nor Linux (a Windows host) is a call that the compiler can not see the value of: if it were a constant (`UInt(0)`), inference would put it in the callers, and what replaces the
+# function where the heap is linked would never be used (the collector would find none of the roots on the stack, and free what is in use). The function is the same on every host, so this is looked at here.
+@testset "The base of the stack, where the host has no function for it, is not a constant" begin
+    H = StaticRuntime.Runtime.Heap
+    code = only(code_typed(() -> H.unknown_stack_base(), Tuple{}; optimize = true))[1]
+    @test any(x -> x isa Expr && x.head in (:invoke, :call), code.code)
+end

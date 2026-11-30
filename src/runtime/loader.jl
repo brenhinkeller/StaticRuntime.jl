@@ -110,7 +110,7 @@ end
     # (up to the last slash, which is replaced by the end of the string; "/" if it is the first character, and "." if
     # there is none)
     k = n
-    while k > 0 && byte(buffer, k - 1) != UInt8('/')
+    while k > 0 && byte(buffer, k - 1) != UInt8('/') && !(Sys.iswindows() && byte(buffer, k - 1) == UInt8('\\'))
         k -= 1
     end
     if k > 1
@@ -141,6 +141,12 @@ elseif Sys.isapple()
         free(Ptr{UInt8}(size))
         return ok != 0 ? 0 : cstring_length(buffer)
     end
+elseif Sys.iswindows()
+    @inline function executable_path(buffer::UInt, cap::Int)
+        size = cap % UInt32
+        n = @symbolcall GetModuleFileNameA(Ptr{Cvoid}(0)::Ptr{Cvoid}, Ptr{UInt8}(buffer)::Ptr{UInt8}, size::UInt32)::UInt32
+        return n >= cap ? 0 : Int(n)
+    end
 else
     @inline executable_path(buffer::UInt, cap::Int) = 0
 end
@@ -167,6 +173,10 @@ end
     while k < nn
         unsafe_store!(Ptr{UInt8}(p), byte(name, k), nd + 5 + k + 1)
         k += 1
+    end
+    if Sys.iswindows() # (`LoadLibraryExA` with an altered search path does not take a slash that leans the other way)
+        unsafe_store!(Ptr{UInt8}(p), UInt8('\\'), nd + 1)
+        unsafe_store!(Ptr{UInt8}(p), UInt8('\\'), nd + 5)
     end
     return p
 end

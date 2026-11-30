@@ -49,7 +49,7 @@ jobs:
             arch: x64
     steps:
       - uses: actions/checkout@v4
-      - uses: julia-actions/setup-julia@v2
+      - uses: julia-actions/setup-julia@v3
         with:
           version: 'pre' # (the latest prerelease: 1.14 has no release yet; change to '1.14' once it does)
           arch: ${{ matrix.arch }}
@@ -101,7 +101,7 @@ jobs:
             arch: x64
     steps:
       - uses: actions/checkout@v4
-      - uses: julia-actions/setup-julia@v2
+      - uses: julia-actions/setup-julia@v3
         with:
           version: 'pre'
           arch: ${{ matrix.arch }}

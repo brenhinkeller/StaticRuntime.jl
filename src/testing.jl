@@ -56,10 +56,34 @@ run_command(exe::AbstractString) = endswith(exe, ".wasm") ? `$(get(ENV, "STATIC_
 # supported`, an error that is not caught), which says what it is and which is what some tests expect
 crashed(err) = err isa ProcessFailedException && any(p -> p.termsignal != 0, err.procs)
 
+# Run a program that crashed again, 20 times, and say how each run ended (the exit status and the signal: `(0, 0)` is a run that went well), so that a crash that happens only sometimes is known from one that always does;
+# and, on Linux, 20 times with the randomization of addresses off (`setarch -R`), which says whether it depends on where things are.
+function rerun_counts(exe)
+    runs_of(cmd) = begin
+        ends = Dict{Tuple{Int,Int},Int}()
+        for _ in 1:20
+            p = run(pipeline(ignorestatus(cmd); stdin = devnull, stdout = devnull, stderr = devnull))
+            key = (p.exitcode, p.termsignal)
+            ends[key] = get(ends, key, 0) + 1
+        end
+        sort!(collect(ends); by = first)
+    end
+    @info "The program, run 20 times again: (exit status, signal) => runs" runs = runs_of(run_command(exe))
+    if Sys.islinux() && Sys.which("setarch") !== nothing
+        @info "... and 20 times with the addresses not randomized (`setarch -R`)" runs = runs_of(`setarch $(Sys.ARCH) -R $(run_command(exe))`)
+    end
+    return
+end
+
 # print a backtrace of the program, run again under a debugger, if there is one (`lldb` on macOS, `gdb` on Linux), when
 # it crashed (see `crashed`)
 function crash_backtrace(exe, err)
     crashed(err) || return
+    try
+        rerun_counts(exe)
+    catch err
+        @info "The program could not be run again." err
+    end
     cmd = if Sys.which("lldb") !== nothing
         # (`-k` runs when the program crashes: in batch mode, nothing that is given with `-o` runs after it does)
         `lldb --batch -o run -k bt -k "register read" -k "disassemble --pc --count 40" -k "memory read --force --size 8 --count 16 \$sp" -- $exe`
@@ -95,20 +119,34 @@ without_depwarns(f) = Base.CoreLogging.with_logger(f, NoDepwarnLogger(Base.CoreL
 
 # On Windows what the C library writes to its descriptors 1 and 2 (the streams `STDOUT` and `STDERR` of a program, and `printf`) is not what `redirect_stdout` of Julia has: it moves the handles of the process, which the C library
 # does not read again. The descriptors are made the files too (as the same file, so that the order of what is written by Julia and by the C library is kept), while `f` runs. Elsewhere `redirect_stdout` is `dup2` of the descriptors.
+ignore_invalid_parameter(expression, function_name, file, line, reserved) = nothing # (the handler of the UCRT for a wrong argument of its functions: they return an error)
 function with_crt_redirect(f, out_io, err_io)
     Sys.iswindows() || return f()
     Libc.flush_cstdio()
-    saved_out, saved_err = ccall(:_dup, Cint, (Cint,), 1), ccall(:_dup, Cint, (Cint,), 2)
-    ccall(:_dup2, Cint, (Cint, Cint), rawfd_int(Base.fd(out_io)), 1)
-    ccall(:_dup2, Cint, (Cint, Cint), rawfd_int(Base.fd(err_io)), 2)
+    # The functions of the C library that `StaticTools` has, the UCRT (a bare name is looked for in all of the libraries that are loaded, and may be that of `msvcrt`, which has other descriptors). The UCRT
+    # stops the process if it is given a descriptor that it does not have (its "invalid parameter handler"): a handler that returns makes them errors, which the tests then show.
+    ignore = @cfunction(ignore_invalid_parameter, Cvoid, (Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Cvoid}, Cuint, UInt))
+    previous = ccall((:_set_invalid_parameter_handler, "ucrtbase"), Ptr{Cvoid}, (Ptr{Cvoid},), ignore)
+    dup(fd) = ccall((:_dup, "ucrtbase"), Cint, (Cint,), fd)
+    dup2(from, to) = ccall((:_dup2, "ucrtbase"), Cint, (Cint, Cint), from, to)
+    close_fd(fd) = ccall((:_close, "ucrtbase"), Cint, (Cint,), fd)
+    # the descriptor `target` of the UCRT is made a copy of the file that `io` is, by its handle of the system (what a descriptor of Julia is, and of the UCRT only if they are the same library)
+    function redirect(io, target)
+        handle = Libc.dup(Libc._get_osfhandle(Base.fd(io))) # (a copy of the handle: the descriptor that is made owns it)
+        fd = ccall((:_open_osfhandle, "ucrtbase"), Cint, (Ptr{Cvoid}, Cint), handle, 0x8000) # (`_O_BINARY`)
+        fd >= 0 && (dup2(fd, target); close_fd(fd))
+        return fd >= 0
+    end
+    saved_out, saved_err = dup(1), dup(2)
+    redirect(out_io, 1)
+    redirect(err_io, 2)
     try
         return f()
     finally
         Libc.flush_cstdio()
-        ccall(:_dup2, Cint, (Cint, Cint), saved_out, 1)
-        ccall(:_dup2, Cint, (Cint, Cint), saved_err, 2)
-        ccall(:_close, Cint, (Cint,), saved_out)
-        ccall(:_close, Cint, (Cint,), saved_err)
+        saved_out >= 0 && (dup2(saved_out, 1); close_fd(saved_out))
+        saved_err >= 0 && (dup2(saved_err, 2); close_fd(saved_err))
+        ccall((:_set_invalid_parameter_handler, "ucrtbase"), Ptr{Cvoid}, (Ptr{Cvoid},), previous)
     end
 end
 

@@ -11,6 +11,7 @@ const EMBEDFUZZ_PINNED = UInt[
     0x0000000000004538,
     0xe27e4d5b304aa4fd,
     0xacc4b98ebc087417,
+    0xc0a37a2bb569627a,
 ]
 
 const DISPATCHFUZZ_PINNED = UInt[]

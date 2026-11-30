@@ -45,6 +45,16 @@ end
     """
     return :(Base.llvmcall(($ir, "main"), Int32, Tuple{Ptr{StaticTools.FILE}, Ptr{UInt8}, $(args...)}, fp, fmt, args...))
 end
+# What StaticTools asks for the system that the code is made for (the streams, `printf`, `dlopen`, `usleep`): the system of the target, a constant of the compilation that is folded
+# (StaticTools answers with the host's otherwise: a package version that has these functions)
+@static if isdefined(StaticTools, :target_iswindows)
+    @device_override StaticTools.target_iswindows() = target_windows()
+    @device_override StaticTools.target_isapple() = target_macos()
+    @device_override StaticTools.target_isbsd() = target_macos()
+end
+@static if isdefined(StaticTools, :target_isucrt)
+    @device_override StaticTools.target_isucrt() = target_ucrt()
+end
 @device_override StaticTools.printf_raw(fmt::Ptr{UInt8}, args::Vararg{StaticTools.CArgument, N}) where {N} = c_printf(fmt, args...)
 @device_override StaticTools.fprintf_raw(fp::Ptr{StaticTools.FILE}, fmt::Ptr{UInt8}, args::Vararg{StaticTools.CArgument, N}) where {N} = c_fprintf(fp, fmt, args...)
 

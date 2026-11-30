@@ -19,7 +19,7 @@ include("registry.jl")
 
 # The runtime that is linked into programs (a module of its own), our method table, and our LLVM passes
 include("runtime/runtime.jl")
-using .Runtime: link_runtime!, UnsupportedCodeError, target_system, target_arch, target_macos, target_windows, target_wasm, target_choice, target_value, with_target, TARGET_SYSTEM, TARGET_ARCH, TARGET_CROSS
+using .Runtime: link_runtime!, UnsupportedCodeError, target_system, target_arch, target_macos, target_windows, target_wasm, target_ucrt, target_choice, target_value, with_target, TARGET_SYSTEM, TARGET_ARCH, TARGET_CROSS, TARGET_UCRT
 include("method_table.jl")   # our method table, `@device_override`, and the parameters of our compilations
 include("extensions.jl")     # functions that package extensions add methods to (Makie)
 include("llvm/tags.jl")      # the type tags of the objects that a program allocates
@@ -210,7 +210,7 @@ for f in (:compile_executable, :compile_shlib, :static_code_typed, :static_llvm_
                                         small, NamedTuple(kwargs)...)) :
                   f === :compile_shlib ?
                     :(Base.invokelatest(StaticCompiler.compile_shlib, entry_args...; method_table, params = job_params, target = made_for, llvm_postprocess = postprocess, strip = !ours && strip,
-                                        merge(target_hooks(made_for), (; cflags = link_flags(made_for, small; shared = true)), NamedTuple(kwargs))...)) :
+                                        merge(library_hooks(made_for), (; cflags = link_flags(made_for, small; shared = true)), NamedTuple(kwargs))...)) :
                     :(Base.invokelatest(StaticCompiler.$f, entry_args...; method_table, params = job_params, target = made_for, llvm_postprocess = postprocess, strip = !ours && strip, NamedTuple(kwargs)...)))
             end
             end

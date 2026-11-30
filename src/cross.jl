@@ -86,7 +86,12 @@ function is_foreign(target::StaticCompiler.StaticTarget)
 end
 
 # run `f` for the target: the system and the architecture of it are what the code of the runtime and of the overrides that differs between systems chooses by (runtime/target.jl)
-with_target_of(f, target::StaticCompiler.StaticTarget) = with_target(f, triple_system(StaticCompiler.target_triple(target)), Symbol(triple_arch(StaticCompiler.target_triple(target))); cross = is_foreign(target) || is_cross(target))
+function with_target_of(f, target::StaticCompiler.StaticTarget)
+    system = triple_system(StaticCompiler.target_triple(target))
+    # (the C library of a program for Windows: what StaticTools has for its streams and `printf` is that of the C library that the program is linked with)
+    ucrt = system === :windows && windows_crt(target) === :ucrt
+    return with_target(f, system, Symbol(triple_arch(StaticCompiler.target_triple(target))); cross = is_foreign(target) || is_cross(target), ucrt)
+end
 
 ## The code generator and the linker
 
@@ -253,6 +258,9 @@ function target_hooks(target::StaticCompiler.StaticTarget; prepare::Bool = true)
     return (; llvm_finalize = mod -> finalize_module!(mod, target; prepare), main_prologue = prologue)
 end
 
+# The hooks for a shared library: what the module is given when it is complete (`llvm_finalize`), and not what a program starts with (`main_prologue`: a library has no `main`)
+library_hooks(target::StaticCompiler.StaticTarget) = (hooks = target_hooks(target); haskey(hooks, :llvm_finalize) ? (; llvm_finalize = hooks.llvm_finalize) : (;))
+
 # What the C libraries of the systems call the same: the standard streams that StaticTools has as globals (it chooses by the host's system when it is compiled), and `sigsetjmp` (glibc has it as a macro of
 # `__sigsetjmp`). And what the program may not have for a system that is not the host's: what only the host's system has (the code of this package for it is chosen by the target, so
 # these are from what is not: packages that choose by the host's system, as `Mmap` does with the flags of `mmap`, which are Julia's).
@@ -326,6 +334,25 @@ end
 # asks Windows for it directly; this is for what some other code asks `getentropy` for.) A function that is not declared is not defined. The universal C library has `printf` and `fprintf` as inline functions of its headers over
 # `__stdio_common_vfprintf`, and not as functions of its own, so for it they are defined here as the headers define them (the `va_list` of Windows x64 is the pointer to the arguments).
 const WINDOWS_LIBC_IR = Dict(
+    # (`localtime_r` and `gmtime_r` are POSIX's, which Julia's `Libc.TmStruct` calls: both C libraries of Windows have them as `_localtime64_s` and `_gmtime64_s`, which take the arguments in the other order and say if it worked)
+    "localtime_r" => """
+        declare i32 @_localtime64_s(ptr, ptr)
+        define linkonce_odr hidden ptr @localtime_r(ptr %time, ptr %result) {
+          %status = call i32 @_localtime64_s(ptr %result, ptr %time)
+          %failed = icmp ne i32 %status, 0
+          %out = select i1 %failed, ptr null, ptr %result
+          ret ptr %out
+        }
+        """,
+    "gmtime_r" => """
+        declare i32 @_gmtime64_s(ptr, ptr)
+        define linkonce_odr hidden ptr @gmtime_r(ptr %time, ptr %result) {
+          %status = call i32 @_gmtime64_s(ptr %result, ptr %time)
+          %failed = icmp ne i32 %status, 0
+          %out = select i1 %failed, ptr null, ptr %result
+          ret ptr %out
+        }
+        """,
     "getentropy" => """
         declare i8 @SystemFunction036(ptr, i32)
         define linkonce_odr hidden i32 @getentropy(ptr %buffer, i64 %size) {
@@ -338,6 +365,14 @@ const WINDOWS_LIBC_IR = Dict(
         """,
 )
 const WINDOWS_UCRT_IR = Dict(
+    # (the collector saves the registers of the caller in a buffer, to find the pointers that are in them: `_setjmp` is what it calls, which the UCRT does not export (a program for MinGW-w64's UCRT does not link with it). The
+    # callee-saved registers of Windows x64, and the stack pointer: all that the collector looks at. `rcx` is the buffer, which is not one that the caller keeps in a register of its own. Returns 0, once, as `setjmp` does the first time.)
+    "_setjmp" => """
+        define linkonce_odr hidden i32 @_setjmp(ptr %buffer) noinline nounwind {
+          call void asm sideeffect "movq %rbx, 0(%rcx)\0A\09movq %rbp, 8(%rcx)\0A\09movq %rdi, 16(%rcx)\0A\09movq %rsi, 24(%rcx)\0A\09movq %r12, 32(%rcx)\0A\09movq %r13, 40(%rcx)\0A\09movq %r14, 48(%rcx)\0A\09movq %r15, 56(%rcx)\0A\09movq %rsp, 64(%rcx)", "{rcx},~{memory}"(ptr %buffer)
+          ret i32 0
+        }
+        """,
     "printf" => """
         declare void @llvm.va_start.p0(ptr)
         declare void @llvm.va_end.p0(ptr)

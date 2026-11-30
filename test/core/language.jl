@@ -120,6 +120,7 @@ gl_declared() = (global gl_declared_only = 5; gl_declared_only + 1)
 gl_ref_untyped() = (gl_ref[] += 1; gl_ref[])
 gl_vec_untyped() = (push!(gl_untyped_vec, 9); sum(gl_untyped_vec))
 
+
 @testset "Global variables that are not const" begin
     check_cases([gl_read, gl_write, gl_typed_read, gl_typed_write, gl_bump3, gl_loop, gl_strings, gl_retype, gl_vec_push, gl_vec_new, gl_dict_add, gl_point_update, gl_many_allocations, gl_two_functions, gl_float_update, gl_declared];
                 # (it writes 9 to a global and gives the 9 that it wrote, which the compiler knows)
@@ -127,6 +128,9 @@ gl_vec_untyped() = (push!(gl_untyped_vec, 9); sum(gl_untyped_vec))
 
     # a global of a type that is not known (`Any`) that holds a container: the container is a global that is read, and what is in it is what the program put there
     @testset "untyped globals that hold containers" begin
+        # (what a global of type `Any` holds is not seen by the compiler: `sum` of it is a call over the registered types, which have to be given, as `add_dispatch_candidates!` says. It is the same for every
+        # compilation in the process, so a test that does not give it passes or fails by what ran before it)
+        add_dispatch_candidates!(Vector{Int})
         check_cases([gl_ref_untyped, gl_vec_untyped])
     end
 end

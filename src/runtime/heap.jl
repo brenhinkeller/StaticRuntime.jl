@@ -134,8 +134,18 @@ elseif Sys.islinux()
           ret i64 %i
         }""", "base"), UInt, Tuple{})
 else
-    @noinline stack_base() = UInt(0) # (the stack is not known: the collector can't be used)
+    @noinline stack_base() = unknown_stack_base() # (the stack is not known here: the collector can't be used. For a program for a system that has it (Windows), the function is replaced where the heap is linked)
 end
+
+# What the host that is neither macOS nor Linux (Windows) has for the base of the stack. It must be something that the compiler can not see the value of: `UInt(0)` is a constant that inference puts in the callers, so that the
+# function is not called, and what replaces it where the heap is linked is never used: the collector then takes the stack to begin at 0, finds none of the roots that are on it, and frees what is in use. (A load that is
+# `volatile` from a global of the program: a value that is not known when the code is compiled.)
+@inline unknown_stack_base() = Base.llvmcall(("""
+    @_static_unknown_stack_base = linkonce_odr hidden global i64 0, align 8
+    define i64 @base() alwaysinline {
+      %v = load volatile i64, ptr @_static_unknown_stack_base, align 8
+      ret i64 %v
+    }""", "base"), UInt, Tuple{})
 
 # The stack size limit of the process (`getrlimit(RLIMIT_STACK)`): how far below the base the stack of the main thread
 # can reach. The stacks of other threads are not within that distance of it (the system leaves a gap of that size under
