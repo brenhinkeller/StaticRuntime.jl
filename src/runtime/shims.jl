@@ -56,9 +56,13 @@ define linkonce_odr ptr @gpu_gc_pool_alloc_atomic(i64 %sz) {
   ret ptr %p
 }
 
-; Julia 1.14: allocation of an object of a known size: the caller writes the type tag, at `obj - 8`
+; Julia 1.14: allocation of an object of a known size, with the type tag as the last argument. The tag is written here, at `obj - 8`: the code of 1.14.0-beta1 wrote it after the call (and still does,
+; the same value), and the code of beta2 does not, as it leaves that to the lowering of this call (an object without a tag was `typeof` zero: the copy of a `Vector`, which reads the layout of the type of
+; the memory, crashed)
 define linkonce_odr ptr @"julia.gc_alloc_bytes"(ptr %ptls, i64 %sz, i64 %ty) {
   %p = call ptr @gpu_gc_pool_alloc(i64 %sz)
+  %tagslot = getelementptr inbounds i8, ptr %p, i64 -8
+  store i64 %ty, ptr %tagslot, align 8
   ret ptr %p
 }
 

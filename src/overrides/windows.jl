@@ -120,7 +120,15 @@ win_access(path::AbstractString, mode::Integer) = (w = wide_cstring(windows_trim
 
 # the times of a file are set to now (`_wutime64` of the C library, with no times)
 # (a function of its own, which is not made until a program for Windows calls it: the host that runs this code does not have `_isatty` by that name)
-@noinline win_isatty(fd::Int32) = @symbolcall _isatty(fd::Int32)::Int32
+# whether the descriptor is a console: `_isatty` is true for the null device (`NUL`) as well, which is a character device, and a program that is run with its output thrown away is not at a terminal. A console is a handle that has a mode.
+@noinline function win_isatty(fd::Int32)
+    handle = @symbolcall _get_osfhandle(fd::Int32)::Int
+    handle == -1 && return Int32(0)
+    mode = zeros(UInt32, 1)
+    GC.@preserve mode begin
+        return @symbolcall GetConsoleMode(Ptr{Cvoid}(handle)::Ptr{Cvoid}, pointer(mode)::Ptr{UInt32})::Int32
+    end
+end
 
 win_touch(path::AbstractString) = (w = wide_cstring(path); GC.@preserve w Cint(@symbolcall _wutime64(pointer(w)::Ptr{UInt16}, C_NULL::Ptr{Cvoid})::Int32))
 

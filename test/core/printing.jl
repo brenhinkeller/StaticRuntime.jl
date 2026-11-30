@@ -287,8 +287,8 @@ end
         0
     end)
     # a pipe: no color anywhere
-    piped = let err = tempname()
-        run(pipeline(setenv(`$exe`, "TERM" => "xterm"); stdout = devnull, stderr = err))
+    piped = let out = tempname(), err = tempname()
+        run(pipeline(setenv(`$exe`, "TERM" => "xterm"); stdout = out, stderr = err)) # (files: the null device is a terminal to some systems)
         read(err, String)
     end
     @test occursin("color:falsefalsefalsefalse", piped) && !occursin("\e[", piped)

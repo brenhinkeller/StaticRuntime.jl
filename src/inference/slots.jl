@@ -157,9 +157,13 @@ function is_caught_exception(c::Compilation, arginfo::CC.ArgInfo, i::Int, @nospe
         slots = Dict{Int,Bool}()
         for (pc, st) in enumerate(stmts)
             is_the_exception(st) && push!(ssa, pc)
+        end
+        # (Julia 1.14.0-beta2 and later give the exception to the slot through a statement of its own, `%6 = the_exception; _3 = %6`; before that it was `_3 = the_exception`)
+        for st in stmts
             if st isa Expr && st.head === :(=) && st.args[1] isa Core.SlotNumber
                 n = st.args[1].id
-                slots[n] = get(slots, n, true) && is_the_exception(st.args[2])
+                rhs = st.args[2]
+                slots[n] = get(slots, n, true) && (is_the_exception(rhs) || (rhs isa Core.SSAValue && rhs.id in ssa))
             end
         end
         (ssa, Set{Int}(n for (n, only) in slots if only))
