@@ -83,9 +83,10 @@ Base lines up the numbers of a column by finding the decimal point (or the sign 
 ### Color
 
 `printstyled` (with `color`, `bold`, `italic`, `underline`, `blink`, `reverse` and `hidden`, and a color that is a name or a number of 0 to 255) writes the escape sequences of Julia when the stream has `:color => true` in its context, and plain text when it has not. 
-A program is not told whether its output is a terminal, so it is as `julia script.jl > file`: `STDOUT` has no color, and
-`Base.get_have_color()` (which Crayons, and so UnicodePlots, ask when the stream does not say) is `false`. 
-A program that wants color asks for it: `printstyled(IOContext(STDOUT, :color => true), "text"; color = :red)`.
+A program asks when it runs, as Julia does: `STDOUT` and `STDERR` have color (`get(STDERR, :color, false)`, which `printstyled`, `showerror` and `@warn` ask) when the descriptor is a terminal, `TERM` is not `dumb` and `NO_COLOR` is not set
+(https://no-color.org), so output that is piped or written to a file has none. `Base.get_have_color()` (which Crayons, and so UnicodePlots, ask when the stream does not say) is that of `STDOUT`. A program for WebAssembly has no color.
+The prefixes of `@info`, `@warn` and `@error` are bold and colored where `STDERR` has color. A context decides for itself, and gives what it does not say to its stream: `IOContext(STDERR, :compact => true)` has the color of `STDERR`.
+A program that wants color whatever the stream is asks for it: `printstyled(IOContext(STDOUT, :color => true), "text"; color = :red)`.
 
 ## Files and the filesystem
 

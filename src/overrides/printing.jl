@@ -536,10 +536,10 @@ end
 # compiles, so `output_color_string` is written here with the sequences as constants: a chain of comparisons of the
 # symbol (as for `namedtuple_get`), which for a color that is known when compiling is folded.
 #
-# Whether the standard output has color is not known when compiling, and a program that is not told is as `julia
-# script.jl > file`: it has none. `Base.get_have_color()` (which Crayons, and so UnicodePlots, ask for what `get(io,
-# :color, ...)` does not say) is `false`, and a stream has color when its context says so: `IOContext(STDOUT, :color =>
-# true)`.
+# Whether the standard output has color is not known when compiling: the program asks when it runs (`stream_has_color`
+# in io.jl), as `julia script.jl` does: a terminal has it, a file or a pipe has not. `Base.get_have_color()` (which
+# Crayons, and so UnicodePlots, ask for what `get(io, :color, ...)` does not say) is that of the standard output, and a
+# stream has color when its context says so as well: `IOContext(STDOUT, :color => true)`.
 
 const TEXT_COLORS = (
     :black => "\e[30m", :red => "\e[31m", :green => "\e[32m", :yellow => "\e[33m", :blue => "\e[34m", :magenta => "\e[35m", :cyan => "\e[36m", :white => "\e[37m",
@@ -589,7 +589,7 @@ disable_escape(color::Int) = "\e[39m"
     return takestring!(buf)
 end
 
-@device_override Base.get_have_color() = false
+@device_override Base.get_have_color() = stream_has_color(Int32(1))
 
 # Whether the terminal has 24-bit color is asked when the program runs, of the environment as Base asks it
 # (`ttyhastruecolor`) except for the terminfo of the terminal: the variables `COLORTERM`, `VTE_VERSION`,

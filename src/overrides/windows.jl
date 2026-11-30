@@ -119,6 +119,9 @@ win_access(path::AbstractString) = (w = wide_cstring(windows_trimmed(path)); GC.
 win_access(path::AbstractString, mode::Integer) = (w = wide_cstring(windows_trimmed(path)); GC.@preserve w Cint(@symbolcall _waccess(pointer(w)::Ptr{UInt16}, Int32(mode)::Int32)::Int32))
 
 # the times of a file are set to now (`_wutime64` of the C library, with no times)
+# (a function of its own, which is not made until a program for Windows calls it: the host that runs this code does not have `_isatty` by that name)
+@noinline win_isatty(fd::Int32) = @symbolcall _isatty(fd::Int32)::Int32
+
 win_touch(path::AbstractString) = (w = wide_cstring(path); GC.@preserve w Cint(@symbolcall _wutime64(pointer(w)::Ptr{UInt16}, C_NULL::Ptr{Cvoid})::Int32))
 
 win_mkdir(path::AbstractString) = (w = wide_cstring(path); GC.@preserve w Cint(@symbolcall _wmkdir(pointer(w)::Ptr{UInt16})::Int32))

@@ -70,6 +70,22 @@ Base.isreadable(::StaticIO{S}) where {S} = S === :stdin
 
 Base.iswritable(::StaticIO{S}) where {S} = S !== :stdin
 
+## Color
+
+# Whether a standard stream takes colors, which is how Julia decides (`julia script.jl` has color on a terminal, and not in a file or a pipe): it is a terminal (`isatty`), `TERM` is not `dumb`, and `NO_COLOR` is not set
+# to anything (https://no-color.org). It is asked when the program runs, each time (a descriptor can be redirected to a file, or a terminal, before). A program for WebAssembly has none: the host has no terminal to ask.
+stream_has_color(fd::Int32) = false # (what the Julia that compiles says: it does not ask a terminal of its own, which is not the program's)
+@device_override function stream_has_color(fd::Int32)
+    target_wasm() && return false
+    isempty(get(ENV, "NO_COLOR", "")) || return false
+    tty = target_windows() ? win_isatty(fd) : (@symbolcall isatty(fd::Int32)::Int32)
+    tty == 0 && return false
+    return target_windows() || get(ENV, "TERM", "") != "dumb" # (`TERM` is not set on Windows, whose terminals take the codes)
+end
+
+# `get(io, :color, false)`, which `printstyled`, `showerror` and `show` of the types that have colors ask: the standard output and error say what `stream_has_color` does (the standard input is not written to)
+Base.get(::StaticIO{S}, key::Symbol, default) where {S} = key === :color && S !== :stdin ? stream_has_color(S === :stdout ? Int32(1) : Int32(2)) : default
+
 ## Writing
 
 # (a write or a flush that libc reports as failed is an error, as it is in Julia: a full disk, a closed pipe. Without
@@ -397,7 +413,7 @@ Base.get(::ShowStream, key::Symbol, default) = default # (no properties)
 # (`S<:IO` as in the type: without it the method is not as specific as one for `Union{..., ContextIO, ...}`, and is not
 # the one that is called)
 @generated function Base.get(io::ContextIO{S,K,V}, key::Symbol, default) where {S<:IO,K,V}
-    body = :default
+    body = :(get(io.io, key, default)) # (what the context does not have, the stream that it is of may: as in Julia, `IOContext(STDERR, :compact => true)` has the color of `STDERR`)
     for i in length(K):-1:1
         # (the value is quoted: one that is a `Symbol` would be the name of a variable in the code)
         body = :(key === $(QuoteNode(K[i])) ? $(QuoteNode(V.parameters[i].parameters[1])) : $body)

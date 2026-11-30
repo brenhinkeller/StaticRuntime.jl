@@ -277,3 +277,30 @@ end
     @test status == :ok
     @test t < 120
 end
+
+# Whether a standard stream has color is asked when the program runs, as Julia does: a terminal has it, a pipe or a file has not, and `NO_COLOR` or `TERM=dumb` take it away
+@testset "Color follows the terminal" begin
+    exe = compile_main(() -> begin
+        println(STDERR, "color:", get(STDERR, :color, false), get(STDOUT, :color, false), get(IOContext(STDERR, :compact => true), :color, false), get(IOContext(STDERR, :color => false), :color, true))
+        printstyled(STDERR, "red\n"; color = :red)
+        @warn "careful" key = 1
+        0
+    end)
+    # a pipe: no color anywhere
+    piped = let err = tempname()
+        run(pipeline(setenv(`$exe`, "TERM" => "xterm"); stdout = devnull, stderr = err))
+        read(err, String)
+    end
+    @test occursin("color:falsefalsefalsefalse", piped) && !occursin("\e[", piped)
+    # a terminal (made by `script`, where there is one)
+    script = Sys.which("script")
+    if script !== nothing && !Sys.iswindows()
+        on_tty(env...) = (cmd = Sys.islinux() ? `$script -qec $exe /dev/null` : `$script -q /dev/null $exe`; read(setenv(cmd, "TERM" => "xterm", env...), String))
+        tty = on_tty()
+        @test occursin("color:truetruetruefalse", tty)
+        @test occursin("\e[31mred\e[39m", tty)
+        @test occursin("\e[1m\e[33m┌ Warning: \e[39m\e[22m", tty) && occursin("\e[1m\e[33m└ @ \e[39m\e[22m", tty)
+        @test occursin("color:falsefalsefalsefalse", on_tty("NO_COLOR" => "1")) # (https://no-color.org)
+        @test occursin("color:falsefalsefalsefalse", read(setenv(Sys.islinux() ? `$script -qec $exe /dev/null` : `$script -q /dev/null $exe`, "TERM" => "dumb"), String))
+    end
+end

@@ -7,7 +7,7 @@
 # written to the standard error as the default logger of Julia writes them to something that is not a terminal (`┌
 # Warning: message`, the keywords as `│   key = value`, and the file and line); `@debug` messages are not written (as in
 # Julia, without `JULIA_DEBUG`). The macros decide this when the program is compiled, so the code of the messages of a
-# lower level is not in the binary. Not kept: `maxlog`, the `_module` and `group` of messages, the colors.
+# lower level is not in the binary. The prefixes are bold and colored where the standard error takes colors (`stream_has_color`), as the logger of a terminal has them. Not kept: `maxlog`, the `_module` and `group` of messages.
 
 using Base.CoreLogging: AbstractLogger, LogLevel, Info, Warn, Error
 
@@ -45,10 +45,24 @@ function Base.CoreLogging.handle_message(::StaticLogger, level::LogLevel, msg, _
     return write_log(level, msg, file, line, kwargs)
 end
 
+# the color of the prefixes of a message, as the logger of Julia has them: `Info` cyan, `Warn` yellow, `Error` light red
+log_color(level::LogLevel) = level >= Error ? "\e[91m" : level >= Warn ? "\e[33m" : "\e[36m"
+
+# the prefix of a line: bold and in the color, where there is color
+function print_prefix(io, color::Bool, level::LogLevel, text::String, label::String = "", after::String = "")
+    color && print(io, "\e[1m", log_color(level))
+    print(io, text, label, after)
+    color && print(io, "\e[39m\e[22m")
+    return nothing
+end
+
 function write_log(level::LogLevel, msg, file, line, kwargs)
-    print(STDERR, "┌ ", level_label(level), ": ", msg, "\n")
-    log_keywords(STDERR, values(kwargs))
-    print(STDERR, "└ @ ", file, ":", line, "\n")
+    color = stream_has_color(Int32(2))
+    print_prefix(STDERR, color, level, "┌ ", level_label(level), ": ")
+    print(STDERR, msg, "\n")
+    log_keywords(STDERR, values(kwargs), color, level)
+    print_prefix(STDERR, color, level, "└ @ ")
+    print(STDERR, file, ":", line, "\n")
     return nothing
 end
 
@@ -58,11 +72,11 @@ end
     write_log(level, msg, file, line, kwargs)
 
 # `│   key = value` for each of the keywords, as code that is made for their names (the types of the values differ)
-@generated function log_keywords(io, kw::NamedTuple{names}) where {names}
+@generated function log_keywords(io, kw::NamedTuple{names}, color::Bool, level::LogLevel) where {names}
     body = Expr(:block)
     for (i, name) in enumerate(names)
         name === :maxlog && continue
-        push!(body.args, :(print(io, "│   ", $(QuoteNode(name)), " = ", getfield(kw, $i), "\n")))
+        push!(body.args, :(print_prefix(io, color, level, "│")), :(print(io, "   ", $(QuoteNode(name)), " = ", getfield(kw, $i), "\n")))
     end
     push!(body.args, nothing)
     return body
