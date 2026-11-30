@@ -68,6 +68,7 @@ run_group("Print, show, and display") do; @testset verbose=true "Print, show, an
 
 # Libraries that the program calls
 run_group("Libraries") do; @testset verbose=true "Libraries" include_timed("libraries.jl"); end
+run_group("BLAS and LAPACK in Julia") do; @testset verbose=true "BLAS and LAPACK in Julia" include_timed("linalg_replace.jl"); end
 run_group("Regex without PCRE2") do; @testset verbose=true "Regex without PCRE2" include_timed("regex_replace.jl"); end
 
 # What is not supported, and what happens then

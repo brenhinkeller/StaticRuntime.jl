@@ -220,7 +220,7 @@ compile_executable(main, (Vector{String},), "build", "bignums"; libraries = :bun
 ```
 
 * `:replace` — the libraries that have a replacement in Julia are replaced by it, and the others are bundled as for `:bundle`. So far
-  that is PCRE2, for `Regex`: see [Regex without PCRE2](@ref) below. (BLAS, `BigInt` and `BigFloat` still need their libraries.)
+  that is PCRE2, for `Regex` (see [Regex without PCRE2](@ref) below), and BLAS and LAPACK for what [LinearAlgebra](@ref) says (`BigInt` and `BigFloat` still need GMP and MPFR).
 
 Base features that work through this mechanism (and are included in the unit tests) include: 
 **`BigInt`**, **`BigFloat`**, and **`Regex`** (PCRE).
@@ -288,6 +288,14 @@ So, to summarize:
 
 The element types and sizes are the ones that BLAS and LAPACK take (`Float64`, `Float32`, `ComplexF64`, `ComplexF32`);
 other types use generic Julia code, which compiles like any other. 
+
+### Without the libraries: `libraries = :replace`
+
+With `libraries = :replace` the functions of BLAS and LAPACK that have a replacement written in Julia (the ones that a program for WebAssembly uses, which has no libraries to load) are those that the program calls, and
+it does not load libblastrampoline or the library that backs it: matrix products and `mul!`, `dot`, `norm`, `axpy!`, `scal!`, matrix-vector products, `\`, `inv`, `det`, `lu`, `cholesky`, `qr` (also with pivoting; least squares for a matrix that has not the rank of its size is refused) and triangular solves. They are blocked algorithms, written in Julia, and not the ones of OpenBLAS (or Accelerate, or MKL): the sums are in another order, so the last
+digits of a result can differ from the library's, and they run on one thread. On an M1 a product of matrices takes about 1.1 times as long as OpenBLAS's does on one thread (Float32: 1.5), and a
+LU or Cholesky factorization 1.3 to 2 times. The others that LAPACK has (`eigen`, `eigvals`, `svd`, `svdvals`, `schur`, ...) still call the library, and
+the program needs it where it runs as it does without `:replace`.
 
 ## SparseArrays
 

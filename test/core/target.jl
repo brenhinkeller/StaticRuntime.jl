@@ -22,8 +22,8 @@ end
 @testset "Level 1 kernels of fresh arrays" begin
     LA = Base.get_extension(StaticRuntime, :StaticRuntimeLinearAlgebraExt)
     if LA !== nothing
-        f() = (x = [1.0, 2.0, 3.0]; y = [10.0, 20.0, 30.0]; LA.wasm_axpy!(2.0, x, y); y)
-        g() = (x = [3.0, 4.0]; (LA.wasm_nrm2(x), LA.wasm_dot(x, [1.0, 2.0]), LA.wasm_asum([-1.0, 2.0])))
+        f() = (x = [1.0, 2.0, 3.0]; y = [10.0, 20.0, 30.0]; LA.static_axpy!(2.0, x, y); y)
+        g() = (x = [3.0, 4.0]; (LA.static_nrm2(x), LA.static_dot(x, [1.0, 2.0]), LA.static_asum([-1.0, 2.0])))
         @test Base.invokelatest(f) == [12.0, 24.0, 36.0]
         @test Base.invokelatest(g) == (5.0, 11.0, 3.0)
     end

@@ -18,6 +18,25 @@
         end
     end
 
+    # `libraries = :replace`: the functions of BLAS and LAPACK that Julia has replacements for (the reference algorithms: the sums are in another order, so the last digits differ from the library's), with no libblastrampoline
+    @testset "libraries = :replace: BLAS and LAPACK in Julia" begin
+        check_cases([
+        "dot/norm"            => () -> round(Int, 100 * (dot([1.0, 2.0], [3.0, 4.0]) + norm([3.0, 4.0]))),
+        "matmul 30x30"        => () -> (a = [sin(i + 2j) for i in 1:30, j in 1:30]; b = [cos(i - j) for i in 1:30, j in 1:30]; round(Int, 1000 * sum(a * b))),
+        "mul! Float32"        => () -> (a = Float32[1 2; 3 4]; c = zeros(Float32, 2, 2); mul!(c, a, a); Int(sum(c))),
+        "matmul ComplexF64"   => () -> (a = [1.0+1im 2.0; 0.0 1.0-1im]; Int(real(sum(a * a)))),
+        "matvec"              => () -> (m = [1.0 2.0; 3.0 4.0]; Int(sum(m * [1.0, 1.0]))),
+        "det/inv"             => () -> (m = [2.0 1.0; 1.0 3.0]; round(Int, 100 * (det(m) + sum(inv(m))))),
+        "solve with \\"       => () -> (m = [2.0 1.0; 1.0 3.0]; round(Int, 100 * sum(m \ [1.0, 2.0]))),
+        "lu"                  => () -> round(Int, 100 * det(lu([2.0 1.0; 1.0 3.0]))),
+        "cholesky"            => () -> round(Int, 100 * sum(cholesky([4.0 2.0; 2.0 3.0]).L)),
+        "qr"                  => () -> round(Int, 100 * abs(det(qr([1.0 2.0; 3.0 4.0]).R))),
+        ]; libraries = :replace)
+        # (and the library is not in the program)
+        exe = compile_main(() -> (a = [sin(i + 2j) for i in 1:10, j in 1:10]; round(Int, 1000 * sum(a * a))); libraries = :replace)
+        @test !occursin("blastrampoline", String(read(exe)))
+    end
+
     @testset "BLAS: products and norms" begin
         check_cases([
         "dot/norm"              => () -> round(Int, 100 * (dot([1.0, 2.0], [3.0, 4.0]) + norm([3.0, 4.0]))),

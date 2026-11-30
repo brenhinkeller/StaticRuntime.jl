@@ -26,10 +26,11 @@ struct RegexProgram
     ends::Vector{Int32}        # of each state: the list of actions when a match ends there (0 for none)
     list_start::Vector{Int32}  # of each list: where its actions start in `list_data` (and `list_start[id + 1]` is where they end)
     list_data::Vector{Int32}
-    anchor_start::UInt8        # 0: none, 1: the start of the subject (`^`, `\A`), 2: the start of a line (`^` with `m`)
-    anchor_end::UInt8          # 0: none, 1: the end of the subject (`\z`), 2: that or before a newline that ends it (`$`, `\Z`), 3: the end of a line (`$` with `m`)
+    anchor_start::UInt8        # 0: none, 1: the start of the subject (`^`, `\A`), 2: the start of a line (`^` with `m`), 3: a word boundary (`\b`), 4: not one (`\B`), 5: the offset that the match starts from (`\G`)
+    anchor_end::UInt8          # 0: none, 1: the end of the subject (`\z`), 2: that or before a newline that ends it (`$`, `\Z`), 3: the end of a line (`$` with `m`), 4: a word boundary (`\b`), 5: not one (`\B`)
     first::Vector{Bool}        # of each byte: whether a match can start with it
     nullable::Bool             # whether it matches the empty string
+    word::Vector{UInt32}       # for `\b` and `\B`: the code points of `\w`, as ranges (first, last, first, last, ...), in order
 end
 
 # The programs that the compiling has made, by the pattern and the options of the `Regex`, and the list that an address of a program is the number in
@@ -134,9 +135,47 @@ end
 
 ## The matcher
 
+# the code point that starts at the byte `i` (from 1) of `s`, which has `n` bytes
+@inline function regex_decode(s::String, n::Int, i::Int)
+    b = UInt32(@inbounds codeunit(s, i))
+    b < 0x80 && return b
+    c(k) = i + k <= n ? UInt32(@inbounds codeunit(s, i + k)) & 0x3f : UInt32(0)
+    b < 0xe0 && return (b & 0x1f) << 6 | c(1)
+    b < 0xf0 && return (b & 0x0f) << 12 | c(1) << 6 | c(2)
+    return (b & 0x07) << 18 | c(1) << 12 | c(2) << 6 | c(3)
+end
+
+# whether the code point is one of the ranges of `\w`
+@inline function regex_is_word(program::RegexProgram, cp::UInt32)
+    word = program.word
+    lo, hi = 1, length(word) ÷ 2
+    while lo <= hi
+        mid = (lo + hi) >>> 1
+        first, last = @inbounds(word[2mid - 1]), @inbounds(word[2mid])
+        cp < first ? (hi = mid - 1) : cp > last ? (lo = mid + 1) : return true
+    end
+    return false
+end
+
+# whether there is a word boundary at `pos` (from 0): a character of a word on one side of it, and not on the other
+function regex_boundary(program::RegexProgram, s::String, n::Int, pos::Int)
+    before = false
+    if pos > 0
+        j = pos
+        while j > 1 && (@inbounds(codeunit(s, j)) & 0xc0) == 0x80
+            j -= 1
+        end
+        before = regex_is_word(program, regex_decode(s, n, j))
+    end
+    after = pos < n && regex_is_word(program, regex_decode(s, n, pos + 1))
+    return before != after
+end
+
 # whether a match can end at `pos` (from 0) of the subject `s`, by the anchor of the end
-@inline function regex_end_ok(kind::UInt8, s::String, n::Int, pos::Int)
+@inline function regex_end_ok(program::RegexProgram, s::String, n::Int, pos::Int)
+    kind = program.anchor_end
     kind == 0x00 && return true
+    kind >= 0x04 && return regex_boundary(program, s, n, pos) == (kind == 0x04)
     pos == n && return true
     kind == 0x01 && return false
     next = @inbounds codeunit(s, pos + 1)
@@ -149,17 +188,18 @@ end
 function regex_run!(program::RegexProgram, s::String, n::Int, start::Int, endanchored::Bool, notempty::Bool, scratch::Ptr{Csize_t}, best::Ptr{Csize_t})
     pairs = program.ngroups + 1
     unset = Base.PCRE.UNSET
-    i = 2
-    while i <= 2pairs
-        unsafe_store!(scratch, unset, i + 1)
-        i += 1
+    # (the offsets of the groups, which are the words from the third on of the pairs: the words `2` to `2pairs - 1` from 0, and no more than that: the block has no word after them)
+    w = 2
+    while w < 2pairs
+        unsafe_store!(scratch, unset, w + 1)
+        w += 1
     end
     state = Int(program.start)
     pos = start
     found = -1
     while true
         # a match can end here
-        if @inbounds(program.final[state]) && regex_end_ok(program.anchor_end, s, n, pos) && (!endanchored || pos == n) && !(notempty && pos == start)
+        if @inbounds(program.final[state]) && regex_end_ok(program, s, n, pos) && (!endanchored || pos == n) && !(notempty && pos == start)
             found = pos
             j = 2
             while j < 2pairs
@@ -215,9 +255,16 @@ function regex_match!(program::RegexProgram, s::String, offset::Int, options::UI
     while start <= n
         # (a place where a match can start: not inside a character, and by what the pattern starts with)
         ok = start == n || (@inbounds(codeunit(s, start + 1)) & 0xc0) != 0x80
-        if ok && program.anchor_start != 0x00
-            # (the start of a line is after a newline, but not after the one that ends the subject)
-            ok = start == 0 || (program.anchor_start == 0x02 && start < n && @inbounds(codeunit(s, start)) == 0x0a)
+        kind = program.anchor_start
+        if ok && kind != 0x00
+            if kind >= 0x05
+                ok = start == offset
+            elseif kind >= 0x03
+                ok = regex_boundary(program, s, n, start) == (kind == 0x03)
+            else
+                # (the start of a line is after a newline, but not after the one that ends the subject)
+                ok = start == 0 || (kind == 0x02 && start < n && @inbounds(codeunit(s, start)) == 0x0a)
+            end
         end
         if ok && !program.nullable
             ok = start < n && @inbounds(program.first[Int(codeunit(s, start + 1)) + 1])

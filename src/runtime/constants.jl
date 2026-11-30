@@ -18,13 +18,50 @@ function inttoptr_constants(mod::LLVM.Module)
     return consts
 end
 
-# The `Regex`es that are constants of the code (literals, `r"..."`): for `libraries = :replace`, which makes a program for each (`register_regex!`)
+# The `Regex`es that are constants of the code (literals, `r"..."`), and those that are in the objects that the code has as constants (a `Vector` of them, a field of a struct, a value of a `Dict`):
+# for `libraries = :replace`, which makes a program for each (`register_regex!`)
 function regex_constants(mod::LLVM.Module)
     found = Regex[]
+    seen = Set{UInt}()
+    budget = Ref(200_000) # (objects looked at: what is not reached is a `Regex` that is made when the program runs, and says so)
     for addr in keys(inttoptr_constants(mod))
-        object_type(addr) === Regex && push!(found, unsafe_pointer_to_objref(Ptr{Cvoid}(addr))::Regex)
+        object_type(addr) === nothing && continue
+        addr % 16 == 0 || continue
+        walk_for_regexes!(found, seen, budget, unsafe_pointer_to_objref(Ptr{Cvoid}(addr)), 0)
     end
     return found
+end
+
+function walk_for_regexes!(found::Vector{Regex}, seen::Set{UInt}, budget::Base.RefValue{Int}, @nospecialize(x), depth::Int)
+    if x isa Regex
+        UInt(pointer_from_objref(x)) in seen || (push!(seen, UInt(pointer_from_objref(x))); push!(found, x))
+        return
+    end
+    (depth > 8 || budget[] <= 0) && return
+    T = typeof(x)
+    (isbitstype(T) || x isa Union{AbstractString,Symbol,Module,Function,Type,Task,Ptr,Core.TypeName}) && return
+    ismutable(x) && (id = UInt(pointer_from_objref(x)); id in seen && return; push!(seen, id))
+    budget[] -= 1
+    if x isa AbstractArray
+        isbitstype(eltype(x)) && return
+        for i in Iterators.take(eachindex(x), 10_000)
+            isassigned(x, i) && walk_for_regexes!(found, seen, budget, x[i], depth + 1)
+        end
+    elseif x isa AbstractDict
+        for (k, v) in Iterators.take(x, 10_000)
+            walk_for_regexes!(found, seen, budget, k, depth + 1)
+            walk_for_regexes!(found, seen, budget, v, depth + 1)
+        end
+    elseif x isa AbstractSet
+        for k in Iterators.take(x, 10_000)
+            walk_for_regexes!(found, seen, budget, k, depth + 1)
+        end
+    elseif isstructtype(T) && !(parentmodule(T) in (Core, Base)) || x isa Union{Tuple,NamedTuple,Pair,Base.RefValue}
+        for i in 1:fieldcount(T)
+            isdefined(x, i) && walk_for_regexes!(found, seen, budget, getfield(x, i), depth + 1)
+        end
+    end
+    return
 end
 
 # The `inttoptr` constants in an operand: it is one, or has them in it, when it is an address that is an offset from one

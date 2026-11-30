@@ -58,6 +58,7 @@ crashed(err) = err isa ProcessFailedException && any(p -> p.termsignal != 0, err
 
 # Run a program that crashed again, 20 times, and say how each run ended (the exit status and the signal: `(0, 0)` is a run that went well), so that a crash that happens only sometimes is known from one that always does;
 # and, on Linux, 20 times with the randomization of addresses off (`setarch -R`), which says whether it depends on where things are.
+const CRASH_REPORTS = Ref(0)
 function rerun_counts(exe)
     runs_of(cmd) = begin
         ends = Dict{Tuple{Int,Int},Int}()
@@ -75,14 +76,37 @@ function rerun_counts(exe)
     return
 end
 
+# The objects that the program has as constants (`static_object_...`) that the code near the crash reads: what they hold when the program starts, and who writes to their words (a constant is in the memory that can be written, and what
+# is found there at the crash may not be what it was made with). A watchpoint on each of the first words of three of them, with the backtrace of the first write to each (gdb only).
+function crash_watch(exe, said::AbstractString)
+    Sys.which("gdb") === nothing && return
+    names = unique(String[m.match for m in eachmatch(r"static_object_[0-9a-f]+", said)])
+    for name in first(names, 3)
+        cmd = `gdb --batch -ex starti -ex "info symbol &$name" -ex "x/8gx &$name" -ex "watch *(long*)((char*)&$name + 16)" -ex "watch *(long*)((char*)&$name + 24)" -ex "watch *(long*)((char*)&$name + 32)" -ex continue -ex bt -ex continue -ex bt $exe`
+        try
+            @info "Who writes to the words of" name
+            text = read(ignorestatus(cmd), String)
+            println(stderr, last(text, min(length(text), 3000)))
+        catch err
+            @info "The watch is not available." err
+        end
+    end
+    return
+end
+
 # print a backtrace of the program, run again under a debugger, if there is one (`lldb` on macOS, `gdb` on Linux), when
 # it crashed (see `crashed`)
 function crash_backtrace(exe, err)
     crashed(err) || return
-    try
-        rerun_counts(exe)
-    catch err
-        @info "The program could not be run again." err
+    # (the reruns and the watch are for the first few crashes of a process: a group of tests that all crash would run each of them 40 times)
+    CRASH_REPORTS[] += 1
+    extra = CRASH_REPORTS[] <= 3
+    if extra
+        try
+            rerun_counts(exe)
+        catch err
+            @info "The program could not be run again." err
+        end
     end
     cmd = if Sys.which("lldb") !== nothing
         # (`-k` runs when the program crashes: in batch mode, nothing that is given with `-o` runs after it does)
@@ -96,7 +120,9 @@ function crash_backtrace(exe, err)
     end
     try
         @info "The program failed. Backtrace:" exe
-        println(stderr, read(ignorestatus(cmd), String))
+        said = read(ignorestatus(cmd), String)
+        println(stderr, said)
+        extra && Sys.islinux() && crash_watch(exe, said)
     catch err
         @info "The program failed. Backtrace not available." err
     end

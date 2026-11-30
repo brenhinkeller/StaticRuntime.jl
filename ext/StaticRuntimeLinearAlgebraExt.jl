@@ -26,290 +26,878 @@ end
 end
 
 
-## BLAS and LAPACK for a program made for another target than the host's (WebAssembly, or Linux made on macOS)
+## BLAS and LAPACK in Julia, for the programs that have no library behind them (WebAssembly; another system or architecture than the host's; `libraries = :replace`)
 #
-# A program for WebAssembly has no libblastrampoline to load, and one for another system or architecture than the host's would look for it at the path that it has on the host, so the functions of BLAS and LAPACK that a program uses are replaced by Julia (`replace_on_target!`: every call of the function, in a
-# program for that system, is a call of the one here, with the same arguments). They are the reference algorithms, not the ones of OpenBLAS: the sums are in another order, so the last digits
-# of a result can differ from the library's.
+# A program for WebAssembly has no libblastrampoline to load, and one for another system or architecture than the host's would look for it at the path that it has on the host, so the functions of BLAS and LAPACK that a
+# program uses are replaced by Julia's (`replace_on_target!`: every call of the function, in a program for that system, is a call of the one here, with the same arguments); and so are they for `libraries = :replace`. The
+# algorithms are the ones that the libraries have, with their blocking: the product of matrices packs panels of both into contiguous memory and multiplies them with a kernel whose accumulators stay in registers
+# (the kernel is written once, for tiles of `MR` by `NR` that LLVM turns into the vectors of the target), and the factorizations and the triangular solves are made of it (the LU and Cholesky factorizations are
+# recursive, as LAPACK's `getrf2` and `potrf2` are, so that nearly all of the work is in products). The sums are in another order than the library's, so the last digits of a result differ from its.
+# What is in the matrices is reached by pointers and leading dimensions (`pointer(A)`, `stride(A, 2)`: what BLAS takes), and the arrays are preserved while they are used: without that, the loads and stores through a pointer
+# are not known to be of the array, and Julia drops the stores that fill a fresh array (the results were NaN, for `axpy!` of fresh vectors, in a program for WebAssembly and in Julia).
 
-const WasmBlasFloat = Union{Float32, Float64, ComplexF32, ComplexF64}
-const WasmBlasReal = Union{Float32, Float64}
-const WasmBlasComplex = Union{ComplexF32, ComplexF64}
+const BlasReal = Union{Float32, Float64}
+const BlasComplex = Union{ComplexF32, ComplexF64}
 
-wasm_pointer(x::Ptr) = x
-wasm_pointer(x::AbstractArray) = pointer(x)
-wasm_start(n::Integer, inc::Integer) = inc < 0 ? (1 - n) * inc : 0
+ptr(x::Ptr) = x
+ptr(x::AbstractArray) = pointer(x)
+# a pointer `k` elements after another
+@inline padd(p::Ptr{T}, k::Integer) where {T} = p + k * sizeof(T)
+# the element `(i, j)` of the matrix at `A`, with the leading dimension `lda`
+@inline mat_at(A::Ptr{T}, lda::Integer, i::Integer, j::Integer) where {T} = padd(A, (j - 1) * lda + (i - 1))
+@inline mload(A::Ptr, lda::Integer, i::Integer, j::Integer) = unsafe_load(A, (j - 1) * lda + i)
+@inline mstore!(A::Ptr, v, lda::Integer, i::Integer, j::Integer) = unsafe_store!(A, v, (j - 1) * lda + i)
+static_start(n::Integer, inc::Integer) = inc < 0 ? (1 - n) * inc : 0
 abs1(x::Real) = abs(x)
 abs1(x::Complex) = abs(real(x)) + abs(imag(x))
 
-# level 1 (the `n`, pointer and increment forms, which the ones of arrays call). The arrays are preserved while their pointers are used: without that, the loads and stores through `pointer(x)` are not
-# known to be of the array, and Julia drops the stores that fill a fresh array (the results were NaN, for `axpy!` of fresh vectors, in a program for WebAssembly and in Julia).
-function wasm_dot(n::Integer, X, incx::Integer, Y, incy::Integer)
-    GC.@preserve X Y begin
-        px, py = wasm_pointer(X), wasm_pointer(Y)
-        s = zero(eltype(px))
-        ix, iy = wasm_start(n, incx), wasm_start(n, incy)
+# A vector that is not contiguous is copied to one that is for what is done with it (and its result is copied back): the work is of the order of its length, and the loops that follow are vectorized
+function with_contiguous(f, x::Ptr{T}, n::Int, inc::Int, write::Bool = false) where {T}
+    inc == 1 && return f(x)
+    buffer = Vector{T}(undef, n)
+    GC.@preserve buffer begin
+        start = static_start(n, inc)
+        b = pointer(buffer)
         for i in 0:n-1
-            s += unsafe_load(px, ix + i * incx + 1) * unsafe_load(py, iy + i * incy + 1)
+            unsafe_store!(b, unsafe_load(x, start + i * inc + 1), i + 1)
         end
-        return s
+        result = f(b)
+        if write
+            for i in 0:n-1
+                unsafe_store!(x, unsafe_load(b, i + 1), start + i * inc + 1)
+            end
+        end
+        return result
     end
 end
-function wasm_dotc(n::Integer, X, incx::Integer, Y, incy::Integer)
-    GC.@preserve X Y begin
-        px, py = wasm_pointer(X), wasm_pointer(Y)
-        s = zero(eltype(px))
-        ix, iy = wasm_start(n, incx), wasm_start(n, incy)
-        for i in 0:n-1
-            s += conj(unsafe_load(px, ix + i * incx + 1)) * unsafe_load(py, iy + i * incy + 1)
+
+## level 1
+
+function dot_loop(px::Ptr{T}, py::Ptr{T}, n::Int, conjx::Bool) where {T}
+    s = zero(T)
+    if conjx
+        @inbounds @simd for i in 1:n
+            s += conj(unsafe_load(px, i)) * unsafe_load(py, i)
         end
-        return s
+    else
+        @inbounds @simd for i in 1:n
+            s = muladd(unsafe_load(px, i), unsafe_load(py, i), s)
+        end
+    end
+    return s
+end
+function dot_strided(px::Ptr{T}, incx::Int, py::Ptr{T}, incy::Int, n::Int, conjx::Bool) where {T}
+    s = zero(T)
+    ix, iy = static_start(n, incx), static_start(n, incy)
+    for i in 0:n-1
+        a = unsafe_load(px, ix + i * incx + 1)
+        s += (conjx ? conj(a) : a) * unsafe_load(py, iy + i * incy + 1)
+    end
+    return s
+end
+function static_dotgeneric(n::Integer, X, incx::Integer, Y, incy::Integer, conjx::Bool)
+    GC.@preserve X Y begin
+        px, py = ptr(X), ptr(Y)
+        return incx == 1 && incy == 1 ? dot_loop(px, py, Int(n), conjx) : dot_strided(px, Int(incx), py, Int(incy), Int(n), conjx)
     end
 end
-wasm_dotu(n::Integer, X, incx::Integer, Y, incy::Integer) = wasm_dot(n, X, incx, Y, incy)
-for (name, g) in ((:dot, :wasm_dot), (:dotc, :wasm_dotc), (:dotu, :wasm_dotu))
+static_dot(n::Integer, X, incx::Integer, Y, incy::Integer) = static_dotgeneric(n, X, incx, Y, incy, false)
+static_dotc(n::Integer, X, incx::Integer, Y, incy::Integer) = static_dotgeneric(n, X, incx, Y, incy, true)
+static_dotu(n::Integer, X, incx::Integer, Y, incy::Integer) = static_dotgeneric(n, X, incx, Y, incy, false)
+for (name, g) in ((:dot, :static_dot), (:dotc, :static_dotc), (:dotu, :static_dotu))
     @eval function $g(x::AbstractArray, y::AbstractArray)
         n = length(x)
         n == length(y) || throw(DimensionMismatch("dot product arguments have lengths $n and $(length(y))"))
         return $g(n, x, stride(x, 1), y, stride(y, 1))
     end
 end
-function wasm_nrm2(n::Integer, X, incx::Integer)
+
+# the 2-norm: the sum of the squares, and, where that has overflowed or has lost what is small to underflow, the sum of the squares of what is scaled by the largest (as the library's does, so that no value of the answer is lost)
+function sumsq_loop(px::Ptr{T}, n::Int) where {T}
+    R = real(T)
+    s = zero(R)
+    @inbounds @simd for i in 1:n
+        s += abs2(unsafe_load(px, i))
+    end
+    return s
+end
+function static_nrm2(n::Integer, X, incx::Integer)
     GC.@preserve X begin
-        px = wasm_pointer(X)
-        s = zero(real(eltype(px)))
-        for i in 0:n-1
-            s += abs2(unsafe_load(px, i * incx + 1))
+        px = ptr(X)
+        T = eltype(px)
+        R = real(T)
+        n = Int(n)
+        (n <= 0 || incx == 0) && return zero(R)
+        # (the norm does not depend on the order: a vector that is read backwards is read forwards, from its other end)
+        return with_contiguous(px, n, abs(Int(incx))) do p
+            s = sumsq_loop(p, n)
+            if s > floatmin(R) * eps(R)^-2 && s < floatmax(R) * eps(R)^2
+                return sqrt(s)
+            end
+            scale = zero(R)
+            for i in 1:n
+                v = unsafe_load(p, i)
+                scale = max(scale, abs(real(v)), abs(imag(v)))
+            end
+            (iszero(scale) || !isfinite(scale)) && return scale
+            t = zero(R)
+            for i in 1:n
+                t += abs2(unsafe_load(p, i) / scale)
+            end
+            return sqrt(t) * scale
         end
-        return sqrt(s)
     end
 end
-wasm_nrm2(x::AbstractArray) = wasm_nrm2(length(x), x, stride(x, 1))
-function wasm_asum(n::Integer, X, incx::Integer)
+static_nrm2(x::AbstractArray) = static_nrm2(length(x), x, stride(x, 1))
+function static_asum(n::Integer, X, incx::Integer)
     GC.@preserve X begin
-        px = wasm_pointer(X)
-        s = zero(real(eltype(px)))
-        for i in 0:n-1
-            s += abs1(unsafe_load(px, i * incx + 1))
+        px = ptr(X)
+        R = real(eltype(px))
+        n = Int(n)
+        (n <= 0 || incx <= 0) && return zero(R)
+        return with_contiguous(px, n, Int(incx)) do p
+            s = zero(R)
+            @inbounds @simd for i in 1:n
+                s += abs1(unsafe_load(p, i))
+            end
+            s
         end
-        return s
     end
 end
-wasm_asum(x::AbstractArray) = wasm_asum(length(x), x, stride(x, 1))
-function wasm_axpy!(n::Integer, alpha, dx, incx::Integer, dy, incy::Integer)
+static_asum(x::AbstractArray) = static_asum(length(x), x, stride(x, 1))
+function axpy_loop!(py::Ptr{T}, px::Ptr{T}, alpha::T, n::Int) where {T}
+    @inbounds @simd for i in 1:n
+        unsafe_store!(py, muladd(alpha, unsafe_load(px, i), unsafe_load(py, i)), i)
+    end
+end
+function static_axpy!(n::Integer, alpha, dx, incx::Integer, dy, incy::Integer)
     GC.@preserve dx dy begin
-        px, py = wasm_pointer(dx), wasm_pointer(dy)
-        ix, iy = wasm_start(n, incx), wasm_start(n, incy)
-        for i in 0:n-1
-            unsafe_store!(py, unsafe_load(py, iy + i * incy + 1) + alpha * unsafe_load(px, ix + i * incx + 1), iy + i * incy + 1)
+        px, py = ptr(dx), ptr(dy)
+        T = eltype(py)
+        n = Int(n)
+        a = convert(T, alpha)
+        if incx == 1 && incy == 1
+            axpy_loop!(py, px, a, n)
+        else
+            ix, iy = static_start(n, incx), static_start(n, incy)
+            for i in 0:n-1
+                unsafe_store!(py, unsafe_load(py, iy + i * incy + 1) + a * unsafe_load(px, ix + i * incx + 1), iy + i * incy + 1)
+            end
         end
         return dy
     end
 end
-function wasm_axpy!(alpha::Number, x::AbstractArray{T}, y::AbstractArray{T}) where {T}
+function static_axpy!(alpha::Number, x::AbstractArray{T}, y::AbstractArray{T}) where {T}
     length(x) == length(y) || throw(DimensionMismatch("x has length $(length(x)), but y has length $(length(y))"))
-    wasm_axpy!(length(x), convert(T, alpha), x, stride(x, 1), y, stride(y, 1))
+    static_axpy!(length(x), convert(T, alpha), x, stride(x, 1), y, stride(y, 1))
     return y
 end
-function wasm_scal!(n::Integer, alpha, X, incx::Integer)
+function static_scal!(n::Integer, alpha, X, incx::Integer)
     GC.@preserve X begin
-        px = wasm_pointer(X)
-        for i in 0:n-1
-            unsafe_store!(px, alpha * unsafe_load(px, i * incx + 1), i * incx + 1)
+        px = ptr(X)
+        T = eltype(px)
+        a = convert(T, alpha)
+        n = Int(n)
+        (n <= 0 || incx <= 0) && return X # (as the library's)
+        if incx == 1
+            if iszero(a) # (what is there is not read: a NaN is not kept)
+                @inbounds @simd for i in 1:n
+                    unsafe_store!(px, zero(T), i)
+                end
+            else
+                @inbounds @simd for i in 1:n
+                    unsafe_store!(px, a * unsafe_load(px, i), i)
+                end
+            end
+        else
+            for i in 0:n-1
+                unsafe_store!(px, iszero(a) ? zero(T) : a * unsafe_load(px, i * incx + 1), i * incx + 1)
+            end
         end
         return X
     end
 end
-wasm_scal!(alpha, X::AbstractArray) = wasm_scal!(length(X), alpha, X, stride(X, 1))
+static_scal!(alpha, X::AbstractArray) = static_scal!(length(X), alpha, X, stride(X, 1))
 
-# level 2 and 3 (the generic algorithms of LinearAlgebra, which it uses for other types of numbers)
-function wasm_gemv!(trans::AbstractChar, alpha, A::AbstractVecOrMat, X::AbstractVector, beta, Y::AbstractVector)
-    return LinearAlgebra._generic_matvecmul!(Y, trans, A, X, alpha, beta)
-end
-function wasm_gemm!(transA::AbstractChar, transB::AbstractChar, alpha, A::AbstractVecOrMat, B::AbstractVecOrMat, beta, C::AbstractVecOrMat)
-    return LinearAlgebra._generic_matmatmul!(C, LinearAlgebra.wrap(A, transA), LinearAlgebra.wrap(B, transB), alpha, beta)
-end
-function wasm_syrk!(uplo::AbstractChar, trans::AbstractChar, alpha, A::AbstractVecOrMat, beta, C::AbstractMatrix)
-    n = size(C, 1)
-    product = similar(C)
-    if trans == 'N'
-        LinearAlgebra._generic_matmatmul!(product, A, transpose(A), true, false)
-    else
-        LinearAlgebra._generic_matmatmul!(product, transpose(A), A, true, false)
-    end
-    for j in 1:n, i in (uplo == 'U' ? (1:j) : (j:n))
-        C[i, j] = iszero(beta) ? alpha * product[i, j] : alpha * product[i, j] + beta * C[i, j]
-    end
-    return C
-end
-# the solution of a triangular system `op(A) x = b`, in place
-function wasm_trsv!(uplo::AbstractChar, trans::AbstractChar, diag::AbstractChar, A::AbstractMatrix, x::AbstractVector)
-    n = size(A, 1)
-    unit = diag == 'U'
-    entry(i, j) = trans == 'N' ? A[i, j] : trans == 'C' ? conj(A[j, i]) : A[j, i]
-    if (uplo == 'U') == (trans == 'N') # (the matrix that is solved with is upper triangular)
-        for i in n:-1:1
-            s = x[i]
-            for j in i+1:n
-                s -= entry(i, j) * x[j]
-            end
-            x[i] = unit ? s : s / entry(i, i)
+# `y = beta * y` (what is in `y` is not read for a `beta` of zero: a NaN is not kept)
+function scale_vector!(py::Ptr{T}, n::Int, beta::T) where {T}
+    beta == one(T) && return
+    if iszero(beta)
+        @inbounds @simd for i in 1:n
+            unsafe_store!(py, zero(T), i)
         end
     else
-        for i in 1:n
-            s = x[i]
-            for j in 1:i-1
-                s -= entry(i, j) * x[j]
+        @inbounds @simd for i in 1:n
+            unsafe_store!(py, beta * unsafe_load(py, i), i)
+        end
+    end
+end
+function scale_matrix!(C::Ptr{T}, ldc::Int, m::Int, n::Int, beta::T) where {T}
+    beta == one(T) && return
+    for j in 1:n
+        scale_vector!(mat_at(C, ldc, 1, j), m, beta)
+    end
+end
+
+## level 2
+
+# `y += alpha * A * x` (four columns at a time: `y` is loaded and stored once for four)
+function gemv_n_loop!(py::Ptr{T}, A::Ptr{T}, lda::Int, px::Ptr{T}, alpha::T, m::Int, n::Int) where {T}
+    j = 1
+    while j + 3 <= n
+        t1, t2, t3, t4 = alpha * unsafe_load(px, j), alpha * unsafe_load(px, j + 1), alpha * unsafe_load(px, j + 2), alpha * unsafe_load(px, j + 3)
+        a1, a2, a3, a4 = mat_at(A, lda, 1, j), mat_at(A, lda, 1, j + 1), mat_at(A, lda, 1, j + 2), mat_at(A, lda, 1, j + 3)
+        @inbounds @simd for i in 1:m
+            v = unsafe_load(py, i)
+            v = muladd(t1, unsafe_load(a1, i), v)
+            v = muladd(t2, unsafe_load(a2, i), v)
+            v = muladd(t3, unsafe_load(a3, i), v)
+            v = muladd(t4, unsafe_load(a4, i), v)
+            unsafe_store!(py, v, i)
+        end
+        j += 4
+    end
+    while j <= n
+        axpy_loop!(py, mat_at(A, lda, 1, j), alpha * unsafe_load(px, j), m)
+        j += 1
+    end
+end
+# `y += alpha * op(A)' * x`, one dot product for each column of `A` (four at a time: `x` is loaded once for four)
+function gemv_t_loop!(py::Ptr{T}, A::Ptr{T}, lda::Int, px::Ptr{T}, alpha::T, m::Int, n::Int, conja::Bool) where {T}
+    j = 1
+    while j + 3 <= n
+        a1, a2, a3, a4 = mat_at(A, lda, 1, j), mat_at(A, lda, 1, j + 1), mat_at(A, lda, 1, j + 2), mat_at(A, lda, 1, j + 3)
+        s1 = s2 = s3 = s4 = zero(T)
+        if conja
+            @inbounds @simd for i in 1:m
+                xi = unsafe_load(px, i)
+                s1 += conj(unsafe_load(a1, i)) * xi
+                s2 += conj(unsafe_load(a2, i)) * xi
+                s3 += conj(unsafe_load(a3, i)) * xi
+                s4 += conj(unsafe_load(a4, i)) * xi
             end
-            x[i] = unit ? s : s / entry(i, i)
+        else
+            @inbounds @simd for i in 1:m
+                xi = unsafe_load(px, i)
+                s1 = muladd(unsafe_load(a1, i), xi, s1)
+                s2 = muladd(unsafe_load(a2, i), xi, s2)
+                s3 = muladd(unsafe_load(a3, i), xi, s3)
+                s4 = muladd(unsafe_load(a4, i), xi, s4)
+            end
+        end
+        unsafe_store!(py, unsafe_load(py, j) + alpha * s1, j)
+        unsafe_store!(py, unsafe_load(py, j + 1) + alpha * s2, j + 1)
+        unsafe_store!(py, unsafe_load(py, j + 2) + alpha * s3, j + 2)
+        unsafe_store!(py, unsafe_load(py, j + 3) + alpha * s4, j + 3)
+        j += 4
+    end
+    while j <= n
+        unsafe_store!(py, unsafe_load(py, j) + alpha * dot_loop(mat_at(A, lda, 1, j), px, m, conja), j)
+        j += 1
+    end
+end
+function static_gemv!(trans::AbstractChar, alpha, A::AbstractVecOrMat, X::AbstractVector, beta, Y::AbstractVector)
+    m, n = size(A, 1), size(A, 2)
+    T = eltype(Y)
+    ylen, xlen = trans == 'N' ? (m, n) : (n, m)
+    (m == 0 || n == 0) && return Y # (nothing is done: not even the scaling of `y`, as in BLAS)
+    GC.@preserve A X Y begin
+        pa, lda = pointer(A), max(1, stride(A, 2))
+        px, py = pointer(X), pointer(Y)
+        incx, incy = stride(X, 1), stride(Y, 1)
+        a, b = convert(T, alpha), convert(T, beta)
+        with_contiguous(py, ylen, incy, true) do cy
+            scale_vector!(cy, ylen, b)
+            if !iszero(a) && m > 0 && n > 0
+                with_contiguous(px, xlen, incx) do cx
+                    if trans == 'N'
+                        gemv_n_loop!(cy, pa, lda, cx, a, m, n)
+                    else
+                        gemv_t_loop!(cy, pa, lda, cx, a, m, n, trans == 'C' && T <: Complex)
+                    end
+                end
+            end
+        end
+    end
+    return Y
+end
+# `A += alpha * x * y'` (`y` conjugated for `ger`'s of complex numbers that are `gerc`)
+function static_ger!(alpha, x::AbstractVector, y::AbstractVector, A::AbstractMatrix)
+    m, n = size(A)
+    T = eltype(A)
+    a = convert(T, alpha)
+    GC.@preserve x y A begin
+        pa, lda = pointer(A), max(1, stride(A, 2))
+        with_contiguous(pointer(x), m, stride(x, 1)) do px
+            for j in 1:n
+                axpy_loop!(mat_at(pa, lda, 1, j), px, a * unsafe_load(pointer(y), (j - 1) * stride(y, 1) + 1), m)
+            end
+        end
+    end
+    return A
+end
+
+# symmetric and Hermitian matrices times a vector or matrix: the triangle that is not stored is made (a copy of the matrix, which is the size of what is multiplied by it, and which the product that follows is not slower for)
+function full_symmetric(A::AbstractMatrix{T}, uplo::AbstractChar, hermitian::Bool) where {T}
+    n = size(A, 1)
+    F = Matrix{T}(undef, n, n)
+    for j in 1:n, i in 1:n
+        stored = uplo == 'U' ? i <= j : i >= j
+        F[i, j] = stored ? A[i, j] : (hermitian ? conj(A[j, i]) : A[j, i])
+    end
+    if hermitian # (the diagonal of a Hermitian matrix is real)
+        for i in 1:n
+            F[i, i] = real(F[i, i])
+        end
+    end
+    return F
+end
+function static_symv!(uplo::AbstractChar, alpha, A::AbstractMatrix, x::AbstractVector, beta, y::AbstractVector)
+    return static_gemv!('N', alpha, full_symmetric(A, uplo, false), x, beta, y)
+end
+function static_hemv!(uplo::AbstractChar, alpha, A::AbstractMatrix, x::AbstractVector, beta, y::AbstractVector)
+    return static_gemv!('N', alpha, full_symmetric(A, uplo, true), x, beta, y)
+end
+
+# the solution of a triangular system `op(A) x = b` in place, for the contiguous vector at `x`: by columns where that is how `A` is read (`op` is the identity), by dot products of columns where it is the transpose
+function trsv_loop!(uplo::AbstractChar, trans::AbstractChar, diag::AbstractChar, n::Int, A::Ptr{T}, lda::Int, x::Ptr{T}) where {T}
+    unit = diag == 'U'
+    conjugate = trans == 'C' && T <: Complex
+    if trans == 'N'
+        if uplo == 'L'
+            for j in 1:n
+                xj = unsafe_load(x, j)
+                unit || (xj /= mload(A, lda, j, j))
+                unsafe_store!(x, xj, j)
+                axpy_loop!(padd(x, j), mat_at(A, lda, j + 1, j), -xj, n - j)
+            end
+        else
+            for j in n:-1:1
+                xj = unsafe_load(x, j)
+                unit || (xj /= mload(A, lda, j, j))
+                unsafe_store!(x, xj, j)
+                axpy_loop!(x, mat_at(A, lda, 1, j), -xj, j - 1)
+            end
+        end
+    else
+        if uplo == 'L' # (the transpose is upper triangular)
+            for j in n:-1:1
+                s = unsafe_load(x, j) - dot_loop(mat_at(A, lda, j + 1, j), padd(x, j), n - j, conjugate)
+                unit || (s /= (conjugate ? conj(mload(A, lda, j, j)) : mload(A, lda, j, j)))
+                unsafe_store!(x, s, j)
+            end
+        else
+            for j in 1:n
+                s = unsafe_load(x, j) - dot_loop(mat_at(A, lda, 1, j), x, j - 1, conjugate)
+                unit || (s /= (conjugate ? conj(mload(A, lda, j, j)) : mload(A, lda, j, j)))
+                unsafe_store!(x, s, j)
+            end
+        end
+    end
+    return nothing
+end
+function static_trsv!(uplo::AbstractChar, trans::AbstractChar, diag::AbstractChar, A::AbstractMatrix, x::AbstractVector)
+    n = size(A, 1)
+    GC.@preserve A x begin
+        pa, lda = pointer(A), max(1, stride(A, 2))
+        with_contiguous(pointer(x), n, stride(x, 1), true) do cx
+            trsv_loop!(uplo, trans, diag, n, pa, lda, cx)
         end
     end
     return x
 end
 
-# LAPACK: the LU factorization with partial pivoting, the Cholesky factorization, and the solutions with them
-function wasm_getrf!(A::AbstractMatrix{T}, ipiv::AbstractVector{BlasInt}; check::Bool = true) where {T}
-    m, n = size(A)
-    info = 0
-    for j in 1:min(m, n)
-        p = j
-        best = abs1(A[j, j])
-        for i in j+1:m
-            v = abs1(A[i, j])
-            if v > best
-                best = v
-                p = i
+## the product of matrices
+
+# the tiles of the kernel (`MR` rows of `C` by `NR` columns, of accumulators that stay in registers: those of Float64 are 8 by 6, which is 12 vectors of 4 on AVX2 and 24 of 2 on NEON and wasm)
+# and the blocks that are packed (a `KC` by `NC` panel of `B` stays in the cache of the second level, and an `MC` by `KC` one of `A` in that of the first)
+# (found by trying the shapes on an M1, NEON, for matrices of 512: for Float64 8 by 6 is 1.1 times the library's time, and the others of the same number of registers 1.8 to 2.4; for Float32 the tall tile of 32 by 2 is the best,
+# 1.5 times. Another machine may be best with another: these are the numbers to change)
+gemm_mr(::Type{Float64}) = 8
+gemm_nr(::Type{Float64}) = 6
+gemm_mr(::Type{Float32}) = 32
+gemm_nr(::Type{Float32}) = 2
+const GEMM_KC = 256
+const GEMM_MC = 96
+const GEMM_NC = 1536
+
+@generated function gemm_kernel(pa::Ptr{T}, pb::Ptr{T}, kc::Int, ::Val{MR}, ::Val{NR}) where {T, MR, NR}
+    quote
+        Base.Cartesian.@nexprs $NR j -> Base.Cartesian.@nexprs $MR i -> acc_i_j = zero($T)
+        for p in 0:kc-1
+            Base.Cartesian.@nexprs $MR i -> a_i = unsafe_load(pa, p * $MR + i)
+            Base.Cartesian.@nexprs $NR j -> begin
+                b = unsafe_load(pb, p * $NR + j)
+                Base.Cartesian.@nexprs $MR i -> acc_i_j = muladd(a_i, b, acc_i_j)
             end
         end
-        ipiv[j] = p
-        if !iszero(A[p, j])
-            if p != j
-                for k in 1:n
-                    A[j, k], A[p, k] = A[p, k], A[j, k]
-                end
-            end
-            pivot = A[j, j]
-            for i in j+1:m
-                A[i, j] /= pivot
-            end
-        elseif info == 0
-            info = j
-        end
-        for k in j+1:n
-            a = A[j, k]
-            for i in j+1:m
-                A[i, k] -= A[i, j] * a
-            end
-        end
+        return Base.Cartesian.@ntuple $NR j -> Base.Cartesian.@ntuple $MR i -> acc_i_j
     end
-    return A, ipiv, convert(BlasInt, info)
-end
-wasm_getrf!(A::AbstractMatrix; check::Bool = true) = wasm_getrf!(A, Vector{BlasInt}(undef, min(size(A)...)); check)
-function wasm_getrs!(trans::AbstractChar, A::AbstractMatrix, ipiv::AbstractVector{BlasInt}, B::AbstractVecOrMat)
-    n = size(A, 1)
-    n == size(B, 1) || throw(DimensionMismatch("B has leading dimension $(size(B, 1)), but needs $n"))
-    for col in 1:size(B, 2)
-        b = view(B, :, col)
-        if trans == 'N'
-            for i in 1:n
-                p = ipiv[i]
-                p != i && ((b[i], b[p]) = (b[p], b[i]))
-            end
-            wasm_trsv!('L', 'N', 'U', A, b)
-            wasm_trsv!('U', 'N', 'N', A, b)
-        else
-            wasm_trsv!('U', trans, 'N', A, b)
-            wasm_trsv!('L', trans, 'U', A, b)
-            for i in n:-1:1
-                p = ipiv[i]
-                p != i && ((b[i], b[p]) = (b[p], b[i]))
-            end
-        end
-    end
-    return B
-end
-function wasm_getri!(A::AbstractMatrix{T}, ipiv::AbstractVector{BlasInt}) where {T}
-    n = size(A, 1)
-    X = zeros(T, n, n)
-    for i in 1:n
-        X[i, i] = one(T)
-    end
-    wasm_getrs!('N', A, ipiv, X)
-    for j in 1:n, i in 1:n
-        A[i, j] = X[i, j]
-    end
-    return A
-end
-function wasm_potrf!(uplo::AbstractChar, A::AbstractMatrix{T}) where {T}
-    n = size(A, 1)
-    upper = uplo == 'U'
-    for j in 1:n
-        s = real(A[j, j])
-        for k in 1:j-1
-            s -= abs2(upper ? A[k, j] : A[j, k])
-        end
-        if !(s > 0)
-            return A, convert(BlasInt, j)
-        end
-        d = sqrt(s)
-        A[j, j] = d
-        for i in j+1:n
-            t = upper ? A[j, i] : A[i, j]
-            for k in 1:j-1
-                t -= upper ? conj(A[k, j]) * A[k, i] : A[i, k] * conj(A[j, k])
-            end
-            upper ? (A[j, i] = t / d) : (A[i, j] = t / d)
-        end
-    end
-    return A, convert(BlasInt, 0)
-end
-function wasm_potrs!(uplo::AbstractChar, A::AbstractMatrix, B::AbstractVecOrMat)
-    for col in 1:size(B, 2)
-        b = view(B, :, col)
-        if uplo == 'U'
-            wasm_trsv!('U', 'C', 'N', A, b)
-            wasm_trsv!('U', 'N', 'N', A, b)
-        else
-            wasm_trsv!('L', 'N', 'N', A, b)
-            wasm_trsv!('L', 'C', 'N', A, b)
-        end
-    end
-    return B
 end
 
-# triangular solves with several right-hand sides
-function wasm_trsm!(side::AbstractChar, uplo::AbstractChar, transa::AbstractChar, diag::AbstractChar, alpha, A::AbstractMatrix, B::AbstractMatrix)
-    m, n = size(B)
-    if side == 'L'
-        for j in 1:n
-            b = view(B, :, j)
-            alpha == 1 || (b .*= alpha)
-            wasm_trsv!(uplo, transa, diag, A, b)
+# the rows `ic+1:ic+mc` and columns `pc+1:pc+kc` of `op(A)`, in panels of `MR` rows that are `kc` columns of `MR` (the last one is padded with zeros)
+function pack_a!(buf::Ptr{T}, A::Ptr{T}, lda::Int, transa::Bool, ic::Int, pc::Int, mc::Int, kc::Int, ::Val{MR}) where {T, MR}
+    idx = 0
+    for ir in 1:MR:mc
+        mr = min(MR, mc - ir + 1)
+        for p in 1:kc
+            if transa
+                for i in 1:mr
+                    unsafe_store!(buf, unsafe_load(A, (ic + ir + i - 2) * lda + pc + p), idx + i)
+                end
+            else
+                for i in 1:mr
+                    unsafe_store!(buf, unsafe_load(A, (pc + p - 1) * lda + ic + ir + i - 1), idx + i)
+                end
+            end
+            for i in mr+1:MR
+                unsafe_store!(buf, zero(T), idx + i)
+            end
+            idx += MR
+        end
+    end
+end
+# the rows `pc+1:pc+kc` and columns `jc+1:jc+nc` of `op(B)`, in panels of `NR` columns that are `kc` rows of `NR`
+function pack_b!(buf::Ptr{T}, B::Ptr{T}, ldb::Int, transb::Bool, pc::Int, jc::Int, kc::Int, nc::Int, ::Val{NR}) where {T, NR}
+    idx = 0
+    for jr in 1:NR:nc
+        nr = min(NR, nc - jr + 1)
+        for p in 1:kc
+            for j in 1:nr
+                unsafe_store!(buf, transb ? unsafe_load(B, (pc + p - 1) * ldb + jc + jr + j - 1) : unsafe_load(B, (jc + jr + j - 2) * ldb + pc + p), idx + j)
+            end
+            for j in nr+1:NR
+                unsafe_store!(buf, zero(T), idx + j)
+            end
+            idx += NR
+        end
+    end
+end
+
+# `C = alpha * op(A) * op(B) + beta * C` for real numbers: `op(A)` is `m` by `k`, `op(B)` is `k` by `n`
+function gemm_real!(transa::Bool, transb::Bool, m::Int, n::Int, k::Int, alpha::T, A::Ptr{T}, lda::Int, B::Ptr{T}, ldb::Int, beta::T, C::Ptr{T}, ldc::Int) where {T<:BlasReal}
+    (m == 0 || n == 0) && return nothing
+    scale_matrix!(C, ldc, m, n, beta)
+    (k == 0 || iszero(alpha)) && return nothing
+    MR, NR = gemm_mr(T), gemm_nr(T)
+    mcmax, kcmax, ncmax = min(GEMM_MC, m), min(GEMM_KC, k), min(GEMM_NC, n)
+    abuf = Vector{T}(undef, cld(mcmax, MR) * MR * kcmax)
+    bbuf = Vector{T}(undef, cld(ncmax, NR) * NR * kcmax)
+    GC.@preserve abuf bbuf begin
+        pabuf, pbbuf = pointer(abuf), pointer(bbuf)
+        for jc in 0:GEMM_NC:n-1
+            nc = min(GEMM_NC, n - jc)
+            for pc in 0:GEMM_KC:k-1
+                kc = min(GEMM_KC, k - pc)
+                pack_b!(pbbuf, B, ldb, transb, pc, jc, kc, nc, Val(NR))
+                for ic in 0:GEMM_MC:m-1
+                    mc = min(GEMM_MC, m - ic)
+                    pack_a!(pabuf, A, lda, transa, ic, pc, mc, kc, Val(MR))
+                    for jr in 0:NR:nc-1
+                        nr = min(NR, nc - jr)
+                        pb = padd(pbbuf, (jr ÷ NR) * kc * NR)
+                        for ir in 0:MR:mc-1
+                            mr = min(MR, mc - ir)
+                            acc = gemm_kernel(padd(pabuf, (ir ÷ MR) * kc * MR), pb, kc, Val(MR), Val(NR))
+                            for j in 1:nr, i in 1:mr
+                                idx = (jc + jr + j - 1) * ldc + ic + ir + i
+                                unsafe_store!(C, muladd(alpha, acc[j][i], unsafe_load(C, idx)), idx)
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return nothing
+end
+
+# `C = alpha * op(A) * op(B) + beta * C` for complex numbers: `op(A)` and `op(B)` are made as real and imaginary parts (with the conjugate where it is asked for), the product is four products of real matrices
+function gemm_complex!(transa::AbstractChar, transb::AbstractChar, m::Int, n::Int, k::Int, alpha::Complex{R}, A::Ptr{Complex{R}}, lda::Int, B::Ptr{Complex{R}}, ldb::Int, beta::Complex{R}, C::Ptr{Complex{R}}, ldc::Int) where {R<:BlasReal}
+    (m == 0 || n == 0) && return nothing
+    scale_matrix!(C, ldc, m, n, beta)
+    (k == 0 || iszero(alpha)) && return nothing
+    parts(P, ld, trans, rows, cols) = begin # (`op(P)`, `rows` by `cols`, as the real and imaginary parts)
+        re, im = Matrix{R}(undef, rows, cols), Matrix{R}(undef, rows, cols)
+        for j in 1:cols, i in 1:rows
+            v = trans == 'N' ? unsafe_load(P, (j - 1) * ld + i) : unsafe_load(P, (i - 1) * ld + j)
+            trans == 'C' && (v = conj(v))
+            re[i, j], im[i, j] = real(v), imag(v)
+        end
+        re, im
+    end
+    Ar, Ai = parts(A, lda, transa, m, k)
+    Br, Bi = parts(B, ldb, transb, k, n)
+    Cr, Ci = Matrix{R}(undef, m, n), Matrix{R}(undef, m, n)
+    one_, zero_, minus = one(R), zero(R), -one(R)
+    GC.@preserve Ar Ai Br Bi Cr Ci begin
+        gemm_real!(false, false, m, n, k, one_, pointer(Ar), m, pointer(Br), k, zero_, pointer(Cr), m)
+        gemm_real!(false, false, m, n, k, minus, pointer(Ai), m, pointer(Bi), k, one_, pointer(Cr), m)
+        gemm_real!(false, false, m, n, k, one_, pointer(Ar), m, pointer(Bi), k, zero_, pointer(Ci), m)
+        gemm_real!(false, false, m, n, k, one_, pointer(Ai), m, pointer(Br), k, one_, pointer(Ci), m)
+    end
+    for j in 1:n, i in 1:m
+        idx = (j - 1) * ldc + i
+        unsafe_store!(C, unsafe_load(C, idx) + alpha * complex(Cr[i, j], Ci[i, j]), idx)
+    end
+    return nothing
+end
+
+# the product of the matrices at the pointers, for any of the four types of numbers of BLAS (`C` is not read where `beta` is zero)
+gemm_ptr!(transa::AbstractChar, transb::AbstractChar, m::Int, n::Int, k::Int, alpha::T, A::Ptr{T}, lda::Int, B::Ptr{T}, ldb::Int, beta::T, C::Ptr{T}, ldc::Int) where {T<:BlasReal} =
+    gemm_real!(transa != 'N', transb != 'N', m, n, k, alpha, A, lda, B, ldb, beta, C, ldc)
+gemm_ptr!(transa::AbstractChar, transb::AbstractChar, m::Int, n::Int, k::Int, alpha::T, A::Ptr{T}, lda::Int, B::Ptr{T}, ldb::Int, beta::T, C::Ptr{T}, ldc::Int) where {T<:BlasComplex} =
+    gemm_complex!(transa, transb, m, n, k, alpha, A, lda, B, ldb, beta, C, ldc)
+
+function static_gemm!(transA::AbstractChar, transB::AbstractChar, alpha, A::AbstractVecOrMat, B::AbstractVecOrMat, beta, C::AbstractVecOrMat)
+    T = eltype(C)
+    m, n = size(C, 1), size(C, 2)
+    k = transA == 'N' ? size(A, 2) : size(A, 1)
+    GC.@preserve A B C begin
+        gemm_ptr!(transA, transB, m, n, k, convert(T, alpha), pointer(A), max(1, stride(A, 2)), pointer(B), max(1, stride(B, 2)), convert(T, beta), pointer(C), max(1, stride(C, 2)))
+    end
+    return C
+end
+
+# `C = alpha * op(A) * op(A)' + beta * C` for the triangle `uplo` of the `n` by `n` matrix at `C` (the conjugate transpose for `herk`, the transpose for `syrk`): `op(A)` is `n` by `k`, it is `A` for `trans = 'N'`, and
+# the transpose of `A` (`k` by `n`) for the other. By blocks of columns: what is above (or below) the diagonal block is one product, and the diagonal block is made apart and its triangle added
+function rank_k_ptr!(uplo::AbstractChar, trans::AbstractChar, hermitian::Bool, alpha, A::Ptr{T}, lda::Int, n::Int, k::Int, beta, C::Ptr{T}, ldc::Int) where {T}
+    a, b = convert(T, alpha), convert(T, beta)
+    adj = hermitian && T <: Complex ? 'C' : 'T'
+    nb = 96
+    transa = trans == 'N' ? 'N' : adj
+    transb = trans == 'N' ? adj : 'N'
+    rows_at(r1) = trans == 'N' ? mat_at(A, lda, r1, 1) : mat_at(A, lda, 1, r1) # (the rows of `op(A)` that start at `r1`)
+    for j1 in 1:nb:n
+        jb = min(nb, n - j1 + 1)
+        r1, r2 = uplo == 'U' ? (1, j1 - 1) : (j1 + jb, n)
+        if r2 >= r1
+            gemm_ptr!(transa, transb, r2 - r1 + 1, jb, k, a, rows_at(r1), lda, rows_at(j1), lda, b, mat_at(C, ldc, r1, j1), ldc)
+        end
+        blockc = Matrix{T}(undef, jb, jb)
+        GC.@preserve blockc begin
+            gemm_ptr!(transa, transb, jb, jb, k, a, rows_at(j1), lda, rows_at(j1), lda, zero(T), pointer(blockc), jb)
+        end
+        for j in 1:jb, i in (uplo == 'U' ? (1:j) : (j:jb))
+            old = mload(C, ldc, j1 + i - 1, j1 + j - 1)
+            v = iszero(b) ? blockc[i, j] : blockc[i, j] + b * old
+            if hermitian && i == j && T <: Complex
+                v = complex(real(v), zero(real(v))) # (the diagonal of a Hermitian matrix is real)
+            end
+            mstore!(C, v, ldc, j1 + i - 1, j1 + j - 1)
+        end
+    end
+    return nothing
+end
+function rank_k!(uplo::AbstractChar, trans::AbstractChar, hermitian::Bool, alpha, A::AbstractVecOrMat{T}, beta, C::AbstractMatrix{T}) where {T}
+    n = size(C, 1)
+    k = trans == 'N' ? size(A, 2) : size(A, 1)
+    GC.@preserve A C begin
+        rank_k_ptr!(uplo, trans, hermitian, alpha, pointer(A), max(1, stride(A, 2)), n, k, beta, pointer(C), max(1, stride(C, 2)))
+    end
+    return C
+end
+static_syrk!(uplo::AbstractChar, trans::AbstractChar, alpha, A::AbstractVecOrMat, beta, C::AbstractMatrix) = rank_k!(uplo, trans, false, alpha, A, beta, C)
+static_herk!(uplo::AbstractChar, trans::AbstractChar, alpha, A::AbstractVecOrMat, beta, C::AbstractMatrix) = rank_k!(uplo, trans, true, alpha, A, beta, C)
+
+# the product of a symmetric or Hermitian matrix (the triangle `uplo` of `A`) and a matrix, on the left or the right: of the matrix that is made of it
+function static_symm!(side::AbstractChar, uplo::AbstractChar, alpha, A::AbstractMatrix, B::AbstractMatrix, beta, C::AbstractMatrix)
+    F = full_symmetric(A, uplo, false)
+    return side == 'L' ? static_gemm!('N', 'N', alpha, F, B, beta, C) : static_gemm!('N', 'N', alpha, B, F, beta, C)
+end
+function static_hemm!(side::AbstractChar, uplo::AbstractChar, alpha, A::AbstractMatrix, B::AbstractMatrix, beta, C::AbstractMatrix)
+    F = full_symmetric(A, uplo, true)
+    return side == 'L' ? static_gemm!('N', 'N', alpha, F, B, beta, C) : static_gemm!('N', 'N', alpha, B, F, beta, C)
+end
+
+## triangular solves and products
+
+# `op(A) X = B` in place, for the triangle `uplo` of `A`: blocks of rows, each solved with the vector solver and then taken out of the rows that come after it with a product
+function trsm_left!(uplo::AbstractChar, trans::AbstractChar, diag::AbstractChar, m::Int, n::Int, A::Ptr{T}, lda::Int, B::Ptr{T}, ldb::Int) where {T}
+    nb = 64
+    forward = (uplo == 'L') == (trans == 'N') # (the first rows are solved first)
+    one_ = one(T)
+    if forward
+        for i in 1:nb:m
+            ib = min(nb, m - i + 1)
+            for j in 1:n
+                trsv_loop!(uplo, trans, diag, ib, mat_at(A, lda, i, i), lda, mat_at(B, ldb, i, j))
+            end
+            r = i + ib
+            if r <= m # (`B[r:m, :] -= op(A)[r:m, i:i+ib-1] * B[i:i+ib-1, :]`)
+                a = trans == 'N' ? mat_at(A, lda, r, i) : mat_at(A, lda, i, r)
+                gemm_ptr!(trans, 'N', m - r + 1, n, ib, -one_, a, lda, mat_at(B, ldb, i, 1), ldb, one_, mat_at(B, ldb, r, 1), ldb)
+            end
         end
     else
-        for i in 1:m
-            b = view(B, i, :)
-            alpha == 1 || (b .*= alpha)
-            if transa == 'C'
-                b .= conj.(b)
-                wasm_trsv!(uplo, 'N', diag, A, b)
-                b .= conj.(b)
-            else
-                wasm_trsv!(uplo, transa == 'N' ? 'T' : 'N', diag, A, b)
+        for i in (m - mod(m - 1, nb)):-nb:1
+            ib = min(nb, m - i + 1)
+            for j in 1:n
+                trsv_loop!(uplo, trans, diag, ib, mat_at(A, lda, i, i), lda, mat_at(B, ldb, i, j))
+            end
+            if i > 1 # (`B[1:i-1, :] -= op(A)[1:i-1, i:i+ib-1] * B[i:i+ib-1, :]`)
+                a = trans == 'N' ? mat_at(A, lda, 1, i) : mat_at(A, lda, i, 1)
+                gemm_ptr!(trans, 'N', i - 1, n, ib, -one_, a, lda, mat_at(B, ldb, i, 1), ldb, one_, B, ldb)
+            end
+        end
+    end
+    return nothing
+end
+function static_trsm!(side::AbstractChar, uplo::AbstractChar, transa::AbstractChar, diag::AbstractChar, alpha, A::AbstractMatrix, B::AbstractMatrix)
+    m, n = size(B)
+    T = eltype(B)
+    a = convert(T, alpha)
+    GC.@preserve A B begin
+        pa, lda = pointer(A), max(1, stride(A, 2))
+        pb, ldb = pointer(B), max(1, stride(B, 2))
+        if side == 'L'
+            scale_matrix!(pb, ldb, m, n, a)
+            trsm_left!(uplo, transa, diag, m, n, pa, lda, pb, ldb)
+        else
+            # `X op(A) = alpha B` is `op(A)' X' = alpha B'`: a solve from the left of the transpose of `B`, which is made (and its solution is taken back)
+            #   op = N: `A' X' = alpha B'`;  op = T: `A X' = alpha B'`;  op = C: `A X^H = alpha' B^H`, the conjugates of the two
+            conj_ = transa == 'C' && T <: Complex
+            Bt = Matrix{T}(undef, n, m)
+            for j in 1:n, i in 1:m
+                v = unsafe_load(pb, (j - 1) * ldb + i)
+                Bt[j, i] = conj_ ? conj(v) : v
+            end
+            GC.@preserve Bt begin
+                scale_matrix!(pointer(Bt), n, n, m, conj_ ? conj(a) : a)
+                trsm_left!(uplo, transa == 'N' ? 'T' : 'N', diag, n, m, pa, lda, pointer(Bt), n)
+            end
+            for j in 1:n, i in 1:m
+                v = Bt[j, i]
+                unsafe_store!(pb, conj_ ? conj(v) : v, (j - 1) * ldb + i)
             end
         end
     end
     return B
 end
-function wasm_trtrs!(uplo::AbstractChar, trans::AbstractChar, diag::AbstractChar, A::AbstractMatrix, B::AbstractVecOrMat)
+# `B = alpha * op(A) * B` or `B = alpha * B * op(A)` for the triangle of `A`: of the matrix that is made of it (the zeros, and the unit diagonal where it is one)
+function static_trmm!(side::AbstractChar, uplo::AbstractChar, transa::AbstractChar, diag::AbstractChar, alpha, A::AbstractMatrix, B::AbstractMatrix)
+    T = eltype(B)
+    k = size(A, 1)
+    F = zeros(T, k, k)
+    for j in 1:k, i in 1:k
+        (uplo == 'U' ? i <= j : i >= j) && (F[i, j] = A[i, j])
+        i == j && diag == 'U' && (F[i, j] = one(T))
+    end
+    product = similar(B)
+    if side == 'L'
+        static_gemm!(transa, 'N', alpha, F, B, zero(T), product)
+    else
+        static_gemm!('N', transa, alpha, B, F, zero(T), product)
+    end
+    copyto!(B, product)
+    return B
+end
+function static_trtrs!(uplo::AbstractChar, trans::AbstractChar, diag::AbstractChar, A::AbstractMatrix, B::AbstractVecOrMat)
     n = size(A, 1)
     if diag == 'N'
         for i in 1:n
             iszero(A[i, i]) && throw(LinearAlgebra.SingularException(i))
         end
     end
-    for j in 1:size(B, 2)
-        wasm_trsv!(uplo, trans, diag, A, view(B, :, j))
+    Bm = B isa AbstractVector ? reshape(B, :, 1) : B
+    static_trsm!('L', uplo, trans, diag, one(eltype(B)), A, Bm)
+    return B
+end
+
+## LU and Cholesky factorizations
+
+# the rows `k1:k2` of the `ncols` columns at `A` exchanged as `ipiv` says (`ipiv[i]` is the row, from 1, that the row `i` was exchanged with)
+function laswp!(ncols::Int, A::Ptr{T}, lda::Int, k1::Int, k2::Int, ipiv::Ptr{BlasInt}, forward::Bool = true) where {T}
+    for i in (forward ? (k1:k2) : (k2:-1:k1))
+        p = Int(unsafe_load(ipiv, i))
+        p == i && continue
+        for j in 1:ncols
+            a, b = (j - 1) * lda + i, (j - 1) * lda + p
+            t = unsafe_load(A, a)
+            unsafe_store!(A, unsafe_load(A, b), a)
+            unsafe_store!(A, t, b)
+        end
+    end
+    return nothing
+end
+# the LU factorization with partial pivoting of the `m` by `n` matrix at `A`, by halving the columns (LAPACK's `getrf2`): the first is factored, the rest is solved with and updated by a product, and then factored. Where
+# `info` is greater than zero, the factor `U` is exactly singular (`U[info, info]` is zero)
+function getrf_rec!(m::Int, n::Int, A::Ptr{T}, lda::Int, ipiv::Ptr{BlasInt}) where {T}
+    (m == 0 || n == 0) && return 0
+    if m == 1
+        unsafe_store!(ipiv, BlasInt(1), 1)
+        return iszero(unsafe_load(A, 1)) ? 1 : 0
+    elseif n == 1
+        p, best = 1, abs1(unsafe_load(A, 1))
+        for i in 2:m
+            v = abs1(unsafe_load(A, i))
+            if v > best
+                best, p = v, i
+            end
+        end
+        unsafe_store!(ipiv, BlasInt(p), 1)
+        pivot = unsafe_load(A, p)
+        iszero(pivot) && return 1
+        if p != 1
+            unsafe_store!(A, unsafe_load(A, 1), p)
+            unsafe_store!(A, pivot, 1)
+        end
+        if abs(pivot) >= floatmin(real(T)) # (the reciprocal is exact enough; for a pivot that is that small, each is divided)
+            r = inv(pivot)
+            @inbounds @simd for i in 2:m
+                unsafe_store!(A, r * unsafe_load(A, i), i)
+            end
+        else
+            for i in 2:m
+                unsafe_store!(A, unsafe_load(A, i) / pivot, i)
+            end
+        end
+        return 0
+    end
+    mn = min(m, n)
+    n1 = mn ÷ 2
+    n2 = n - n1
+    info = getrf_rec!(m, n1, A, lda, ipiv) # (the first columns)
+    a12 = mat_at(A, lda, 1, n1 + 1)
+    laswp!(n2, a12, lda, 1, n1, ipiv)
+    trsm_left!('L', 'N', 'U', n1, n2, A, lda, a12, lda)
+    one_ = one(T)
+    gemm_ptr!('N', 'N', m - n1, n2, n1, -one_, mat_at(A, lda, n1 + 1, 1), lda, a12, lda, one_, mat_at(A, lda, n1 + 1, n1 + 1), lda)
+    info2 = getrf_rec!(m - n1, n2, mat_at(A, lda, n1 + 1, n1 + 1), lda, padd(ipiv, n1))
+    (info == 0 && info2 > 0) && (info = info2 + n1)
+    for i in n1+1:mn
+        unsafe_store!(ipiv, unsafe_load(ipiv, i) + n1, i)
+    end
+    laswp!(n1, A, lda, n1 + 1, mn, ipiv)
+    return info
+end
+function static_getrf!(A::AbstractMatrix{T}, ipiv::AbstractVector{BlasInt}; check::Bool = true) where {T}
+    m, n = size(A)
+    info = 0
+    GC.@preserve A ipiv begin
+        info = getrf_rec!(m, n, pointer(A), max(1, stride(A, 2)), pointer(ipiv))
+    end
+    return A, ipiv, convert(BlasInt, info)
+end
+static_getrf!(A::AbstractMatrix; check::Bool = true) = static_getrf!(A, Vector{BlasInt}(undef, min(size(A)...)); check)
+function static_getrs!(trans::AbstractChar, A::AbstractMatrix, ipiv::AbstractVector{BlasInt}, B::AbstractVecOrMat)
+    n = size(A, 1)
+    n == size(B, 1) || throw(DimensionMismatch("B has leading dimension $(size(B, 1)), but needs $n"))
+    Bm = B isa AbstractVector ? reshape(B, :, 1) : B
+    nrhs = size(Bm, 2)
+    GC.@preserve A ipiv B begin
+        pa, lda = pointer(A), max(1, stride(A, 2))
+        pb, ldb = pointer(Bm), max(1, stride(Bm, 2))
+        if trans == 'N'
+            laswp!(nrhs, pb, ldb, 1, n, pointer(ipiv))
+            trsm_left!('L', 'N', 'U', n, nrhs, pa, lda, pb, ldb)
+            trsm_left!('U', 'N', 'N', n, nrhs, pa, lda, pb, ldb)
+        else
+            trsm_left!('U', trans, 'N', n, nrhs, pa, lda, pb, ldb)
+            trsm_left!('L', trans, 'U', n, nrhs, pa, lda, pb, ldb)
+            laswp!(nrhs, pb, ldb, 1, n, pointer(ipiv), false)
+        end
+    end
+    return B
+end
+function static_getri!(A::AbstractMatrix{T}, ipiv::AbstractVector{BlasInt}) where {T}
+    n = size(A, 1)
+    X = zeros(T, n, n)
+    for i in 1:n
+        X[i, i] = one(T)
+    end
+    static_getrs!('N', A, ipiv, X)
+    copyto!(A, X)
+    return A
+end
+# the Cholesky factorization, by halving (LAPACK's `potrf2`): `A = L L'` or `U' U` of the triangle `uplo`. The result is `info` greater than zero where the leading minor of that order is not positive definite
+function potrf_unblocked!(uplo::AbstractChar, n::Int, A::Ptr{T}, lda::Int) where {T}
+    upper = uplo == 'U'
+    for j in 1:n
+        d = real(mload(A, lda, j, j))
+        if !(d > 0)
+            mstore!(A, convert(T, d), lda, j, j)
+            return j
+        end
+        d = sqrt(d)
+        mstore!(A, convert(T, d), lda, j, j)
+        if upper
+            for k in j+1:n # (the row `j`, and the columns after it, with the row taken out of them)
+                mstore!(A, mload(A, lda, j, k) / d, lda, j, k)
+            end
+            for k in j+1:n
+                t = mload(A, lda, j, k)
+                for i in j+1:k
+                    mstore!(A, mload(A, lda, i, k) - conj(mload(A, lda, j, i)) * t, lda, i, k)
+                end
+            end
+        else
+            r = inv(d)
+            @inbounds @simd for i in j+1:n
+                mstore!(A, r * mload(A, lda, i, j), lda, i, j)
+            end
+            for k in j+1:n
+                axpy_loop!(mat_at(A, lda, k, k), mat_at(A, lda, k, j), -conj(mload(A, lda, k, j)), n - k + 1)
+            end
+        end
+    end
+    return 0
+end
+function potrf_rec!(uplo::AbstractChar, n::Int, A::Ptr{T}, lda::Int) where {T}
+    n <= 24 && return potrf_unblocked!(uplo, n, A, lda)
+    n1 = n ÷ 2
+    n2 = n - n1
+    info = potrf_rec!(uplo, n1, A, lda)
+    info != 0 && return info
+    a22 = mat_at(A, lda, n1 + 1, n1 + 1)
+    R = real(T)
+    if uplo == 'U'
+        a12 = mat_at(A, lda, 1, n1 + 1)
+        trsm_left!('U', 'C', 'N', n1, n2, A, lda, a12, lda)
+        rank_k_ptr!('U', 'C', T <: Complex, -one(R), a12, lda, n2, n1, one(R), a22, lda)
+    else
+        a21 = mat_at(A, lda, n1 + 1, 1)
+        trsm_right_lower_c!(n2, n1, A, lda, a21, lda)
+        rank_k_ptr!('L', 'N', T <: Complex, -one(R), a21, lda, n2, n1, one(R), a22, lda)
+    end
+    info = potrf_rec!(uplo, n2, a22, lda)
+    return info == 0 ? 0 : info + n1
+end
+# `X L' = B` (with the conjugate transpose of the lower triangle `L`, `n` by `n`) for the `m` by `n` block at `B`, in place: of the transpose of `B`, which is made
+function trsm_right_lower_c!(m::Int, n::Int, L::Ptr{T}, ldl::Int, B::Ptr{T}, ldb::Int) where {T}
+    Bh = Matrix{T}(undef, n, m)
+    for j in 1:n, i in 1:m
+        Bh[j, i] = conj(unsafe_load(B, (j - 1) * ldb + i))
+    end
+    GC.@preserve Bh begin
+        trsm_left!('L', 'N', 'N', n, m, L, ldl, pointer(Bh), n)
+    end
+    for j in 1:n, i in 1:m
+        unsafe_store!(B, conj(Bh[j, i]), (j - 1) * ldb + i)
+    end
+    return nothing
+end
+function static_potrf!(uplo::AbstractChar, A::AbstractMatrix{T}) where {T}
+    n = size(A, 1)
+    info = 0
+    GC.@preserve A begin
+        info = potrf_rec!(uplo, n, pointer(A), max(1, stride(A, 2)))
+    end
+    return A, convert(BlasInt, info)
+end
+function static_potrs!(uplo::AbstractChar, A::AbstractMatrix, B::AbstractVecOrMat)
+    n = size(A, 1)
+    Bm = B isa AbstractVector ? reshape(B, :, 1) : B
+    GC.@preserve A B begin
+        pa, lda = pointer(A), max(1, stride(A, 2))
+        pb, ldb = pointer(Bm), max(1, stride(Bm, 2))
+        if uplo == 'U'
+            trsm_left!('U', 'C', 'N', n, size(Bm, 2), pa, lda, pb, ldb)
+            trsm_left!('U', 'N', 'N', n, size(Bm, 2), pa, lda, pb, ldb)
+        else
+            trsm_left!('L', 'N', 'N', n, size(Bm, 2), pa, lda, pb, ldb)
+            trsm_left!('L', 'C', 'N', n, size(Bm, 2), pa, lda, pb, ldb)
+        end
     end
     return B
 end
@@ -370,7 +958,7 @@ function reflect_right!(C::AbstractMatrix, V::AbstractMatrix, i::Integer, tau, a
     end
     return C
 end
-function wasm_geqp3!(A::AbstractMatrix{T}, jpvt::AbstractVector{BlasInt}, tau::AbstractVector{T}) where {T}
+function static_geqp3!(A::AbstractMatrix{T}, jpvt::AbstractVector{BlasInt}, tau::AbstractVector{T}) where {T}
     m, n = size(A)
     for j in 1:n
         jpvt[j] = j
@@ -398,9 +986,9 @@ function wasm_geqp3!(A::AbstractMatrix{T}, jpvt::AbstractVector{BlasInt}, tau::A
     end
     return A, tau, jpvt
 end
-wasm_geqp3!(A::AbstractMatrix{T}, jpvt::AbstractVector{BlasInt}) where {T} = wasm_geqp3!(A, jpvt, Vector{T}(undef, min(size(A)...)))
-wasm_geqp3!(A::AbstractMatrix) = wasm_geqp3!(A, zeros(BlasInt, size(A, 2)))
-function wasm_ormqr!(side::AbstractChar, trans::AbstractChar, A::AbstractMatrix, tau::AbstractVector, C::AbstractMatrix)
+static_geqp3!(A::AbstractMatrix{T}, jpvt::AbstractVector{BlasInt}) where {T} = static_geqp3!(A, jpvt, Vector{T}(undef, min(size(A)...)))
+static_geqp3!(A::AbstractMatrix) = static_geqp3!(A, zeros(BlasInt, size(A, 2)))
+function static_ormqr!(side::AbstractChar, trans::AbstractChar, A::AbstractMatrix, tau::AbstractVector, C::AbstractMatrix)
     k = length(tau)
     adjoint = trans != 'N'
     if side == 'L'
@@ -415,7 +1003,7 @@ function wasm_ormqr!(side::AbstractChar, trans::AbstractChar, A::AbstractMatrix,
     return C
 end
 # the incremental estimate of the condition number (`dlaic1`), for real numbers
-function wasm_laic1!(job::Integer, x::AbstractVector{T}, sest::T, w::AbstractVector{T}, gamma::T) where {T<:Union{Float32,Float64}}
+function static_laic1!(job::Integer, x::AbstractVector{T}, sest::T, w::AbstractVector{T}, gamma::T) where {T<:Union{Float32,Float64}}
     eps = Base.eps(T) / 2
     alpha = zero(T)
     for i in eachindex(x)
@@ -533,15 +1121,18 @@ function wasm_laic1!(job::Integer, x::AbstractVector{T}, sest::T, w::AbstractVec
     return sestpr, s, c
 end
 # (the least squares problems of matrices that have not the rank of their size are not solved here)
-wasm_tzrzf!(A::AbstractMatrix) = error("least squares problems of rank deficient matrices are not supported in a program for WebAssembly")
-wasm_ormrz!(side::AbstractChar, trans::AbstractChar, A::AbstractMatrix, tau::AbstractVector, C::AbstractMatrix) = error("least squares problems of rank deficient matrices are not supported in a program for WebAssembly")
+static_tzrzf!(A::AbstractMatrix) = error("least squares problems of rank deficient matrices are not supported in a program for WebAssembly")
+static_ormrz!(side::AbstractChar, trans::AbstractChar, A::AbstractMatrix, tau::AbstractVector, C::AbstractMatrix) = error("least squares problems of rank deficient matrices are not supported in a program for WebAssembly")
 
 function __init__()
-    for (f, g) in ((BLAS.dot, wasm_dot), (BLAS.dotc, wasm_dotc), (BLAS.dotu, wasm_dotu), (BLAS.nrm2, wasm_nrm2), (BLAS.asum, wasm_asum), (BLAS.axpy!, wasm_axpy!), (BLAS.scal!, wasm_scal!),
-                   (BLAS.gemv!, wasm_gemv!), (BLAS.gemm!, wasm_gemm!), (BLAS.syrk!, wasm_syrk!), (BLAS.trsv!, wasm_trsv!),
-                   (BLAS.trsm!, wasm_trsm!), (LAPACK.trtrs!, wasm_trtrs!), (LAPACK.geqp3!, wasm_geqp3!), (LAPACK.ormqr!, wasm_ormqr!), (LAPACK.laic1!, wasm_laic1!), (LAPACK.tzrzf!, wasm_tzrzf!), (LAPACK.ormrz!, wasm_ormrz!),
-                   (LAPACK.getri!, wasm_getri!), (LAPACK.getrf!, wasm_getrf!), (LAPACK.getrs!, wasm_getrs!), (LAPACK.potrf!, wasm_potrf!), (LAPACK.potrs!, wasm_potrs!))
+    for (f, g) in ((BLAS.dot, static_dot), (BLAS.dotc, static_dotc), (BLAS.dotu, static_dotu), (BLAS.nrm2, static_nrm2), (BLAS.asum, static_asum), (BLAS.axpy!, static_axpy!), (BLAS.scal!, static_scal!),
+                   (BLAS.gemv!, static_gemv!), (BLAS.ger!, static_ger!), (BLAS.symv!, static_symv!), (BLAS.hemv!, static_hemv!),
+                   (BLAS.gemm!, static_gemm!), (BLAS.symm!, static_symm!), (BLAS.hemm!, static_hemm!), (BLAS.syrk!, static_syrk!), (BLAS.herk!, static_herk!),
+                   (BLAS.trsv!, static_trsv!), (BLAS.trsm!, static_trsm!), (BLAS.trmm!, static_trmm!),
+                   (LAPACK.trtrs!, static_trtrs!), (LAPACK.geqp3!, static_geqp3!), (LAPACK.ormqr!, static_ormqr!), (LAPACK.laic1!, static_laic1!), (LAPACK.tzrzf!, static_tzrzf!), (LAPACK.ormrz!, static_ormrz!),
+                   (LAPACK.getri!, static_getri!), (LAPACK.getrf!, static_getrf!), (LAPACK.getrs!, static_getrs!), (LAPACK.potrf!, static_potrf!), (LAPACK.potrs!, static_potrs!))
         StaticRuntime.replace_on_target!(:cross, f, g)
+        StaticRuntime.replace_on_target!(:replace, f, g) # (and for `libraries = :replace`: the same functions, in place of the library that backs BLAS)
     end
 end
 

@@ -368,8 +368,14 @@ function parse_escape(p::Parser)
         return Anchor(:eos)
     elseif c == 'Z'
         return Anchor(:eosnl)
-    elseif c in ('b', 'B', 'G', 'K')
-        unsupported(p.pattern, "the assertion `\\$c`")
+    elseif c == 'b'
+        return Anchor(:wordb)
+    elseif c == 'B'
+        return Anchor(:notwordb)
+    elseif c == 'G'
+        return Anchor(:offset)
+    elseif c == 'K'
+        unsupported(p.pattern, "the escape `\\K`")
     elseif c in ('R', 'X', 'C')
         unsupported(p.pattern, "the escape `\\$c`")
     elseif c in ('1', '2', '3', '4', '5', '6', '7', '8', '9', 'g', 'k')
@@ -499,12 +505,13 @@ function StaticRuntime.build_regex_program(pattern::String, options::UInt32)
     # the anchors: only as the first and the last of the pattern
     items = node isa Cat ? copy(node.items) : Node[node]
     anchor_start = anchor_end = 0x00
-    if !isempty(items) && items[1] isa Anchor && items[1].kind in (:bos, :bol)
-        anchor_start = popfirst!(items).kind === :bos ? 0x01 : 0x02
+    if !isempty(items) && items[1] isa Anchor && items[1].kind in (:bos, :bol, :wordb, :notwordb, :offset)
+        kind = popfirst!(items).kind
+        anchor_start = kind === :bos ? 0x01 : kind === :bol ? 0x02 : kind === :wordb ? 0x03 : kind === :notwordb ? 0x04 : 0x05
     end
-    if !isempty(items) && items[end] isa Anchor && items[end].kind in (:eos, :eosnl, :eol)
+    if !isempty(items) && items[end] isa Anchor && items[end].kind in (:eos, :eosnl, :eol, :wordb, :notwordb)
         kind = pop!(items).kind
-        anchor_end = kind === :eos ? 0x01 : kind === :eosnl ? 0x02 : 0x03
+        anchor_end = kind === :eos ? 0x01 : kind === :eosnl ? 0x02 : kind === :eol ? 0x03 : kind === :wordb ? 0x04 : 0x05
     end
     any(x -> contains_anchor(x), items) && unsupported(pattern, "an anchor in the middle of the pattern, or in an alternative")
     re = to_re(Cat(items))
@@ -514,7 +521,14 @@ function StaticRuntime.build_regex_program(pattern::String, options::UInt32)
         err isa ErrorException || rethrow()
         throw(ArgumentError("the groups of the pattern $(repr(pattern)) can not be told apart by an automaton: $(err.msg)"))
     end
-    return make_program(pattern, options, p, machine, anchor_start, anchor_end)
+    # (what `\b` looks at: the characters of a word, which are asked of PCRE2 as the others are)
+    word = UInt32[]
+    if anchor_start in (0x03, 0x04) || anchor_end in (0x04, 0x05)
+        for r in oracle_ranges("\\w", p.options & ~(Base.PCRE.CASELESS | Base.PCRE.DOTALL | Base.PCRE.MULTILINE | Base.PCRE.EXTENDED))
+            push!(word, first(r), last(r))
+        end
+    end
+    return make_program(pattern, options, p, machine, anchor_start, anchor_end, word)
 end
 
 contains_anchor(node::Anchor) = true
@@ -529,7 +543,7 @@ function action_code(name::Symbol)
     return s[1] == 's' ? k : -k
 end
 
-function make_program(pattern, options, p::Parser, machine, anchor_start, anchor_end)
+function make_program(pattern, options, p::Parser, machine, anchor_start, anchor_end, word)
     n = machine.n_states
     trans = zeros(Int32, n * 256)
     actions = zeros(Int32, n * 256)
@@ -564,7 +578,7 @@ function make_program(pattern, options, p::Parser, machine, anchor_start, anchor
     start = machine.start.state
     first_bytes = [trans[(start - 1) * 256 + b + 1] != 0 for b in 0:255]
     return RegexProgram(pattern, options, p.ngroups, copy(p.names), n, Int32(start), trans, actions, final, ends, list_start, list_data,
-                        anchor_start, anchor_end, first_bytes, final[start])
+                        anchor_start, anchor_end, first_bytes, final[start], word)
 end
 
 end
