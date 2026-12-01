@@ -18,7 +18,7 @@ using LLVM: LLVM, @dispose
 # in the last digits from what Julia gives (which uses the vectorizer) and less accurate, and code that works on a few
 # numbers together (a struct of floats: `nbody`) is twice as slow. Our jobs (the type of the parameters is ours) run
 # them, as Julia does. (The SLP vectorizer of the LLVM of Julia 1.14 crashes in `BoUpSLP::getTreeCost` on blocks that
-# nothing jumps to and that a `phi` still names, which IRCE leaves with `--check-bounds=yes`: GPUCompiler 2.23 runs
+# nothing jumps to and that a `phi` still names, which IRCE leaves with `--check-bounds=yes`: GPUCompiler runs
 # SimplifyCFG just before it, which removes them.)
 GPUCompiler.can_vectorize(::GPUCompiler.CompilerJob{<:StaticCompiler.StaticCompilerTarget, OverridesParams}) = true
 
@@ -60,6 +60,7 @@ function GPUCompiler.optimize!(job::GPUCompiler.CompilerJob{<:StaticCompiler.Sta
             LLVM.register!(pb, GPUCompiler.LowerKernelStatePass(job))
             LLVM.register!(pb, GPUCompiler.CleanupKernelStatePass(job))
             LLVM.register!(pb, GPUCompiler.IRCEWithCleanupPass(job))
+            LLVM.register!(pb, GPUCompiler.AnnotateThrowBranchesPass()) # (GPUCompiler 2.25: its pipeline names it)
             # and ours
             LLVM.register!(pb, TagAllocationsPass)
             LLVM.register!(pb, TypeConstantsPass)
