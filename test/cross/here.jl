@@ -18,13 +18,14 @@ file_arch(arch) = arch == "x86_64" ? r"x86[-_]64" : r"arm64|aarch64"
             continue
         end
         push!(tried, triple)
-        @testset "$triple (run=$(runs_here(triple)))" begin
+        status = runs_here(triple) ? "" : "(not run)"
+        @testset "$triple $status" begin
             for (name, f) in quick
                 @testset "$name" begin
                     main = StaticRuntime.make_main(f)
-                    native = compile_executable(main, entry, mktempdir(), string(nameof(main)); filename = "native")
+                    native = compile_executable(main, entry, mktempdir(), "native")
                     dir = mktempdir()
-                    crossed = Base.invokelatest(compile_executable, main, entry, dir, string(nameof(main)); target, filename = "exe")
+                    crossed = Base.invokelatest(compile_executable, main, entry, dir, "exe"; target)
                     command = triple_system(triple) == "wasm" ? `$(node_command()) $(joinpath(dir, "exe.mjs"))` : `$crossed`
                     if runs_here(triple)
                         @test run_program(command) == run_program(`$native`)

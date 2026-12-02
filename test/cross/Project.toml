@@ -9,5 +9,4 @@ StaticCompiler = "81625895-6c0f-48fc-b932-11a18313743c"
 StaticRuntime = "d747b762-a330-4f6e-bc20-fedef305c130"
 
 [sources]
-StaticCompiler = {rev = "cross-target", url = "https://github.com/tshort/StaticCompiler.jl.git"}
 StaticRuntime = {path = "../.."}

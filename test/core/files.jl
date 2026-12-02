@@ -177,23 +177,9 @@ closed_read() = (path = joinpath(tempdir(), "static_overrides_closed_test.txt");
     @test static_status(closed_read)[1] == :ok
 end
 
-
-## the operating system: the process, the environment, the clock and threads
-
-# The operating system: the file system (paths, `stat`, directories, copying, temporary files), the environment (`ENV`), the process, the clock, `sleep`, and `Threads.@threads` (which runs
-# the iterations one after another).
-# The functions are the ones of Base, written with the functions of the C library (src/filesystem.jl); what they do is compared with Julia's (a directory is made for each case).
-
-function threads_sum(s)
-    Threads.@threads for i in 1:10
-        Threads.atomic_add!(s, i)
-    end
-    return s[]
-end
-
-@testset "The file system and the process" begin
+## Interaction with the filesystem and OS
+@testset "Filesystem" begin
     dir() = (d = joinpath(tempdir(), string("static_cov_", Libc.getpid())); isdir(d) && rm(d; recursive = true); mkdir(d); d)
-    # (what a program for Windows has other: its paths are POSIX ones, where Julia's on Windows are not; it has no `symlink`, `readlink` or `sysconf`, which it refuses when it is made)
     not_on_windows = ("paths", "symlink and readlink", "readlink of what is not there", "the memory of the machine")
     check_cases(filter(c -> !(Sys.iswindows() && c.first in not_on_windows), Pair{String,Function}[
         "paths"                    => () -> (println(basename("/a/b.txt"), dirname("/a/b.txt"), splitext("b.txt"), joinpath("a", "b"), normpath("/a/../b")); 0),
@@ -208,31 +194,34 @@ end
         "pwd and cd"               => () -> (d = realpath(dir()); old = pwd(); cd(d); r = Int(realpath(pwd()) == d); cd(old); rm(d); r + Int(pwd() == old)),
         "temporary files"          => () -> ((p, io) = mktemp(); close(io); r = Int(isfile(p)); rm(p); q = tempname(); r + Int(!ispath(q)) + Int(isdir(tempdir()))),
         "mktempdir with a function" => () -> (path = mktempdir(d -> (write(joinpath(d, "x"), "1"); d)); Int(!ispath(path))),
-        "environment"              => () -> (ENV["STATIC_COVERAGE_X"] = "5"; r = parse(Int, ENV["STATIC_COVERAGE_X"]) + Int(haskey(ENV, "STATIC_COVERAGE_X")); delete!(ENV, "STATIC_COVERAGE_X"); r + Int(haskey(ENV, "STATIC_COVERAGE_X"))),
-        "process id and homedir"   => () -> Int(Libc.getpid() > 0) + Int(length(homedir()) > 0),
-        "@threads"                 => () -> (s = Threads.Atomic{Int}(0); threads_sum(s)),
         "chmod"                    => () -> (d = dir(); p = joinpath(d, "f"); write(p, "x"); chmod(p, 0o600); r = filemode(p) & 0o777; chmod(p, 0o644); println(string(r, base = 8), " ", string(filemode(p) & 0o777, base = 8)); rm(d; recursive = true); 0),
         "symlink and readlink"     => () -> (d = dir(); p = joinpath(d, "f"); write(p, "abc"); q = joinpath(d, "l"); symlink(p, q); println(readlink(q) == p, " ", islink(q), " ", read(q, String)); rm(d; recursive = true); 0),
         "readlink of what is not there" => () -> (try; readlink(joinpath(dir(), "nothing")); 0; catch e; 1; end),
         "walkdir"                  => () -> (d = dir(); mkpath(joinpath(d, "a", "b")); write(joinpath(d, "a", "f"), "x"); write(joinpath(d, "g"), "y"); for (root, dirs, files) in walkdir(d); println(relpath(root, d), " ", dirs, " ", files); end; rm(d; recursive = true); 0),
+    ]))
+end
+
+@testset "System" begin
+    not_on_windows = ("the memory of the machine",)
+    check_cases(filter(c -> !(Sys.iswindows() && c.first in not_on_windows), Pair{String,Function}[
+        "environment"              => () -> (ENV["STATIC_COVERAGE_X"] = "5"; r = parse(Int, ENV["STATIC_COVERAGE_X"]) + Int(haskey(ENV, "STATIC_COVERAGE_X")); delete!(ENV, "STATIC_COVERAGE_X"); r + Int(haskey(ENV, "STATIC_COVERAGE_X"))),
+        "process id and homedir"   => () -> Int(Libc.getpid() > 0) + Int(length(homedir()) > 0),
         "gethostname"              => () -> (println(gethostname() == gethostname(), " ", !isempty(gethostname())); 0),
-        "Libc.strftime"            => () -> (println(Libc.strftime("%Y-%m-%d %H:%M", 86400.0 * 400 + opaque(0.0))); 0),
         "the memory of the machine" => () -> (println(Sys.total_memory(), " ", Sys.total_physical_memory(), " ", Sys.free_memory() > 0, " ", Sys.free_physical_memory() > 0); 0),
     ]))
 end
 
-
-@testset "Time and threads" begin
+@testset "Time" begin
     check_cases([
-    "time_ns/time"          => () -> (t = time_ns(); Int(time_ns() >= t) + Int(time() > 1e9)),
-    "nthreads"              => () -> Threads.nthreads(),
-        "sleep"                   => () -> (t = time(); sleep(0.05); println(time() - t >= 0.04); 0),
-        "sleep with a bad time"   => () -> (try; sleep(-1); catch e; println(e isa ArgumentError); end; 0),
-    ], folded_ok = ("nthreads",)) # (the number of threads is the same for the whole run: a constant)
+        "Libc.strftime"         => () -> (println(Libc.strftime("%Y-%m-%d %H:%M", 86400.0 * 400 + opaque(0.0))); 0),
+        "time_ns/time"          => () -> (t = time_ns(); Int(time_ns() >= t) + Int(time() > 1e9)),
+        "sleep"                 => () -> (t = time(); sleep(0.05); println(time() - t >= 0.04); 0),
+        "sleep with a bad time" => () -> (try; sleep(-1); catch e; println(e isa ArgumentError); end; 0),
+    ])
 end
 
 # `pkgversion` of a module that is known is the version that the package had when the program was compiled (it is not read from the `Project.toml` when the program runs)
-@testset "pkgversion" begin
+@testset "`pkgversion`" begin
     @eval pkgversion_main(argc::Int, argv::Ptr{Ptr{UInt8}}) = (println("v ", pkgversion(StaticRuntime), " ", pkgversion(Base) === nothing); 0)
     @test run_main(pkgversion_main) == "v $(pkgversion(StaticRuntime)) $(pkgversion(Base) === nothing)"
 end

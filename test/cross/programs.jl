@@ -64,7 +64,7 @@ function build_programs(target, outdir::AbstractString; programs = PROGRAMS, rec
         main = StaticRuntime.make_main(f)
         entry = (Int, Ptr{Ptr{UInt8}})
         try
-            Base.invokelatest(compile_executable, main, entry, dir, string(nameof(main)); target, filename = "exe")
+            Base.invokelatest(compile_executable, main, entry, dir, "exe"; target)
         catch e
             # (a program that uses what the host's packages have for the host's system, which another target has not, is refused with a message; so is one that needs the Julia runtime, on a host whose code for it is not that of the other hosts)
             (e isa ArgumentError || e isa StaticRuntime.UnsupportedCodeError) || rethrow()
@@ -75,7 +75,7 @@ function build_programs(target, outdir::AbstractString; programs = PROGRAMS, rec
         if record
             # (the native program is what the others are compared with: a host that can not make it has nothing to compare the program for another target with)
             native = try
-                Base.invokelatest(compile_executable, main, entry, mktempdir(), string(nameof(main)); filename = "native")
+                Base.invokelatest(compile_executable, main, entry, mktempdir(), "native")
             catch e
                 (e isa ArgumentError || e isa StaticRuntime.UnsupportedCodeError) || rethrow()
                 push!(refused, name => string("no program of this host to compare it with: ", first(split(e isa ArgumentError ? e.msg : sprint(showerror, e), '\n'))))

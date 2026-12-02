@@ -224,6 +224,9 @@ for f in (:compile_executable, :compile_shlib, :static_code_typed, :static_llvm_
                   f === :compile_shlib ?
                     :(Base.invokelatest(StaticCompiler.compile_shlib, entry_args...; method_table, params = job_params, target = made_for, llvm_postprocess = postprocess, strip = !ours && strip,
                                         merge(library_hooks(made_for), (; cflags = link_flags(made_for, small; shared = true)), NamedTuple(kwargs))...)) :
+                  f === :static_code_typed ?
+                    # (the typed code is what inference makes: nothing is made of it that a hook or the stripping of debug information is for)
+                    :(Base.invokelatest(StaticCompiler.$f, entry_args...; method_table, params = job_params, target = made_for, NamedTuple(kwargs)...)) :
                     :(Base.invokelatest(StaticCompiler.$f, entry_args...; method_table, params = job_params, target = made_for, llvm_postprocess = postprocess, strip = !ours && strip, NamedTuple(kwargs)...)))
             end
             end

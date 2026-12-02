@@ -7,7 +7,7 @@
     # the module and its host are files of their own (`prog.wasm` and `prog.mjs`): what the program does is checked with the others, for every target (the loop above, and `test/cross/matrix.jl`)
     main = StaticRuntime.make_main(CrossPrograms.program("hello"))
     dir = mktempdir()
-    wasm = Base.invokelatest(compile_executable, main, entry, dir, string(nameof(main)); target = "wasm64-unknown-unknown", filename = "prog", gc = false)
+    wasm = Base.invokelatest(compile_executable, main, entry, dir, "prog"; target = "wasm64-unknown-unknown", gc = false)
     @test endswith(wasm, "prog.wasm") && isfile(wasm) && isfile(joinpath(dir, "prog.mjs"))
     @test read(wasm)[1:4] == UInt8[0x00, 0x61, 0x73, 0x6d] # \0asm
     # what the host does not have is refused when the program is made, with what it is (starting a process, here)
@@ -20,21 +20,21 @@
     collected = Base.invokelatest(compile_executable, churn, entry, mktempdir(), string(nameof(churn)); target = "wasm64-unknown-unknown", gc = true)
     @test read(collected)[1:4] == UInt8[0x00, 0x61, 0x73, 0x6d]
     if node !== nothing
-        native = Base.invokelatest(compile_executable, churn, entry, mktempdir(), string(nameof(churn)); filename = "native", gc = false)
+        native = Base.invokelatest(compile_executable, churn, entry, mktempdir(), "native"; gc = false)
         expected = run_program(`$native`)
         # (in stress mode: a collection every 3 allocations, and what is freed is overwritten, so a pointer that the collector does not find shows)
         for gc in (true, 3)
             dir = mktempdir()
-            Base.invokelatest(compile_executable, churn, entry, dir, string(nameof(churn)); target = "wasm64-unknown-unknown", filename = "churn", gc)
+            Base.invokelatest(compile_executable, churn, entry, dir, "churn"; target = "wasm64-unknown-unknown", gc)
             @test run_program(`$node $(joinpath(dir, "churn.mjs"))`) == expected
         end
         # (the memory has a limit: with the collector a program that allocates 180 MB in all fits in 32 MiB, and without it the program does not)
         long = StaticRuntime.make_main(() -> (keep = Vector{Vector{Int}}(); s = 0; for i in 1:opaque(200000); x = fill(i, 100); s += x[50]; i % 1000 == 0 && push!(keep, x); end; println(s, " ", length(keep), " ", sum(sum, keep)); 0))
-        long_native = Base.invokelatest(compile_executable, long, entry, mktempdir(), string(nameof(long)); filename = "native", gc = false)
+        long_native = Base.invokelatest(compile_executable, long, entry, mktempdir(), "native"; gc = false)
         long_expected = run_program(`$long_native`)
         for (gc, ok) in ((true, true), (false, false))
             dir = mktempdir()
-            Base.invokelatest(compile_executable, long, entry, dir, string(nameof(long)); target = cross_target("wasm64-unknown-unknown"; cflags = `--max-memory=33554432`), filename = "long", gc)
+            Base.invokelatest(compile_executable, long, entry, dir, "long"; target = cross_target("wasm64-unknown-unknown"; cflags = `--max-memory=33554432`), gc)
             out, err, code = run_program(`$node $(joinpath(dir, "long.mjs"))`)
             @test ok ? (out, err, code) == long_expected : (code == 1 && occursin("Out of memory error", err))
         end
@@ -43,7 +43,7 @@
     if node !== nothing
         big = StaticRuntime.make_main(() -> (v = [zeros(UInt8, 10_000_000) for _ in 1:opaque(100)]; println(length(v)); 0))
         dir = mktempdir()
-        Base.invokelatest(compile_executable, big, entry, dir, string(nameof(big)); target = cross_target("wasm64-unknown-unknown"; cflags = `--max-memory=67108864`), filename = "big", gc = false)
+        Base.invokelatest(compile_executable, big, entry, dir, "big"; target = cross_target("wasm64-unknown-unknown"; cflags = `--max-memory=67108864`), gc = false)
         out, err = tempname(), tempname()
         p = run(ignorestatus(pipeline(`$node $(joinpath(dir, "big.mjs"))`; stdout = out, stderr = err)))
         @test p.exitcode == 1 && occursin("Out of memory error", read(err, String)) && isempty(read(out, String))

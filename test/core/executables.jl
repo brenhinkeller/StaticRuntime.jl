@@ -195,7 +195,7 @@ l2c_count(n::Int) = length(filter(isodd, collect(1:n)))
     end
     # a library of two functions, called from Julia
     dir = mktempdir()
-    lib = compile_shlib([(l2c_square, (Float64,)), (l2c_count, (Int,))], dir; filename = "libl2c", llvm_to_clang = true)
+    lib = compile_shlib([(l2c_square, (Float64,)), (l2c_count, (Int,))], dir, "libl2c"; llvm_to_clang = true)
     @test isfile(joinpath(dir, "libl2c.ll"))
     handle = dlopen(lib)
     try

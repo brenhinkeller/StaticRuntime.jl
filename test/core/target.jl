@@ -8,13 +8,13 @@ using Glibc_jll, Pkg # (the extension of StaticCompiler that fetches the glibc o
     generic = StaticRuntime.generic_host_target()
     @test generic.machine.cpu == "generic" && StaticRuntime.StaticCompiler.target_triple(generic) == StaticRuntime.StaticCompiler.target_triple(StaticRuntime.default_target())
     main = StaticRuntime.make_main(() -> (println("hello"); 0))
-    entry = (Int, Ptr{Ptr{UInt8}})
+    types = (Int, Ptr{Ptr{UInt8}})
     host = StaticRuntime.StaticCompiler.target_triple(StaticRuntime.default_target())
-    ll = Base.invokelatest(compile_executable, main, entry, mktempdir(), string(nameof(main)); target = host, output = :llvmir)
+    ll = Base.invokelatest(compile_executable, main, types, mktempdir(), string(nameof(main)); target = host, output = :llvmir)
     text = read(ll, String)
     @test LLVM.normalize(String(match(r"target triple = \"([^\"]+)\"", text)[1])) == LLVM.normalize(host)
     @test occursin(r"define i32 @main\(i32", text)
-    obj = Base.invokelatest(compile_executable, main, entry, mktempdir(), string(nameof(main)); output = :object)
+    obj = Base.invokelatest(compile_executable, main, types, mktempdir(), string(nameof(main)); output = :object)
     @test isfile(obj) && filesize(obj) > 1000
 end
 
@@ -146,7 +146,7 @@ end
         redirect_stderr(io) do
             Test.with_logger(logger) do
                 try
-                    StaticRuntime.make_executable(entry, Tuple{Int,Ptr{Ptr{UInt8}}}, dir, SC.fix_name(entry); filename = "entry_exe", target)
+                    StaticRuntime.make_executable(entry, Tuple{Int,Ptr{Ptr{UInt8}}}, dir, "entry_exe"; target)
                     false
                 catch e
                     e isa ProcessFailedException

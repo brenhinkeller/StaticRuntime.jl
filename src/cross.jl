@@ -254,7 +254,7 @@ function finalize_module!(mod::LLVM.Module, target::StaticCompiler.StaticTarget;
     return mod
 end
 
-# What a target asks of the program that is made for it, as the hooks of StaticCompiler's `compile_executable` and `generate_obj` take them: `llvm_finalize`, the module when it is complete, and `main_prologue`, what the `main`
+# What a target asks of the program that is made for it, as the hooks of StaticCompiler's `compile_executable` and `generate_obj`/`generate_ir` take them: `llvm_finalize`, the module when it is complete, and `main_prologue`, what the `main`
 # does first. They are the same for any target and any toolchain: the host's own, another, linked by a C compiler or by `lld`. A target that needs neither (the host's own, on macOS and Linux) has none.
 function target_hooks(target::StaticCompiler.StaticTarget; prepare::Bool = true)
     system = triple_system(StaticCompiler.target_triple(target))
@@ -1201,7 +1201,7 @@ function link_flags(target::StaticCompiler.StaticTarget, small::Bool = false; sh
 end
 
 # The name of the entry point of an executable: it is called by name from a `main` that the toolchain or the program has, except where a C compiler links the entry point itself (`-e _name` on macOS), so an entry point that is
-# named `main` is a second `main` ("multiple definition of `main`"), which would call itself. Its symbol is then given the prefix `julia_` (`demangle = false`), unless the caller chose.
+# named `main` is a second `main` ("multiple definition of `main`"), which would call itself. Its symbol is then `julia_main_...` (`demangle = false`: `julia_`, the name and the types of the arguments), unless the caller chose.
 function executable_kwargs(args, kwargs::NamedTuple, target::StaticCompiler.StaticTarget)
     haskey(kwargs, :demangle) && return kwargs
     tc = target.toolchain
@@ -1222,20 +1222,22 @@ function extra_objects(target::StaticCompiler.StaticTarget, path::AbstractString
 end
 
 # A program for another target than the host's, as IR or as an object, not linked (`output = :llvmir` or `:object`): the code is made as for an executable, with the entry point's `main`, and written next to it as
-# `name.<triple>.ll` or `.o`
-function make_object(f::Function, types, path::String, name; target::StaticCompiler.StaticTarget, output::Symbol, small::Bool = false, filename::String = String(name), demangle = true, also_expose = Tuple{Function,Tuple{DataType}}[], kwargs...)
+# `filenamebase.<triple>.ll` or `.o`
+function make_object(f::Function, types, path::String, filenamebase::String; target::StaticCompiler.StaticTarget, output::Symbol, small::Bool = false, demangle = true, also_expose = Tuple{Function,Tuple{DataType}}[], llvm_postprocess=nothing, kwargs...)
     funcs = vcat([(f, types)], also_expose)
     StaticCompiler.check_signature(f, types; target, kwargs...)
-    String(name) == "main" && (demangle = false)
-    fn = demangle ? String(name) : "julia_$name"
     triple = StaticCompiler.target_triple(target)
-    made = joinpath(path, "$filename.$triple.$(output === :llvmir ? "ll" : "o")")
+    main_wrapper = first(StaticCompiler.compiled_names(funcs; demangle, target)) # (the name of the function, as `demangle` says)
     output === :llvmir || (target = with_llc(target))
     hooks = target_hooks(target; prepare = output !== :llvmir)
-    _, generated = StaticCompiler.generate_obj(funcs, path, filename; demangle, emit_llvm_only = output === :llvmir, main_wrapper = fn, main_prologue = get(hooks, :main_prologue, nothing),
-                                               llvm_finalize = get(hooks, :llvm_finalize, nothing), kwargs..., target)
-    mv(generated, made; force = true)
-    return output === :llvmir ? made : joinpath(abspath(path), basename(made))
+    main_prologue = get(hooks, :main_prologue, nothing)
+    llvm_finalize = get(hooks, :llvm_finalize, nothing)
+    generated = if output === :llvmir
+        StaticCompiler.generate_ir(funcs, path, "$filenamebase.$triple"; target, demangle, main_wrapper, main_prologue, llvm_postprocess, llvm_finalize, kwargs...,)
+    else
+        StaticCompiler.generate_obj(funcs, path, "$filenamebase.$triple"; target, demangle, main_wrapper, main_prologue, llvm_postprocess, llvm_finalize, kwargs...,)
+    end
+    return generated
 end
 
 # A toolchain of `lld` that has no sysroot gets that of the artifact that the extensions of StaticCompiler fetch (`Glibc_jll`, `Mingw_jll`), when the program is linked and not when the target is made

@@ -57,3 +57,17 @@ end
     @test code != 0
     @test occursin("deadlock: every task waits for something that no task gives", err)
 end
+
+function threads_sum(s)
+    Threads.@threads for i in 1:10
+        Threads.atomic_add!(s, i)
+    end
+    return s[]
+end
+
+@testset "Threads" begin
+    check_cases([
+        "nthreads"              => () -> Threads.nthreads(),
+        "@threads"              => () -> (s = Threads.Atomic{Int}(0); threads_sum(s)),
+    ], folded_ok = ("nthreads",)) # (the number of threads is the same for the whole run: a constant)
+end

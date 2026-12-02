@@ -1,6 +1,6 @@
 name = "StaticRuntime"
 uuid = "d747b762-a330-4f6e-bc20-fedef305c130"
-version = "0.1.1"
+version = "0.2.0"
 authors = ["C. Brenhin Keller and contributors"]
 
 [deps]
@@ -31,9 +31,6 @@ Serialization = "9e88b42a-f829-5b0c-bbe9-9e923198166b"
 SparseArrays = "2f01184e-e22b-5df5-ae63-d93ebab69eaf"
 StyledStrings = "f489334b-da3d-4c2e-b8f0-e476e12c162b"
 UnicodePlots = "b8865327-cd53-5732-bb35-84acbb429228"
-
-[sources]
-StaticCompiler = {rev = "cross-target", url = "https://github.com/tshort/StaticCompiler.jl.git"}
 
 [extensions]
 StaticRuntimeAutomaExt = "Automa"
