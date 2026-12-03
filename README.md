@@ -6,7 +6,7 @@
 
 This experimental package attempts to allow the compilation of as much generic Julia code as possible into a single binary, without requiring `libjulia`, using [StaticCompiler.jl](https://github.com/tshort/StaticCompiler.jl) (and in turn [GPUCompiler.jl](https://github.com/JuliaGPU/GPUCompiler.jl)), and to a lesser extent [StaticTools.jl](https://github.com/brenhinkeller/StaticTools.jl). 
 
-The approach involves (1) liberal use of `@device_override` to avoid un-StaticCompiler-able code (as in StaticCompiler.jl, but defined again here so as to not pollute the default StaticCompiler method table), (2) some custom compiler passes, GPUCompiler params and LLVM IR transformations, and (3) a minimal runtime, including a small optional garbage collector (written in pure Julia), linkers, IO handling, and anything else we need to compile into the binary.
+The approach involves (1) liberal use of `@device_override` to avoid un-StaticCompiler-able code (as in StaticCompiler.jl, but defined again here so as to not pollute the default StaticCompiler method table), (2) custom compiler passes, GPUCompiler params and LLVM IR transformations, to improve inference and avoid some edge cases that cannot be overridden, and (3) a minimal runtime, including a small optional garbage collector (written in pure Julia), linkers, IO handling, and anything else we need to compile into the binary.
 
 The code and documentation in this package is (unlike StaticCompiler and StaticTools) almost entirely LLM-generated, 
 specifically via Claude code, primarily running Sonnet 5.5. I'm not yet sure how far we'll be able to get, but it's worth a try.
@@ -15,8 +15,8 @@ Currently targets Julia 1.14
 
 ## Examples
 
-Ordinary Julia code, with arrays, string interpolation, `parse`, and printing of containers, becomes a small
-native executable that doesn't need Julia installed:
+Ordinary type-stable Julia code, including allocations,
+becomes a small native executable that doesn't need Julia installed:
 
 ```julia
 using StaticRuntime
@@ -49,7 +49,9 @@ The 10 primes up to 30: [2, 3, 5, 7, 11, 13, 17, 19, 23, 29]
 Their mean is 12.9
 ```
 
-The entry point used in the example above is `main(args)`, though `main()` is also an option for a program with no arguments, as is a C-style `main(argc, argv)` (`(Int, Ptr{Ptr{UInt8}})`, which must return an integer); see [Entry points](docs/src/usage.md). A whole script can be compiled too, with `compile_script("script.jl", "build")`, which gives the program `ARGS` as in `julia script.jl` (see [Compiling scripts](docs/src/scripts.md)).
+The entry point used in the example above is `main(args)`, though `main()` is also an option for a program with no arguments, as is a C-style `main(argc, argv)` (`(Int, Ptr{Ptr{UInt8}})`, which must return an integer); see [Entry points](docs/src/usage.md). 
+
+Alternatively, a whole script can be compiled with `compile_script("script.jl", "build")`, which gives the program `ARGS` as in `julia script.jl` (see [Compiling scripts](docs/src/scripts.md)).
 
 If not otherwise specified, the garbage collector will be included only if it is thought to be needed (`gc = :auto`, the default). This includes the GC for anything that allocates repeatedly in a loop or other cycle (not counting error paths), and excludes it otherwise. Alternatively, a program compiled with `gc = true` always has one, and with `gc = false` never does. Meanwhile, the `small = true` option attempts to make the file smaller where possible (no names of functions or segment of constants in the file). A small program is then a few tens of kilobytes, depending on architecture (see [Binary size](docs/src/runtime.md)).
 
@@ -211,9 +213,9 @@ Code that we know can't work in a standalone binary is rejected when compiling, 
 The main limits, which the manual has in full:
 
 * **Dynamic behavior**: a value of an unregistered type aborts the program when it reaches a dispatch over registered types (compiling says what it did this way, with `JULIA_DEBUG=StaticRuntime`; `add_dispatch_candidates!` adds types). Not supported: types that are only known when the program runs and can't be listed, `eval`, threads (tasks run to completion, on one thread), and a tuple that has a `Union` as an element and is not removed by inlining (one that a function that is not inlined returns, or that is stored in a collection).
-* **Libraries of Julia that are not libraries of their own**: `Markdown` (its parser needs Julia's), `TOML.parse`, `Unicode.normalize` and `graphemes` (utf8proc), `@time` and `Test`.
-* **Libraries**: by default a program needs its libraries at the paths that they had when compiling (`libraries = :bundle` copies them next to the program; BLAS is not bundled yet). A reduction in MPI with an operator of your own (a C callback into Julia) is not supported.
-* **Platforms**: macOS and Linux for the collector; the machine that compiles is the one that is targeted (no cross-compiling, no Windows). Linux is tested in CI (x86 and aarch64), and the libraries there are the least tested.
+* **Libraries of Julia that are not libraries of their own**: `Markdown` (its parser needs Julia's), `TOML.parse`, `Unicode.normalize` (its tables are in libjulia's utf8proc; `graphemes`, `titlecase` and `textwidth` work), `@time` and `Test`.
+* **Libraries**: by default a program needs its libraries at the paths that they had when compiling (`libraries = :bundle` copies them next to the program; BLAS is not bundled yet). For WebAssembly, and for cross-compilation, `libraries = :replace` attempts to replace parts of Julia Base and stdlibs that call external libraries with pure Julia code.
+* **Platforms**: macOS, Linux and Windows (MinGW-w64, x86-64) as hosts and as targets of `compile_executable`, and WebAssembly (`wasm64`, run with Node.js 24 or later) as a target. Windows and WebAssembly are generally more experimental than the other targets. The `target` keyword argument (e.g.,  `target = "x86_64-w64-mingw32"` or `target = cross_target(triple)`) allows you to specify a target system, which need not be the host (though not all combinations may be supported; see [Cross-compiling](docs/src/cross.md)). The package is developed on aarch64 Mac, and all three systems are tested in CI (Linux on both x86 and aarch64).
 * **Memory**: the collector is conservative and the heap is not thread-safe (a library called from several threads needs a lock; on a stack that is not its thread's it frees nothing).
 * **Runtime differences**: at most 256 nested `try` blocks, no stack overflow check (infinite recursion crashes), and uncaught exceptions exit with a short message and no backtrace.
 
