@@ -1,7 +1,7 @@
 # Regex without PCRE2 (`libraries = :replace`): a matcher in Julia, over tables that are made when the program is compiled.
 #
 # `Regex` of Base keeps a compiled pattern as an address of PCRE2 (`regex.regex`), and calls the functions of `Base.PCRE` with it: `compile`, `exec`, the vector of
-# offsets that `ovec_ptr` gives, the names of the groups. With `libraries = :replace` each of those is replaced (`replace_on_target!(:replace, ...)`, see `TARGET_REPLACEMENTS`)
+# offsets that `ovec_ptr` gives, the names of the groups. With `libraries = :replace` each of those is replaced (`replace_on_target!(:replace, ...)`, see registry.jl)
 # by one here, so that what Base does with a `Regex` (`match`, `occursin`, `eachmatch`, `replace`, `split`) is Base's, and only what is under it is not PCRE2's.
 #
 # The pattern is made into a deterministic automaton over the bytes of UTF-8 when the program is compiled, by the extension for Automa (`ext/StaticRuntimeAutomaExt.jl`: the

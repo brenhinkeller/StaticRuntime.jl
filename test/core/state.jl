@@ -143,3 +143,24 @@ end
     @test !StaticRuntime.has_bottom_parameter(Vector{Int})
     @test !StaticRuntime.has_bottom_parameter(Tuple{Int, Union{Nothing, String}})
 end
+
+# the replacements that a target is given are in the version of the registry (what is inferred is found by it), which is kept as they are added and taken away
+@testset "Replacements are in the version of the registry" begin
+    S = StaticRuntime
+    v0 = S.REGISTRY.version
+    f, g, h = () -> 1, () -> 2, () -> 3
+    try
+        S.replace_on_target!(:cross, f, g)
+        v1 = S.REGISTRY.version
+        @test v1 != v0
+        S.replace_on_target!(:cross, f, g)
+        @test S.REGISTRY.version == v1                # (the same again: nothing changed)
+        S.replace_on_target!(:cross, f, h)
+        @test S.REGISTRY.version != v1                # (another function for the same one)
+        S.remove_replacement!(:cross, f)
+        @test S.REGISTRY.version == v0                # (taken away: what it was)
+        @test S.Registered().version == S.REGISTRY.version
+    finally
+        S.remove_replacement!(:cross, f)
+    end
+end

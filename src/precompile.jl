@@ -38,9 +38,10 @@ end
         dir = mktempdir()
         try
             for program in (PrecompileWorkload.hello, PrecompileWorkload.collection, PrecompileWorkload.showing, PrecompileWorkload.dictionary, PrecompileWorkload.text)
-                Base.invokelatest(compile_executable, program, (Int, Ptr{Ptr{UInt8}}), dir, string(nameof(program)))
+                compile_executable(program, (Int, Ptr{Ptr{UInt8}}), dir, string(nameof(program)))
             end
         catch err
+            rethrow_interrupt(err)
             @warn "The precompile workload (`src/precompile.jl`) could not be compiled; the first compilation of a session will be slower" exception = (err, catch_backtrace())
         finally
             rm(dir; force = true, recursive = true)

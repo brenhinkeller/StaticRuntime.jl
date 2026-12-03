@@ -48,6 +48,9 @@ simd_sin_sum(n) = (s = 0.0f0; (@simd for i in 1:n; s += sin(Float32(i)); end); s
 @testset "Numeric edge cases" begin
     check_cases([
         "sum of Float32 and Float16"   => () -> (println(sum(fill(opaque(0.1f0), 1000)), " ", sum(fill(opaque(Float16(0.1)), 1000)), " ", cumsum(fill(opaque(0.1f0), 100))[end]); 0),
+        # (conversions to and from `Float16` made when the program runs: from `Float32` and back, the bits of the result, and the edges of the range. A host whose C library has the conversions that the code generator
+        # calls with another convention gives other numbers: it was only the cross-compilation matrix, and a Windows host, that found one)
+        "Float16 conversions"          => () -> (n = opaque(5); h = [Float16(Float32(i) * 0.1f0 + 1f-6 * i^3) for i in 0:n*400]; println(sum(Float32, h), " ", reinterpret(UInt16, h[end]), " ", [reinterpret(UInt16, Float16(x)) for x in (1f-8, 6f-8, 6.1f-5, 65504f0, 65520f0, Inf32, -0f0, 3.1415927f0)], " ", Float32(Float16(opaque(65519f0)))); 0),
         "dot of Float32"               => () -> (println(dot(fill(opaque(0.1f0), 1003), fill(opaque(0.3f0), 1003))); 0),
         # (`prod` of a vector is a reduction with `@simd`, which may add up in any order: the program is optimized again after it is linked, and can do so differently from Julia, by a unit in the last place)
         "mean, var, std, prod"         => () -> (x = [opaque(0.1) * i^2 for i in 1:1001]; println(mean(x), " ", var(x), " ", std(x), " ", round(prod(fill(opaque(1.001), 1000)); sigdigits = 12)); 0),

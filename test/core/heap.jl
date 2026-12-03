@@ -292,7 +292,7 @@ end
         println(heap_work())
         return 0
     end
-    exe = Base.invokelatest(compile_executable, heap_main, (Vector{String},), mktempdir())
+    exe = compile_executable(heap_main, (Vector{String},), mktempdir())
     checks = ("MallocCheckHeapStart" => "1", "MallocCheckHeapEach" => "1", "MallocCheckHeapAbort" => "1",
               "MallocScribble" => "1", "MALLOC_CHECK_" => "3", "MALLOC_PERTURB_" => "165")
     expected = "$(Base.invokelatest(heap_work))\n"
@@ -308,7 +308,7 @@ end
 # (as a number of bytes, one that is far too large): the object was then a few bytes, and what was written in it was not.
 function exit_status_and_output(f)
     main = StaticRuntime.make_main(f)
-    exe = Base.invokelatest(compile_executable, main, (Int, Ptr{Ptr{UInt8}}), mktempdir(), string(nameof(main)))
+    exe = compile_executable(main, (Int, Ptr{Ptr{UInt8}}), mktempdir(), string(nameof(main)))
     out = IOBuffer()
     proc = run(pipeline(ignorestatus(`$exe`); stdout = out, stderr = out))
     return proc.exitcode, String(take!(out))
@@ -339,7 +339,7 @@ end
 # allocates is allocated a finite number of times (nothing in a loop, in a function that calls itself, or in a function that is called from one): that is for an executable, and not a library.
 function has_collector(f, types = ENTRY_TYPES; gc = :auto)
     StaticRuntime.StaticCompiler.GPUCompiler.JuliaContext() do ctx
-        mod = Base.invokelatest(static_llvm_module, f, types; gc) # (`:auto`, not the default: with `STATIC_RUNTIME_GC=3` the collector is run in stress mode, and is always there)
+        mod = static_llvm_module(f, types; gc) # (`:auto`, not the default: with `STATIC_RUNTIME_GC=3` the collector is run in stress mode, and is always there)
         try
             any(fn -> startswith(LLVM.name(fn), "julia_collect") && !LLVM.isdeclaration(fn), LLVM.functions(mod))
         finally
@@ -403,7 +403,7 @@ args_loop(args::Vector{String}) = (s = 0; for i in 1:1000 + length(args); s += l
         # (what it allocates once is allocated at each call; what is only for an error is not counted)
         StaticRuntime.StaticCompiler.GPUCompiler.JuliaContext() do ctx
             for (f, expected) in ((raw_nothing, false), (raw_error_only, false), (raw_once, true))
-                mod = Base.invokelatest(StaticRuntime.static_llvm_module, f, ENTRY_TYPES; gc = :auto, llvm_postprocess = m -> StaticRuntime.Runtime.link_runtime!(m; gc = :auto, bounded = false))
+                mod = StaticRuntime.static_llvm_module(f, ENTRY_TYPES; gc = :auto, llvm_postprocess = m -> StaticRuntime.Runtime.link_runtime!(m; gc = :auto, bounded = false))
                 try
                     @test any(fn -> startswith(LLVM.name(fn), "julia_collect") && !LLVM.isdeclaration(fn), LLVM.functions(mod)) == expected
                 finally
@@ -447,7 +447,7 @@ heap_solve(argc::Int, argv::Ptr{Ptr{UInt8}}) = (println(heap_solve_value(argc));
 @testset "Accesses to the frame of roots are aligned" begin
     StaticRuntime.StaticCompiler.GPUCompiler.JuliaContext() do ctx
         for f in (heap_lu, heap_solve)
-            mod = Base.invokelatest(static_llvm_module, f, ENTRY_TYPES; gc = true)
+            mod = static_llvm_module(f, ENTRY_TYPES; gc = true)
             try
                 @test misaligned_stack_accesses(mod) == 0
             finally

@@ -7,34 +7,34 @@
     # the module and its host are files of their own (`prog.wasm` and `prog.mjs`): what the program does is checked with the others, for every target (the loop above, and `test/cross/matrix.jl`)
     main = StaticRuntime.make_main(CrossPrograms.program("hello"))
     dir = mktempdir()
-    wasm = Base.invokelatest(compile_executable, main, entry, dir, "prog"; target = "wasm64-unknown-unknown", gc = false)
+    wasm = compile_executable(main, entry, dir, "prog"; target = "wasm64-unknown-unknown", gc = false)
     @test endswith(wasm, "prog.wasm") && isfile(wasm) && isfile(joinpath(dir, "prog.mjs"))
     @test read(wasm)[1:4] == UInt8[0x00, 0x61, 0x73, 0x6d] # \0asm
     # what the host does not have is refused when the program is made, with what it is (starting a process, here)
     spawn = StaticRuntime.make_main(() -> (run(`echo hi`); 0))
-    err = try; Base.invokelatest(compile_executable, spawn, entry, mktempdir(), string(nameof(spawn)); target = "wasm64-unknown-unknown", gc = false); nothing; catch e; e; end
+    err = try; compile_executable(spawn, entry, mktempdir(), string(nameof(spawn)); target = "wasm64-unknown-unknown", gc = false); nothing; catch e; e; end
     @test err isa ArgumentError && occursin(r"`posix_spawn", err.msg) && occursin("a program for WebAssembly does not have", err.msg)
     # memory: the collector of the runtime is in a program for WebAssembly that needs it (one that allocates in a loop), and finds what is in use in the frames of the functions, where the
     # pointers that functions keep in locals are stored before a call that can collect (`spill_gc_roots!`)
     churn = StaticRuntime.make_main(CrossPrograms.program("churn"))
-    collected = Base.invokelatest(compile_executable, churn, entry, mktempdir(), string(nameof(churn)); target = "wasm64-unknown-unknown", gc = true)
+    collected = compile_executable(churn, entry, mktempdir(), string(nameof(churn)); target = "wasm64-unknown-unknown", gc = true)
     @test read(collected)[1:4] == UInt8[0x00, 0x61, 0x73, 0x6d]
     if node !== nothing
-        native = Base.invokelatest(compile_executable, churn, entry, mktempdir(), "native"; gc = false)
+        native = compile_executable(churn, entry, mktempdir(), "native"; gc = false)
         expected = run_program(`$native`)
         # (in stress mode: a collection every 3 allocations, and what is freed is overwritten, so a pointer that the collector does not find shows)
         for gc in (true, 3)
             dir = mktempdir()
-            Base.invokelatest(compile_executable, churn, entry, dir, "churn"; target = "wasm64-unknown-unknown", gc)
+            compile_executable(churn, entry, dir, "churn"; target = "wasm64-unknown-unknown", gc)
             @test run_program(`$node $(joinpath(dir, "churn.mjs"))`) == expected
         end
         # (the memory has a limit: with the collector a program that allocates 180 MB in all fits in 32 MiB, and without it the program does not)
         long = StaticRuntime.make_main(() -> (keep = Vector{Vector{Int}}(); s = 0; for i in 1:opaque(200000); x = fill(i, 100); s += x[50]; i % 1000 == 0 && push!(keep, x); end; println(s, " ", length(keep), " ", sum(sum, keep)); 0))
-        long_native = Base.invokelatest(compile_executable, long, entry, mktempdir(), "native"; gc = false)
+        long_native = compile_executable(long, entry, mktempdir(), "native"; gc = false)
         long_expected = run_program(`$long_native`)
         for (gc, ok) in ((true, true), (false, false))
             dir = mktempdir()
-            Base.invokelatest(compile_executable, long, entry, dir, "long"; target = cross_target("wasm64-unknown-unknown"; cflags = `--max-memory=33554432`), gc)
+            compile_executable(long, entry, dir, "long"; target = cross_target("wasm64-unknown-unknown"; cflags = `--max-memory=33554432`), gc)
             out, err, code = run_program(`$node $(joinpath(dir, "long.mjs"))`)
             @test ok ? (out, err, code) == long_expected : (code == 1 && occursin("Out of memory error", err))
         end
@@ -43,7 +43,7 @@
     if node !== nothing
         big = StaticRuntime.make_main(() -> (v = [zeros(UInt8, 10_000_000) for _ in 1:opaque(100)]; println(length(v)); 0))
         dir = mktempdir()
-        Base.invokelatest(compile_executable, big, entry, dir, "big"; target = cross_target("wasm64-unknown-unknown"; cflags = `--max-memory=67108864`), gc = false)
+        compile_executable(big, entry, dir, "big"; target = cross_target("wasm64-unknown-unknown"; cflags = `--max-memory=67108864`), gc = false)
         out, err = tempname(), tempname()
         p = run(ignorestatus(pipeline(`$node $(joinpath(dir, "big.mjs"))`; stdout = out, stderr = err)))
         @test p.exitcode == 1 && occursin("Out of memory error", read(err, String)) && isempty(read(out, String))
@@ -55,7 +55,7 @@ end
 @testset "A program for Windows" begin
     triple = "x86_64-w64-mingw32"
     entry = (Int, Ptr{Ptr{UInt8}})
-    ir(f) = (main = StaticRuntime.make_main(f); read(Base.invokelatest(compile_executable, main, entry, mktempdir(), string(nameof(main)); target = triple, output = :llvmir), String))
+    ir(f) = (main = StaticRuntime.make_main(f); read(compile_executable(main, entry, mktempdir(), string(nameof(main)); target = triple, output = :llvmir), String))
     text = ir(() -> (println("hello, ", opaque(6) * 7); try; parse(Int, opaque("x")); catch e; showerror(STDERR, e); println(STDERR); end; println(time_ns() > 0); 0))
     has(pattern) = occursin(pattern, text) # (so that a failure does not print all of the IR)
     @test has("target triple = \"x86_64-w64-windows-gnu\"") && !has("target datalayout")
@@ -73,7 +73,7 @@ end
     @test has("@QueryPerformanceCounter") && !has("@clock_gettime")
     # only what the C library of Windows has, or what is for it: none of what a program for it is refused for
     declared = String[m.captures[1] for m in eachmatch(r"^declare [^@\n]*@\"?([^\"(\s]+)"m, text)]
-    @test isempty(intersect(declared, StaticRuntime.ONLY_POSIX)) && isempty(intersect(declared, ["__errno_location", "__error", "pthread_self"]))
+    @test isempty(intersect(declared, StaticRuntime.unavailable(StaticRuntime.Windows()))) && isempty(intersect(declared, ["__errno_location", "__error", "pthread_self"]))
 
     # the C library has not the 128-bit division, nor the conversions of `Float16` where the CPU has not them: the program has them (the conventions of the library calls of Windows: the code generator for it passes
     # the operands by address and takes the result from `xmm0`, and passes a `Float16` in `xmm0`)
@@ -82,9 +82,9 @@ end
     @test has(r"define [^\n]*<2 x i64> @__udivti3\(ptr %pa, ptr %pb\)") && has(r"define [^\n]*half @__truncsfhf2\(float") && has("___chkstk_ms:") # (the probe of the stack, in assembly that the module has)
 
     # the libraries to link with are found when the program is linked, and not when the target is made (nothing is fetched for IR and objects), and a program for the MSVC runtime is refused: it is linked with MinGW-w64's
-    @test StaticRuntime.cross_target(triple).toolchain isa StaticRuntime.StaticCompiler.LLDToolchain && StaticRuntime.cross_target(triple).toolchain.sysroot === nothing
-    @test StaticRuntime.cross_target(triple; sysroot = "/some/root").toolchain isa StaticRuntime.StaticCompiler.LLDToolchain
-    @test StaticRuntime.cross_target("x86_64-pc-windows-msvc").toolchain isa StaticRuntime.NoLinker
+    @test StaticRuntime.cross_target(triple).static.toolchain isa StaticRuntime.StaticCompiler.LLDToolchain && StaticRuntime.cross_target(triple).static.toolchain.sysroot === nothing
+    @test StaticRuntime.cross_target(triple; sysroot = "/some/root").static.toolchain isa StaticRuntime.StaticCompiler.LLDToolchain
+    @test StaticRuntime.cross_target("x86_64-pc-windows-msvc").static.toolchain isa StaticRuntime.NoLinker
 end
 
 # Files, directories, the environment and the system for Windows (src/overrides/windows.jl): the pure part, which is Julia code that runs here whatever the host is. The programs that use them, made for Windows, are in
@@ -134,7 +134,7 @@ end
     SR = StaticRuntime
     # each in a program, and in the IR of it for the target
     entry = (Int, Ptr{Ptr{UInt8}})
-    ir(f) = (main = StaticRuntime.make_main(f); read(Base.invokelatest(compile_executable, main, entry, mktempdir(), string(nameof(main)); target = "x86_64-w64-mingw32", output = :llvmir), String))
+    ir(f) = (main = StaticRuntime.make_main(f); read(compile_executable(main, entry, mktempdir(), string(nameof(main)); target = "x86_64-w64-mingw32", output = :llvmir), String))
     programs = [
         "open with a mode"  => (["_wfopen", "fclose", "fwrite"],        () -> (open(opaque("a.txt"), "w") do io; write(io, "x"); end; 0)),
         "open with flags"   => (["_wopen", "_fdopen"],                  () -> (io = open(opaque("a.txt"); write = true, create = true, append = true); println(io, "x"); close(io); 0)),
@@ -162,7 +162,7 @@ end
             @test all(w in declared for w in wanted)
             # no function that a program for Windows is refused for (they are the POSIX ones, and the names of the other systems), and no call that is a type error that always throws (the argument of a call of a function of
             # Windows has to be of the type that is said: `Int32(0)::Int32`, and not `0::Int32`)
-            @test isempty(intersect(declared, SR.ONLY_POSIX)) && isempty(intersect(declared, ["__errno_location", "__error", "pthread_self"]))
+            @test isempty(intersect(declared, SR.unavailable(SR.Windows()))) && isempty(intersect(declared, ["__errno_location", "__error", "pthread_self"]))
             @test !occursin("in ccall argument", text)
         end
     end
@@ -188,7 +188,7 @@ end
         for f in programs
             main = StaticRuntime.make_main(f)
             text = try
-                read(Base.invokelatest(compile_executable, main, entry, mktempdir(), string(nameof(main)); target, output = :llvmir), String)
+                read(compile_executable(main, entry, mktempdir(), string(nameof(main)); target, output = :llvmir), String)
             catch e
                 e isa ArgumentError || rethrow() # (what the target has not is refused: no IR to look at)
                 continue

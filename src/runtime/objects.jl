@@ -91,7 +91,13 @@ function object_type(addr::UInt)
     end
     T === nothing && return nothing
     T = T::DataType
-    addr % 16 == 0 && return T
+    if addr % 16 == 0
+        # (a type that has one object, `Union{}` and `nothing` and the function of a name, which has no contents to tell it by: an address is
+        # that object only where it is the one. A number before an address may be the tag of one, an `Int64` of 16 is that of `Union{}`, and
+        # an address that follows it in a struct was taken for the object, which had no contents that were not right: the field read a null)
+        Base.issingletontype(T) && isdefined(T, :instance) && return UInt(ccall(:jl_value_ptr, Ptr{Cvoid}, (Any,), T.instance)) == addr ? T : nothing
+        return T
+    end
     # (the one instance of a type that has no fields, which has no contents, is allocated where the data of an object
     # would be, 8 bytes in a cell that is 16 aligned: it is the `instance` of its type)
     Base.issingletontype(T) && isdefined(T, :instance) &&
@@ -111,7 +117,7 @@ end
 # is embedded)
 function definite_size(T::DataType)
     (T === String || T === Symbol || T === Core.SimpleVector || T <: Core.GenericMemory || T === Module) && return -1
-    return try Core.sizeof(T) catch; -1 end
+    return attempt(() -> Core.sizeof(T), -1)
 end
 
 # The types of the tags that were looked at while a program is linked (`type_of_tag` of each, which depends on the tag
@@ -295,7 +301,7 @@ function warn_dangling_pointer(e, T, name::Symbol)
     (T <: Libdl.LazyLibrary && name === :handle) && return
     # (a field that the program makes again where it is null, which its package says: see "Fields that are made again"
     # in boxes.jl)
-    (try Base.invokelatest(getfield(parentmodule(@__MODULE__), :remade_by), T, Val(name)) catch; nothing end) === nothing || return
+    attempt(() -> Base.invokelatest(getfield(parentmodule(@__MODULE__), :remade_by), T, Val(name))) === nothing || return
     push!(e.dangling, (T, name))
     return
 end

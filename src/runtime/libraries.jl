@@ -63,7 +63,8 @@ function links_blastrampoline(path::String)
     try
         out = Sys.isapple() ? read(`otool -L $path`, String) : Sys.islinux() ? read(`ldd $path`, String) : ""
         return occursin("libblastrampoline", out)
-    catch
+    catch e
+        rethrow_interrupt(e)
         return false
     end
 end
@@ -119,7 +120,7 @@ function library_needs(lib, path::String, libraries::Symbol)
         deps = lib.dependencies
         deps isa AbstractVector || (deps = deps()) # (Julia 1.14: a `OncePerProcess` that makes the list)
         for d in deps
-            h = try Libdl.dlopen(d, throw_error = false) catch; nothing end
+            h = attempt(() -> Libdl.dlopen(d, throw_error = false))
             h === nothing || push!(needs, (d, h))
         end
     end
@@ -143,7 +144,8 @@ function library_needs(lib, path::String, libraries::Symbol)
         elseif Sys.iswindows()
             append!(names, pe_imports(path))
         end
-    catch
+    catch e
+        rethrow_interrupt(e)
     end
     loaded = Libdl.dllist()
     # (the names of files are not case-sensitive on Windows)
@@ -176,7 +178,8 @@ function library_install_name(path::AbstractString)
             m = match(r"SONAME\s+(\S+)", read(`objdump -p $path`, String))
             return m === nothing ? "" : String(m.captures[1])
         end
-    catch
+    catch e
+        rethrow_interrupt(e)
     end
     return ""
 end
@@ -296,7 +299,7 @@ end
 # has the extension of the platform added, and the names of the ones that were linked with `@rpath` are looked for by
 # their file name).
 function open_library(lib)
-    lib isa Libdl.LazyLibrary && return try Libdl.dlopen(lib, throw_error = false) catch; nothing end
+    lib isa Libdl.LazyLibrary && return attempt(() -> Libdl.dlopen(lib, throw_error = false))
     name = String(lib)
     candidates = [name, name * "." * Libdl.dlext, basename(name), basename(name) * "." * Libdl.dlext]
     for c in candidates

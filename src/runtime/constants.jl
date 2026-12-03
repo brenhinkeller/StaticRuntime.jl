@@ -404,7 +404,7 @@ end
 embed_constants!(mod::LLVM.Module) = embed_constants!(ObjectEmbedder(mod, Dict()))
 
 # the prefix of the names of the globals that stand for the types that code refers to while it is optimized (see
-# `src/llvm/tags.jl`)
+# `src/llvm.jl`)
 const TYPE_PLACEHOLDER = "static_type_"
 
 # The address of the object that a constant stands for: `inttoptr (i64 N to ptr)` (possibly with an offset), or the

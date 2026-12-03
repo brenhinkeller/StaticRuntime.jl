@@ -98,7 +98,7 @@ dopen(a::DOpenE) = 5
     @testset "a type that is not registered is an error when running, and registering it" begin
         exe_output(f; kwargs...) = begin
             main = StaticRuntime.make_main(f)
-            exe = Base.invokelatest(compile_executable, main, (Int, Ptr{Ptr{UInt8}}), mktempdir(), string(nameof(main)); kwargs...)
+            exe = compile_executable(main, (Int, Ptr{Ptr{UInt8}}), mktempdir(), string(nameof(main)); kwargs...)
             out = IOBuffer()
             # (what the program says when it stops is on the standard error)
             p = run(ignorestatus(pipeline(`$exe`; stdout = devnull, stderr = out)))
@@ -150,7 +150,7 @@ dopen(a::DOpenE) = 5
                       StaticRuntime.Runtime.link_runtime!(mod))
         main = StaticRuntime.make_main(() -> (s = 0; for a in DALL; s += dvalue(a); end; s))
         ir = SC.GPUCompiler.JuliaContext() do ctx
-            mod = Base.invokelatest(static_llvm_module, main, Tuple{Int,Ptr{Ptr{UInt8}}}; llvm_postprocess = check)
+            mod = static_llvm_module(main, Tuple{Int,Ptr{Ptr{UInt8}}}; llvm_postprocess = check)
             try string(mod) finally SC.LLVM.dispose(mod) end
         end
         @test type_numbers[] == 0 # (no addresses of types in the code that was optimized: they were globals that stood for them)
@@ -237,7 +237,6 @@ end
 few_methods(a::Int, b::Int, c::Int) = a + b + c
 few_methods(a::Float64, b::Float64, c::Float64) = round(Int, a + b + c)
 few_methods(a::String, b::String, c::String) = length(a) + length(b) + length(c)
-anyvalue(x) = Base.inferencebarrier(x)::Any
 @testset "Calls over the types that a method fits" begin
     f() = few_methods(anyvalue(opaque(2)), anyvalue(opaque(3)), anyvalue(4)) + few_methods(anyvalue(2.5), anyvalue(1.5), anyvalue(1.0)) + few_methods(anyvalue("ab"), anyvalue("c"), anyvalue("de"))
     old = StaticRuntime.DISPATCH_STATS_ON[]

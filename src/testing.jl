@@ -21,7 +21,7 @@ function define_main(prefix::Symbol, body::Vector)
         $(body...)
         return 0
     end))
-    return Base.invokelatest(getproperty, Wrappers, name)
+    return Core.eval(Wrappers, name)
 end
 
 # the call `f()` in a `main`: not inlined into it when `isolate` (each case is then a function of its own in the module,
@@ -39,7 +39,7 @@ Compile `f()` into a standalone executable, run it, and return its result reduce
 """
 function static_result(f; dir = mktempdir(), kwargs...)
     main = make_main(f)
-    exe = Base.invokelatest(compile_executable, main, (Int, Ptr{Ptr{UInt8}}), dir, string(nameof(main)); kwargs...)
+    exe = compile_executable(main, (Int, Ptr{Ptr{UInt8}}), dir, string(nameof(main)); kwargs...)
     try
         return parse(Int, readchomp(`$exe`))
     catch err
@@ -88,6 +88,7 @@ function crash_watch(exe, said::AbstractString)
             text = read(ignorestatus(cmd), String)
             println(stderr, last(text, min(length(text), 3000)))
         catch err
+            rethrow_interrupt(err)
             @info "The watch is not available." err
         end
     end
@@ -105,6 +106,7 @@ function crash_backtrace(exe, err)
         try
             rerun_counts(exe)
         catch err
+            rethrow_interrupt(err)
             @info "The program could not be run again." err
         end
     end
@@ -124,6 +126,7 @@ function crash_backtrace(exe, err)
         println(stderr, said)
         extra && Sys.islinux() && crash_watch(exe, said)
     catch err
+        rethrow_interrupt(err)
         @info "The program failed. Backtrace not available." err
     end
     return
@@ -215,8 +218,9 @@ function static_status(f; inputs::Union{Nothing,Base.RefValue{Union{Missing,Bool
     exe = try
         # linker failures are reported as a failed process; everything before is "compile"
         inspect = inputs === nothing ? nothing : (mod -> (inputs[] = only(input_dependent_cases(mod, Any[f]))))
-        Base.invokelatest(compile_executable, main, (Int, Ptr{Ptr{UInt8}}), dir, string(nameof(main)); inspect_llvm = inspect, kwargs...)
+        compile_executable(main, (Int, Ptr{Ptr{UInt8}}), dir, string(nameof(main)); inspect_llvm = inspect, kwargs...)
     catch e
+        rethrow_interrupt(e)
         status = e isa ProcessFailedException || occursin("failed process", sprint(showerror, e)) ?
                  :link_error : :compile_error
         return status, first(sprint(showerror, e), detail_limit())
@@ -225,6 +229,7 @@ function static_status(f; inputs::Union{Nothing,Base.RefValue{Union{Missing,Bool
     out = try
         read(pipeline(run_command(exe); stderr = err_path), String)
     catch e
+        rethrow_interrupt(e)
         crash_backtrace(exe, e) # (what a crash of the program was, in the log of CI, where it can't be run again by hand)
         # (and what the program said before it stopped: a library that it could not open, an error)
         said = isfile(err_path) ? strip(read(err_path, String)) : ""
@@ -311,7 +316,7 @@ function static_status_batch(fs::AbstractVector; inputs::Union{Nothing,AbstractV
     try
         main = make_batch_main(fs; isolate = inputs !== nothing)
         inspect = inputs === nothing ? nothing : (mod -> copyto!(inputs, input_dependent_cases(mod, fs)))
-        exe = Base.invokelatest(compile_executable, main, (Int, Ptr{Ptr{UInt8}}), mktempdir(), string(nameof(main)); inspect_llvm = inspect, kwargs...)
+        exe = compile_executable(main, (Int, Ptr{Ptr{UInt8}}), mktempdir(), string(nameof(main)); inspect_llvm = inspect, kwargs...)
         err_path = tempname()
         out = read(pipeline(run_command(exe); stderr = err_path), String)
         err = read(err_path, String)
@@ -319,6 +324,7 @@ function static_status_batch(fs::AbstractVector; inputs::Union{Nothing,AbstractV
         got_out, got_err = split_batch(out, n), split_batch(err, n)
         mismatched = [i for i in 1:n if got_out[i] != expected_out[i] || got_err[i] != expected_err[i]]
     catch e
+        rethrow_interrupt(e)
         @debug "a batch of cases was not run as one program; they are compiled one by one" exception = (e, catch_backtrace())
         mismatched = collect(1:n) # (it does not compile, or crashes: which of them is found by compiling each)
     end
@@ -536,7 +542,9 @@ end
 # The symbols that a program may leave to the C library: the functions that `ccall` by name resolves to it
 # (`Runtime.LIBC_FUNCTIONS`), and the ones that the runtime and the files call
 const LIBC_SYMBOLS = union(Runtime.LIBC_FUNCTIONS, ["printf", "fprintf", "sigsetjmp", "siglongjmp", "fopen", "fclose", "fgetc", "ungetc", "fseek", "ftell", "getc", "putc",
-                                                    "__stdoutp", "__stderrp", "__stdinp", "stdout", "stderr", "stdin"])
+                                                    "__stdoutp", "__stderrp", "__stdinp", "stdout", "stderr", "stdin",
+                                                    # (the universal C library of Windows has its streams and `printf` as these)
+                                                    "__acrt_iob_func", "__iob_func", "__stdio_common_vfprintf"])
 
 """
     undefined_symbols(f, types; allow = LIBC_SYMBOLS) -> Vector{String}
@@ -548,15 +556,13 @@ depends on something other than libc, such as libjulia, and will not link or run
 function undefined_symbols(f, types; allow = LIBC_SYMBOLS, kwargs...)
     LLVM = StaticCompiler.LLVM
     try
-        Base.invokelatest() do
-            StaticCompiler.GPUCompiler.JuliaContext() do ctx
-                mod = static_llvm_module(f, Base.to_tuple_type(types); kwargs...)
-                try
-                    names = [LLVM.name(x) for x in Iterators.flatten((LLVM.functions(mod), LLVM.globals(mod))) if LLVM.isdeclaration(x)]
-                    return sort!(filter(n -> !startswith(n, "llvm.") && n ∉ allow, names))
-                finally
-                    LLVM.dispose(mod)
-                end
+        StaticCompiler.GPUCompiler.JuliaContext() do ctx
+            mod = static_llvm_module(f, Base.to_tuple_type(types); kwargs...)
+            try
+                names = [LLVM.name(x) for x in Iterators.flatten((LLVM.functions(mod), LLVM.globals(mod))) if LLVM.isdeclaration(x)]
+                return sort!(filter(n -> !startswith(n, "llvm.") && n ∉ allow, names))
+            finally
+                LLVM.dispose(mod)
             end
         end
     catch e
@@ -585,22 +591,20 @@ reached) are counted too: this is an upper bound.
 """
 function allocation_sites(f, types; kwargs...)
     LLVM = StaticCompiler.LLVM
-    Base.invokelatest() do
-        StaticCompiler.GPUCompiler.JuliaContext() do ctx
-            # (before the runtime is linked in: the allocation functions are inlined there, when the collector is used,
-            # and then they are not calls any more)
-            mod = static_llvm_module(f, Base.to_tuple_type(types); strict = false, llvm_postprocess = mod -> nothing, kwargs...)
-            try
-                n = 0
-                for fn in LLVM.functions(mod), bb in LLVM.blocks(fn), inst in LLVM.instructions(bb)
-                    inst isa LLVM.CallInst || continue
-                    callee = LLVM.called_operand(inst)
-                    callee isa LLVM.Function && LLVM.name(callee) in ALLOCATORS && (n += 1)
-                end
-                return n
-            finally
-                LLVM.dispose(mod)
+    StaticCompiler.GPUCompiler.JuliaContext() do ctx
+        # (before the runtime is linked in: the allocation functions are inlined there, when the collector is used,
+        # and then they are not calls any more)
+        mod = static_llvm_module(f, Base.to_tuple_type(types); strict = false, llvm_postprocess = mod -> nothing, kwargs...)
+        try
+            n = 0
+            for fn in LLVM.functions(mod), bb in LLVM.blocks(fn), inst in LLVM.instructions(bb)
+                inst isa LLVM.CallInst || continue
+                callee = LLVM.called_operand(inst)
+                callee isa LLVM.Function && LLVM.name(callee) in ALLOCATORS && (n += 1)
             end
+            return n
+        finally
+            LLVM.dispose(mod)
         end
     end
 end

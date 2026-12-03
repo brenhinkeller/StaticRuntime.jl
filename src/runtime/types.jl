@@ -17,7 +17,7 @@ end
 # How Julia shows a type (`show`, by the host's function, as for a type that is a constant), or `nothing` if it can't
 function type_text(T)
     host_string = getfield(parentmodule(@__MODULE__), :host_string)
-    return try Base.invokelatest(host_string, show, T)::String catch; nothing end
+    return attempt(() -> Base.invokelatest(host_string, show, T)::String)
 end
 
 # Private constant C strings in the module, named `prefix1`, `prefix2`, ...: the globals

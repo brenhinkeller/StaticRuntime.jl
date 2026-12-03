@@ -26,10 +26,12 @@ mutable struct Registry
     returns::Vector{Tuple{Any,Any}}     # `@assume`: (the signature that a call fits, the type that it gives)
     fields::Dict{SlotKey,Any}           # `@assume_field`: the slot => the type of what is read from it
     embedded::Set{SlotKey}              # `@assume_field_embedded`: the slots that hold only what the objects that are embedded hold
+    replacements::Dict{Symbol,Dict{Any,Any}} # the functions that a target does not have, and what a program for it calls in their place (`replace_on_target!`): by where, a system (`:wasm`), `:cross` (any other target than the host's) or `:replace` (`libraries = :replace`)
+    replacement_hash::UInt              # the sum of the hashes of the replacements, kept as they are added and taken away (the registry has hundreds, registered one at a time: its version is not made of all of them each time)
     noted::Dict{Any,Vector{Type}}       # the types that the program is said to have, by kind: `add_callback!` (the kind is the type of the value that is called with, the types those of the functions, see closures.jl) and `add_noted_types!` (a kind that is a `Symbol`, see noted.jl)
     version::Int                        # a hash of all of the above: see `registry_version`
 end
-Registry() = Registry(Type[], Type[], Any[], Tuple{Any,Any}[], Dict{SlotKey,Any}(), Set{SlotKey}(), Dict{Any,Vector{Type}}(), 0)
+Registry() = Registry(Type[], Type[], Any[], Tuple{Any,Any}[], Dict{SlotKey,Any}(), Set{SlotKey}(), Dict{Symbol,Dict{Any,Any}}(), UInt(0), Dict{Any,Vector{Type}}(), 0)
 
 const REGISTRY = Registry()
 
@@ -44,7 +46,8 @@ function registry_version(r::Registry)
     for ((kind, S, name), T) in r.fields; h += hash(type_hash(T), hash(type_hash(S), hash(name, hash(kind, UInt(5))))); end
     for (kind, S, name) in r.embedded; h += hash(type_hash(S), hash(name, hash(kind, UInt(6)))); end
     for (kind, types) in r.noted, T in types; h += hash(type_hash(T), hash(kind_hash(kind), UInt(7))); end
-    return hash(length(r.show) + length(r.family) + length(r.deepcopy) + length(r.returns) + length(r.fields) + length(r.embedded) + sum(length, values(r.noted); init = 0), h) % Int
+    h += r.replacement_hash
+    return hash(length(r.show) + length(r.family) + length(r.deepcopy) + length(r.returns) + length(r.fields) + length(r.embedded) + sum(length, values(r.noted); init = 0) + sum(length, values(r.replacements); init = 0), h) % Int
 end
 
 # (adds `x` to the list, if it is not there: and says whether it was added)
@@ -58,6 +61,33 @@ end
 register_types!(types) = (for T in types; register_new!(REGISTRY, REGISTRY.show, T); end; nothing)
 register_family!(types) = (for T in types; register_new!(REGISTRY, REGISTRY.family, T); end; nothing)
 register_deepcopy!(sig) = register_new!(REGISTRY, REGISTRY.deepcopy, sig)
+
+# Functions that a target does not have are replaced, in the programs for it, by others that are written in Julia: `replace_on_target!(where, f, g)` makes each call `f(args...)` in a program for
+# `where` (a system, `:wasm`; or `:cross`, any target that is not the host's; or `:replace`, a program that is made with `libraries = :replace`) the call `g(args...)`, which has a method for each form of call of `f`.
+# A package that gives them (`ext/StaticRuntimeLinearAlgebraExt.jl`: the functions of BLAS and LAPACK, and for a target that has no library to call, the error that says so) registers them when it is loaded.
+function replace_on_target!(where::Symbol, f, g)
+    table = get!(Dict{Any,Any}, REGISTRY.replacements, where)
+    old = get(table, f, nothing)
+    old === g && return nothing
+    old === nothing || (REGISTRY.replacement_hash -= replacement_hash(where, f, old))
+    table[f] = g
+    REGISTRY.replacement_hash += replacement_hash(where, f, g)
+    REGISTRY.version = registry_version(REGISTRY)
+    return nothing
+end
+
+# (by the names of the functions: the same in every process)
+replacement_hash(where::Symbol, f, g) = hash(string(f), hash(string(g), hash(where, UInt(8))))
+
+# (for the tests: what a target was given for `f` is taken away again)
+function remove_replacement!(where::Symbol, f)
+    table = get(REGISTRY.replacements, where, nothing)
+    (table === nothing || !haskey(table, f)) && return nothing
+    REGISTRY.replacement_hash -= replacement_hash(where, f, table[f])
+    delete!(table, f)
+    REGISTRY.version = registry_version(REGISTRY)
+    return nothing
+end
 
 # A statement of the type that a call gives replaces the one for the same signature
 function register_return!(sig, T)
@@ -117,6 +147,7 @@ struct Registered
     returns::Vector{Tuple{Any,Any}}
     fields::Dict{SlotKey,Any}
     embedded::Set{SlotKey}
+    replacements::Dict{Symbol,Dict{Any,Any}}
     noted::Dict{Any,Vector{Type}}
 end
 
@@ -125,6 +156,70 @@ function Registered(r::Registry = REGISTRY)
         unique!(copy(r.show)),
         unique!(copy(r.show)),
         copy(r.family), copy(r.returns), copy(r.fields), copy(r.embedded),
+        Dict{Symbol,Dict{Any,Any}}(k => copy(v) for (k, v) in r.replacements),
         Dict{Any,Vector{Type}}(k => copy(v) for (k, v) in r.noted)
     )
 end
+
+## What package extensions add methods to
+
+# Functions that package extensions add methods to: the interface of the Makie extension, declared here so that programs
+# and other extensions can call them.
+
+"""
+    StaticRuntime.prepare!(x)
+
+Make `x`, an object that is made before the program is compiled and is a constant of it (a `Makie.Scene`, a
+`ComputeGraph`), ready for the program: what its package keeps where the types are lost is made again with the types
+that it has now. The methods are in the extensions of the packages. Call it after the object is made and before
+compiling, and once: the object is changed.
+"""
+function prepare! end
+
+"""
+    StaticRuntime.typed_node(graph, key; inputs = nothing)
+
+A node of `graph` (a `ComputePipeline.ComputeGraph`, which `prepare!` was called on, and the graphs that it is connected
+with) that the program reads as `node[]`, with the types of what it depends on: what the package reads to resolve it
+(the edges and inputs that it comes from, and the references of their values) is of types that are not known where it is
+read, those of all the nodes of all the graphs. Call it before compiling, and keep it as a constant (`const POSITIONS =
+StaticRuntime.typed_node(plot.attributes, :positions)`). With `inputs`, the inputs that the program changes
+(`typed_input`s), only what depends on them is resolved when the node is read, and only that is compiled; a change of
+another input that the node depends on stops the program with an error that names it. The method is in the extension for
+Makie.
+"""
+function typed_node end
+
+"""
+    StaticRuntime.typed_input(graph, key)
+
+An input of `graph` (see `typed_node`) that the program sets as `input[] = value`, which is what
+`ComputePipeline.update!(graph; key = value)` does, with what the change reaches (the graphs that depend on the input,
+and the listeners of their changes) found before compiling. The value is of the type that the input has then. The method
+is in the extension for Makie.
+"""
+function typed_input end
+
+"""
+    drawing = StaticRuntime.typed_drawing(scene; inputs = (), screen_config...)
+
+A drawing of `scene` (a `Makie.Scene`, or a `Makie.Figure`, which is made ready as saving it does: the limits of its
+axes are those of what they show) with CairoMakie, that the program makes as `drawing(path)` (an image of the size of
+the scene, written to `path` as a PNG) or `drawing(screen)` (on a `CairoMakie.Screen` of the scene). The scene is drawn
+once when this is called, which adds to the graphs of its plots what drawing them needs, and they are then prepared
+(`prepare!`, which this calls: call it before this, or not at all); each plot is drawn with the types that it has. Call
+it before compiling, after the plots are made, and keep it as a constant. `inputs` are the inputs of the plots that the
+program changes (`typed_input`s, made before this): what is drawn is what the plots are when it is called, with those
+changes (see `typed_node`). Plots that are added afterwards are not drawn. The method is in the extension for
+CairoMakie.
+"""
+function typed_drawing end
+
+"""
+    add_deserialize_types!(types...)
+
+Add types to those that `Serialization.deserialize` of a program can give, besides the types that the program serializes
+(it finds those itself): for a stream that another program wrote, or a file. Call it before compiling. The method is in the
+extension for Serialization.
+"""
+function add_deserialize_types! end

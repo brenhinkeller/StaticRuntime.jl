@@ -6,15 +6,15 @@ using Glibc_jll, Pkg # (the extension of StaticCompiler that fetches the glibc o
 @testset "Output for the host's own target" begin
     # (what is made for a target that is not the host's has no vectors that only the host's CPU has, as the scalable ones of SVE)
     generic = StaticRuntime.generic_host_target()
-    @test generic.machine.cpu == "generic" && StaticRuntime.StaticCompiler.target_triple(generic) == StaticRuntime.StaticCompiler.target_triple(StaticRuntime.default_target())
+    @test generic.machine.cpu == "generic" && StaticRuntime.StaticCompiler.target_triple(generic) == StaticRuntime.default_target().triple
     main = StaticRuntime.make_main(() -> (println("hello"); 0))
     types = (Int, Ptr{Ptr{UInt8}})
-    host = StaticRuntime.StaticCompiler.target_triple(StaticRuntime.default_target())
-    ll = Base.invokelatest(compile_executable, main, types, mktempdir(), string(nameof(main)); target = host, output = :llvmir)
+    host = StaticRuntime.default_target().triple
+    ll = compile_executable(main, types, mktempdir(), string(nameof(main)); target = host, output = :llvmir)
     text = read(ll, String)
     @test LLVM.normalize(String(match(r"target triple = \"([^\"]+)\"", text)[1])) == LLVM.normalize(host)
     @test occursin(r"define i32 @main\(i32", text)
-    obj = Base.invokelatest(compile_executable, main, types, mktempdir(), string(nameof(main)); output = :object)
+    obj = compile_executable(main, types, mktempdir(), string(nameof(main)); output = :object)
     @test isfile(obj) && filesize(obj) > 1000
 end
 
@@ -38,20 +38,20 @@ end
         StaticRuntime.replace_on_target!(:cross, f, g)
         @test StaticRuntime.target_replacement(f) === nothing # (still: only for a program that is made for another target)
         @test StaticRuntime.Runtime.with_target(() -> StaticRuntime.target_replacement(f), :linux, :aarch64; cross = true) === g
-        delete!(StaticRuntime.TARGET_REPLACEMENTS[:cross], f)
+        StaticRuntime.remove_replacement!(:cross, f)
         @test StaticRuntime.Runtime.with_target(() -> StaticRuntime.target_replacement(f), :wasm, :wasm64) === g
         @test StaticRuntime.Runtime.with_target(() -> StaticRuntime.target_replacement(f), :linux, :aarch64) === nothing
         @test StaticRuntime.Runtime.with_target(() -> StaticRuntime.inference_key(StaticRuntime.Compilation(StaticRuntime.Settings())), :wasm, :wasm64) !=
               StaticRuntime.inference_key(StaticRuntime.Compilation(StaticRuntime.Settings()))
     finally
-        delete!(StaticRuntime.TARGET_REPLACEMENTS[:wasm], f); delete!(get(StaticRuntime.TARGET_REPLACEMENTS, :cross, Dict()), f)
+        StaticRuntime.remove_replacement!(:wasm, f); StaticRuntime.remove_replacement!(:cross, f)
     end
 end
 
 # `libraries` is `:replace` for a target that cannot load the libraries of the machine, and a replacement written in Julia comes before the error that says that there is none
 @testset "libraries is :replace where there is no library to load" begin
     SC = StaticRuntime.StaticCompiler
-    @test StaticRuntime.can_load_libraries(SC.StaticTarget())
+    @test StaticRuntime.can_load_libraries(StaticRuntime.default_target())
     @test !StaticRuntime.can_load_libraries(StaticRuntime.cross_target("wasm64-unknown-unknown"))
     @test !StaticRuntime.can_load_libraries(StaticRuntime.cross_target("aarch64-unknown-linux-gnu"))
     @test !StaticRuntime.can_load_libraries(StaticRuntime.cross_target(SC.target_triple(SC.StaticTarget()))) # (made for by retargeting, whichever machine)
@@ -64,57 +64,76 @@ end
         @test cross(() -> Base.ScopedValues.with(() -> StaticRuntime.target_replacement(f), StaticRuntime.REPLACE_LIBRARIES => true)) === real
         @test Base.ScopedValues.with(() -> StaticRuntime.target_replacement(f), StaticRuntime.REPLACE_LIBRARIES => true) === real # (also for a program of the host's: `libraries = :replace`)
     finally
-        delete!(StaticRuntime.TARGET_REPLACEMENTS[:cross], f); delete!(StaticRuntime.TARGET_REPLACEMENTS[:replace], f)
+        StaticRuntime.remove_replacement!(:cross, f); StaticRuntime.remove_replacement!(:replace, f)
     end
+end
+
+# `static_llvm_module` is given the hooks that a program is: the module is post-processed (the runtime is linked to it), and finalized, by the caller's `llvm_finalize` or the target's
+@testset "Hooks of static_llvm_module" begin
+    main = StaticRuntime.make_main(() -> 0)
+    types = Tuple{Int,Ptr{Ptr{UInt8}}}
+    finalized = Ref(0)
+    postprocessed = Ref(0)
+    # (`llvm_finalize` is called once, on the module that `llvm_postprocess` has made)
+    mod = static_llvm_module(main, types; llvm_postprocess = m -> (postprocessed[] += 1; nothing), llvm_finalize = m -> (finalized[] = postprocessed[]))
+    @test postprocessed[] == 1 && finalized[] == 1
+    # (and the host's own target has none of its own: the module is as it was)
+    finalized[] = 0
+    # (the module is of the active context, which the hooks of a target work in: on Windows, the host's own target has some)
+    StaticRuntime.StaticCompiler.GPUCompiler.JuliaContext() do ctx
+        mod = static_llvm_module(main, types)
+        LLVM.dispose(mod)
+    end
+    @test finalized[] == 0 && isempty(StaticRuntime.target_hooks(StaticRuntime.default_target())) == !Sys.iswindows()
 end
 
 # the module of the program is made for the target by LLVM operations (`finalize_module!`), which these check without a tool or a target: the names of the C library of the system, the setjmp of WebAssembly,
 # the standard streams and the top of the stack
-# `cross_target` is StaticCompiler's `StaticTarget`: made for by retargeting (the triple, the CPU and the features of the target), with the toolchain that links it
-@testset "A target is a StaticTarget" begin
+# `cross_target` is a `CrossTarget`, which has StaticCompiler's `StaticTarget` (`.static`): made for by retargeting (the triple, the CPU and the features of the target), with the toolchain that links it
+@testset "A target has a StaticTarget" begin
     SC = StaticRuntime.StaticCompiler
     linux = StaticRuntime.cross_target("aarch64-unknown-linux-gnu"; sysroot = "/some/root", cflags = `-lfoo`, cpu = "cortex-a72", features = "+neon")
-    @test linux isa SC.StaticTarget && SC.is_retargeted(linux) && SC.target_triple(linux) == "aarch64-unknown-linux-gnu"
+    @test linux isa StaticRuntime.CrossTarget{StaticRuntime.Linux} && SC.is_retargeted(linux.static) && linux.triple == "aarch64-unknown-linux-gnu" && linux.arch === :aarch64
     # a target that is made for by retargeting is a cross one for what the program finds where it runs, whichever machine: the host's own triple too (the libraries of BLAS are not where the host had them, on another machine of that system)
     host_triple = SC.target_triple(SC.StaticTarget())
     @test StaticRuntime.with_target_of(() -> StaticRuntime.Runtime.TARGET_CROSS[], StaticRuntime.cross_target(host_triple)) &&
-          !StaticRuntime.with_target_of(() -> StaticRuntime.Runtime.TARGET_CROSS[], SC.StaticTarget())
+          !StaticRuntime.with_target_of(() -> StaticRuntime.Runtime.TARGET_CROSS[], StaticRuntime.default_target())
     # which C library a program for Windows has, for what StaticTools has for its streams and `printf`: `msvcrt` for what `lld` links with MinGW-w64's, the UCRT where a toolchain gives it, and neither for the other systems
-    mingw = SC.StaticTarget("x86_64-w64-mingw32"; toolchain = SC.LLDToolchain(:mingw))
-    ucrt = SC.StaticTarget("x86_64-w64-mingw32"; toolchain = SC.LLDToolchain(:mingw; libs = ["mingw32", "mingwex", "ucrt", "kernel32"]))
+    mingw = StaticRuntime.Target(SC.StaticTarget("x86_64-w64-mingw32"; toolchain = SC.LLDToolchain(:mingw)))
+    ucrt = StaticRuntime.Target(SC.StaticTarget("x86_64-w64-mingw32"; toolchain = SC.LLDToolchain(:mingw; libs = ["mingw32", "mingwex", "ucrt", "kernel32"])))
     ucrt_of(t) = StaticRuntime.with_target_of(() -> StaticRuntime.Runtime.target_ucrt(), t)
     @test !ucrt_of(mingw) && ucrt_of(ucrt) && !ucrt_of(StaticRuntime.cross_target("x86_64-unknown-linux-gnu"))
     # (and the host's own target links with its own C compiler, with the builtins of the program where that one's are not right: Windows)
     own = StaticRuntime.resolve_target(host_triple)
-    @test SC.uses_builtins(SC.toolchain(own)) == Sys.iswindows()
-    @test linux.machine.cpu == "cortex-a72" && linux.machine.features == "+neon" && isnothing(linux.llc)
-    @test linux.toolchain isa SC.LLDToolchain && linux.toolchain.flavor === :gnu && linux.toolchain.sysroot == "/some/root" && occursin("-lfoo", string(linux.toolchain.flags)) # (`cflags` are the linker's flags)
+    @test SC.uses_builtins(SC.toolchain(own.static)) == Sys.iswindows()
+    @test linux.static.machine.cpu == "cortex-a72" && linux.static.machine.features == "+neon" && isnothing(linux.static.llc)
+    @test linux.static.toolchain isa SC.LLDToolchain && linux.static.toolchain.flavor === :gnu && linux.static.toolchain.sysroot == "/some/root" && occursin("-lfoo", string(linux.static.toolchain.flags)) # (`cflags` are the linker's flags)
     wasm = StaticRuntime.cross_target("wasm64-unknown-unknown"; cflags = `--max-memory=65536`)
-    @test wasm.toolchain isa SC.LLDToolchain && wasm.toolchain.flavor === :wasm && occursin("--max-memory=65536", string(wasm.toolchain.flags)) && occursin("stack-size", string(wasm.toolchain.flags))
-    @test wasm.machine.features == StaticRuntime.WASM_FEATURES # (the features that WebAssembly needs, if none are given)
-    @test StaticRuntime.cross_target("wasm64-unknown-unknown"; features = "+simd128").machine.features == "+simd128"
+    @test wasm.static.toolchain isa SC.LLDToolchain && wasm.static.toolchain.flavor === :wasm && occursin("--max-memory=65536", string(wasm.static.toolchain.flags)) && occursin("stack-size", string(wasm.static.toolchain.flags))
+    @test wasm.static.machine.features == StaticRuntime.default_features(StaticRuntime.WebAssembly()) # (the features that WebAssembly needs, if none are given)
+    @test StaticRuntime.cross_target("wasm64-unknown-unknown"; features = "+simd128").static.machine.features == "+simd128"
     mac = StaticRuntime.cross_target("x86_64-apple-macosx11.0.0"; sysroot = "/some/sdk", llc = "myllc")
     if Sys.isapple() && !isnothing(Sys.which("clang"))
-        @test mac.toolchain isa SC.CCToolchain && mac.toolchain.builtins && occursin("/some/sdk", string(mac.toolchain.cc)) && occursin("--target=x86_64-apple-macosx11.0.0", string(mac.toolchain.cc)) # (on a Mac: Apple's `clang` and linker)
-        @test StaticRuntime.small_flags(mac.toolchain, :macos) == `-Wl,-x -Wl,-no_data_const`
+        @test mac.static.toolchain isa SC.CCToolchain && mac.static.toolchain.builtins && occursin("/some/sdk", string(mac.static.toolchain.cc)) && occursin("--target=x86_64-apple-macosx11.0.0", string(mac.static.toolchain.cc)) # (on a Mac: Apple's `clang` and linker)
+        @test StaticRuntime.small_flags(mac) == `-Wl,-x -Wl,-no_data_const`
     else
-        @test mac.toolchain isa SC.LLDToolchain && mac.toolchain.flavor === :darwin && mac.toolchain.sysroot == "/some/sdk" # (anywhere else: `lld`, with an SDK)
-        @test StaticRuntime.small_flags(mac.toolchain, :macos) == `-x -no_data_const`
+        @test mac.static.toolchain isa SC.LLDToolchain && mac.static.toolchain.flavor === :darwin && mac.static.toolchain.sysroot == "/some/sdk" # (anywhere else: `lld`, with an SDK)
+        @test StaticRuntime.small_flags(mac) == `-x -no_data_const`
     end
-    @test StaticRuntime.cross_target("x86_64-apple-macosx11.0.0"; cc = "myclang", sysroot = "/some/sdk").toolchain isa SC.CCToolchain # (a `clang` that is given is used)
-    @test mac.llc == `myllc`
+    @test StaticRuntime.cross_target("x86_64-apple-macosx11.0.0"; cc = "myclang", sysroot = "/some/sdk").static.toolchain isa SC.CCToolchain # (a `clang` that is given is used)
+    @test mac.static.llc == `myllc`
     # (what is missing is said when the program is linked: the IR and the objects need neither the SDK nor the C library)
-    @test StaticRuntime.cross_target("aarch64-unknown-linux-gnu").toolchain isa StaticRuntime.NoLinker
+    @test StaticRuntime.cross_target("aarch64-unknown-linux-gnu").static.toolchain isa StaticRuntime.NoLinker
     for triple in ("aarch64-unknown-linux-gnu", "x86_64-pc-windows-msvc")
         t = StaticRuntime.cross_target(triple)
-        @test_throws ArgumentError SC.link(t.toolchain, t, ["a.o"], "a")
+        @test_throws ArgumentError SC.link(t.static.toolchain, t.static, ["a.o"], "a")
     end
     # the host's own triple is the host's target, and a `StaticTarget` of another system than the host's is made for by retargeting, with the toolchain that it has
     host = StaticRuntime.default_target()
-    @test StaticRuntime.resolve_target(string(first(split(StaticRuntime.StaticCompiler.target_triple(host), '-')), "-", Sys.isapple() ? "apple-macosx11.0.0" : "unknown-linux-gnu")) isa SC.StaticTarget
+    @test StaticRuntime.resolve_target(string(first(split(host.triple, '-')), "-", Sys.isapple() ? "apple-macosx11.0.0" : Sys.iswindows() ? "w64-mingw32" : "unknown-linux-gnu")) isa StaticRuntime.HostTarget
     other = SC.StaticTarget(Sys.isapple() ? "aarch64-unknown-linux-gnu" : "aarch64-apple-macosx11.0.0"; toolchain = SC.LLDToolchain(:gnu; sysroot = "/mine"))
     resolved = StaticRuntime.resolve_target(other)
-    @test StaticRuntime.is_cross(resolved) && resolved.toolchain.sysroot == "/mine" && !StaticRuntime.is_cross(host)
+    @test StaticRuntime.is_cross(resolved) && resolved.static.toolchain.sysroot == "/mine" && !StaticRuntime.is_cross(host)
     @test StaticRuntime.resolve_target(resolved) === resolved
 end
 
@@ -124,9 +143,9 @@ end
     code = "using StaticRuntime; try; StaticRuntime.cross_target(\"aarch64-unknown-linux-gnu\"; sysroot = :glibc); print(\"no error\"); catch e; print(e isa ArgumentError && occursin(\"Glibc_jll\", e.msg)); end"
     @test read(`$(Base.julia_cmd()) --startup-file=no --project=$(dirname(Base.active_project())) -e $code`, String) == "true"
     t = Base.invokelatest(() -> StaticRuntime.cross_target("aarch64-unknown-linux-gnu"; sysroot = :glibc))
-    sysroot = t.toolchain.sysroot # (the toolchain that links it has it)
-    @test t.toolchain isa StaticRuntime.StaticCompiler.LLDToolchain && sysroot isa String && isdir(sysroot) && isfile(joinpath(StaticRuntime.StaticCompiler.crt_directory(sysroot), "crt1.o"))
-    @test Base.invokelatest(() -> StaticRuntime.cross_target("aarch64-unknown-linux-gnu"; sysroot = "/some/root").toolchain.sysroot) == "/some/root"
+    sysroot = t.static.toolchain.sysroot # (the toolchain that links it has it)
+    @test t.static.toolchain isa StaticRuntime.StaticCompiler.LLDToolchain && sysroot isa String && isdir(sysroot) && isfile(joinpath(StaticRuntime.StaticCompiler.crt_directory(sysroot), "crt1.o"))
+    @test Base.invokelatest(() -> StaticRuntime.cross_target("aarch64-unknown-linux-gnu"; sysroot = "/some/root").static.toolchain.sysroot) == "/some/root"
 end
 
 # a link that fails for a function that the glibc has not says why it may (the glibc that is pinned can be older than the program needs)
@@ -166,19 +185,19 @@ end
     LLVM.@dispose ctx = LLVM.Context() begin
         # Linux: the names that its C library has
         m = parse_module("@__stdoutp = external global ptr\n@__stderrp = external global ptr\ndeclare i32 @sigsetjmp(ptr, i32)\ndefine ptr @f() {\n  %p = load ptr, ptr @__stdoutp\n  ret ptr %p\n}\n")
-        StaticRuntime.rename_system_symbols!(m, :linux)
+        StaticRuntime.rename_system_symbols!(m, StaticRuntime.Linux())
         text = string(m)
         @test occursin("@stdout", text) && occursin("@stderr", text) && occursin("@__sigsetjmp", text) && !occursin("__stdoutp", text) && !occursin(r"@sigsetjmp\b", text)
         LLVM.dispose(m)
         # macOS: the same the other way, for a program that was made on a host with Linux's names (`stdout`, and glibc's `__sigsetjmp`, which macOS has not: it has `sigsetjmp`)
         m = parse_module("@stdout = external global ptr\n@stderr = external global ptr\ndeclare i32 @__sigsetjmp(ptr, i32)\ndefine ptr @f() {\n  %p = load ptr, ptr @stdout\n  ret ptr %p\n}\n")
-        StaticRuntime.rename_system_symbols!(m, :macos)
+        StaticRuntime.rename_system_symbols!(m, StaticRuntime.MacOS())
         text = string(m)
         @test occursin("@__stdoutp", text) && occursin("@__stderrp", text) && occursin(r"@sigsetjmp\b", text) && !occursin(r"@(stdout|stderr)\b", text) && !occursin("@__sigsetjmp", text)
         LLVM.dispose(m)
         # (a name that is there already: the uses go to it)
         m = parse_module("@stdout = external global ptr\n@__stdoutp = external global ptr\ndefine ptr @f() {\n  %p = load ptr, ptr @__stdoutp\n  ret ptr %p\n}\n")
-        StaticRuntime.rename_system_symbols!(m, :linux)
+        StaticRuntime.rename_system_symbols!(m, StaticRuntime.Linux())
         @test count("@stdout", string(m)) == 2 && !occursin("__stdoutp", string(m))
         LLVM.dispose(m)
         # what StaticTools and Julia have on a Windows host: the streams of the UCRT, and `ijl_setjmp` for `try`
@@ -197,12 +216,12 @@ end
         end
         # the registers that the collector saves are by `_setjmp`, which the UCRT does not have: a program for it is given one that stores the callee-saved registers of Windows x64 and the stack pointer
         m = parse_module("declare i32 @_setjmp(ptr) returns_twice\ndefine i32 @f(ptr %b) {\n  %r = call i32 @_setjmp(ptr %b) returns_twice\n  ret i32 %r\n}\n")
-        StaticRuntime.define_windows_libc!(m, :ucrt)
+        StaticRuntime.define_windows_libc!(m, StaticRuntime.Windows{:ucrt}())
         @test !LLVM.isdeclaration(LLVM.functions(m)["_setjmp"]) && all(occursin(r, string(m)) for r in ("%rbx", "%r15", "%rsp", "{rcx}"))
         LLVM.verify(m)
         LLVM.dispose(m)
         m = parse_module("declare i32 @_setjmp(ptr) returns_twice\ndefine i32 @f(ptr %b) {\n  %r = call i32 @_setjmp(ptr %b) returns_twice\n  ret i32 %r\n}\n")
-        StaticRuntime.define_windows_libc!(m, :msvcrt) # (`msvcrt` has it: the program uses that)
+        StaticRuntime.define_windows_libc!(m, StaticRuntime.Windows{:msvcrt}()) # (`msvcrt` has it: the program uses that)
         @test LLVM.isdeclaration(LLVM.functions(m)["_setjmp"])
         LLVM.dispose(m)
         # BLAS in a program for Windows: the loader of it calls `dlopen` and `dlsym`, which are defined by `LoadLibraryExA` and `GetProcAddress` (what the loader of libraries has too), so none is left that Windows has not
@@ -227,10 +246,10 @@ end
         LLVM.dispose(m)
         # what the other system has and this has not is refused, as is what the host's packages chose for the host's system
         m = parse_module("declare ptr @_NSGetEnviron()\ndefine ptr @f() {\n  %p = call ptr @_NSGetEnviron()\n  ret ptr %p\n}\n")
-        @test_throws ArgumentError StaticRuntime.rename_system_symbols!(m, :linux)
+        @test_throws ArgumentError StaticRuntime.rename_system_symbols!(m, StaticRuntime.Linux())
         LLVM.dispose(m)
         m = parse_module("declare i64 @mmap(ptr, i64, i32, i32, i32, i64)\ndefine i64 @f() {\n  %p = call i64 @mmap(ptr null, i64 1, i32 1, i32 1, i32 1, i64 0)\n  ret i64 %p\n}\n")
-        @test_throws ArgumentError StaticRuntime.rename_system_symbols!(m, :wasm)
+        @test_throws ArgumentError StaticRuntime.rename_system_symbols!(m, StaticRuntime.WebAssembly())
         LLVM.dispose(m)
 
         # WebAssembly: `setjmp` and `longjmp` by those names, `setjmp` that takes the buffer only and returns twice (Linux's name too)
@@ -256,7 +275,7 @@ end
 @testset "what is refused" begin
     # (the IR of the host is refused by `StaticCompiler.retarget!`, which a program of the host's intrinsics for another architecture meets)
     let t = StaticRuntime.cross_target("x86_64-pc-windows-msvc")
-        @test_throws ArgumentError StaticRuntime.StaticCompiler.link(t.toolchain, t, ["a.o"], "a")
+        @test_throws ArgumentError StaticRuntime.StaticCompiler.link(t.static.toolchain, t.static, ["a.o"], "a")
     end
 end
 
@@ -274,4 +293,12 @@ end
     # (a drive letter and a separator is an absolute path of Windows, which `/` and `\` both are)
     @test SR.posix_isabspath("C:/x") && SR.posix_isabspath("c:\\x") && !SR.posix_isabspath("C:x") && !SR.posix_isabspath("1:/x") && !SR.posix_isabspath("x/C:/y")
     @test SR.posix_normpath("C:/a/../b") == "C:/b"
+end
+
+# A link that fails on Windows says how to find out whether the tools of the artifacts start (it is mostly the machine: a company computer that blocks them, or a library of theirs that is missing)
+@testset "A failed link for Windows says what to look at" begin
+    failed = ProcessFailedException(Base.Process[])
+    @test_logs (:warn, r"LLD_jll.*--version") StaticRuntime.link_failed(StaticRuntime.cross_target("x86_64-w64-mingw32"), failed)
+    cc = StaticRuntime.Target(StaticRuntime.StaticCompiler.StaticTarget("x86_64-w64-mingw32"; toolchain = StaticRuntime.StaticCompiler.CCToolchain(`clang`)))
+    @test_logs (:warn, r"Clang_jll.*--version") StaticRuntime.link_failed(cc, failed)
 end

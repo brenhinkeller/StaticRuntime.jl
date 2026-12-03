@@ -304,3 +304,12 @@ end
         @test occursin("color:falsefalsefalsefalse", read(setenv(Sys.islinux() ? `$script -qec $exe /dev/null` : `$script -q /dev/null $exe`, "TERM" => "dumb"), String))
     end
 end
+
+# The name of a module that is a constant when it is compiled (`@__MODULE__`, `Base`) is made then, as is what a module is in. The module itself is not printed: see `nameof` in dispatch.jl
+@testset "The names of modules" begin
+    check_cases([
+        "nameof"             => () -> (println(nameof(@__MODULE__)); println(nameof(Base)); length(string(nameof(@__MODULE__)))),
+        "parentmodule"       => () -> (println(nameof(parentmodule(ShowBox{Int}))); println(nameof(parentmodule(Base))); 0),
+        "in a message"       => () -> (println("module ", nameof(@__MODULE__), " of ", nameof(Base)); 0),
+    ])
+end

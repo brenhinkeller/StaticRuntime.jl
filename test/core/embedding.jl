@@ -5,6 +5,8 @@
 # them, and for a pointer into a string, that word is the string's length: which looks like a valid
 # tag for some lengths. Check that, for every length, the right object is found.
 
+mutable struct EmbedTagField; a::Int64; b::Int64; c::Int64; end
+
 @testset "Interior pointers" begin
     SC = StaticRuntime.StaticCompiler
     Runtime = StaticRuntime.Runtime
@@ -69,6 +71,18 @@
             got == expected || push!(failures, "Memory{UInt8} of length $len, offset $offset: got $got, expected $expected")
         end
     end
+    # and for a field of a struct that follows a number that is the tag of a builtin type (16 is one, and an `Int64` of 16 in a
+    # struct before a `Symbol` made one of the programs of the fuzzing read a null `Symbol`): the address of the field is in the
+    # struct, and not the start of an object of that type
+    objects = EmbedTagField[]
+    for tag in (16, 384) # (`Union{}` and `nothing`: the types that have one object, which no other address is. Other numbers that are tags of types are not told apart this way)
+        m = EmbedTagField(0, Int64(tag), 0)
+        push!(objects, m)
+        base = UInt(pointer_from_objref(m))
+        got = embedded(base + 16)
+        expected = ("static_object_" * string(base, base = 16), StaticRuntime.Runtime.EMBED_HEADER + 16)
+        got == expected || push!(failures, "a field after the number $tag: got $got, expected $expected")
+    end
     @test isempty(failures)
     isempty(failures) || println(join(first(failures, 10), "\n"), "\n... ", length(failures), " in total")
 end
@@ -79,7 +93,7 @@ end
     @eval const SHARED_COUNTER = Ref(0)
     @eval shared_inc() = (SHARED_COUNTER[] += 1; Int(SHARED_COUNTER[]))
     @eval shared_get() = Int(SHARED_COUNTER[])
-    lib = Base.invokelatest(compile_shlib, [(shared_inc, ()), (shared_get, ())], mktempdir())
+    lib = compile_shlib([(shared_inc, ()), (shared_get, ())], mktempdir())
     handle = dlopen(lib)
     try
         inc() = ccall(dlsym(handle, :shared_inc), Int, ())
@@ -99,7 +113,7 @@ end
     Runtime = StaticRuntime.Runtime
     embedded = Any[]
     main = StaticRuntime.make_main(() -> (println(42); 1))
-    mod = Base.invokelatest(static_llvm_module, main, Tuple{Int,Ptr{Ptr{UInt8}}}; llvm_postprocess = mod -> begin
+    mod = static_llvm_module(main, Tuple{Int,Ptr{Ptr{UInt8}}}; llvm_postprocess = mod -> begin
         Runtime.link_runtime!(mod; strict = true, allow = (), gc = false)
         for g in LLVM.globals(mod)
             m = match(r"^static_object_([0-9a-f]+)$", LLVM.name(g))

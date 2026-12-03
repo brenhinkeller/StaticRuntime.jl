@@ -147,8 +147,12 @@ function fma(a, b, c) {
   const S = (P << BigInt(pe - e)) + (C << BigInt(ce - e));
   return S === 0n ? a * b + c : roundedDouble(S, e);
 }
+const cMax = (a, b) => Number.isNaN(a) ? b : Number.isNaN(b) ? a : (a === 0 && b === 0 ? (Object.is(a, -0) ? b : a) : Math.max(a, b));
+const cMin = (a, b) => Number.isNaN(a) ? b : Number.isNaN(b) ? a : (a === 0 && b === 0 ? (Object.is(a, -0) ? a : b) : Math.min(a, b));
 const libm = {
   fma, fmaf: (a, b, c) => Math.fround(fma(a, b, c)),
+  // (C's `fmax` and `fmin` return the other when one is NaN, where `Math.max` and `Math.min` return NaN)
+  fmax: cMax, fmin: cMin, fdim: (a, b) => (Number.isNaN(a) || Number.isNaN(b)) ? NaN : (a > b ? a - b : 0), fmaxf: cMax, fminf: cMin,
   pow: Math.pow, fmod: (a, b) => a % b, sin: Math.sin, cos: Math.cos, tan: Math.tan, asin: Math.asin, acos: Math.acos, atan: Math.atan, atan2: Math.atan2,
   sinh: Math.sinh, cosh: Math.cosh, tanh: Math.tanh, exp: Math.exp, exp2: (x) => Math.pow(2, x), log: Math.log, log2: Math.log2, log10: Math.log10,
   cbrt: Math.cbrt, hypot: Math.hypot, expm1: Math.expm1, log1p: Math.log1p,

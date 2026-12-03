@@ -5,7 +5,7 @@
 
 # A slot declared `Type` (or `Type{<:Number}`) holds the types that the program stores in it, each known exactly
 # (`Type{Int}`): a read is a union of a few, which Julia splits calls over.
-type_value_parameter(@nospecialize(T)) = try Base.type_parameter(T) catch; nothing end # (it has none for a `Type{X}` whose `X` is a type with a free variable: `nothing`)
+type_value_parameter(@nospecialize(T)) = attempt(() -> Base.type_parameter(T)) # (it has none for a `Type{X}` whose `X` is a type with a free variable: `nothing`)
 
 exact_type_value(@nospecialize(T)) = (T isa Core.TypeEq || T isa Core.TypeEgal) && (p = type_value_parameter(T); p isa Type && !CC.has_free_typevars(p))
 

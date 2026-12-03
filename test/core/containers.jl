@@ -173,3 +173,19 @@ co_cmd_value(c::CoCurve) = c.x + c.y
         "a tuple"                        => () -> (t = (1, opaque(2)); v = [i for i in 1:opaque(2)]; w = [t..., v...]; sum(w) + 100 * Int(eltype(w) === Int)),
     ])
 end
+
+# `cat` and `mapslices` with the dimensions constants: Julia's own are compiled for any number, which a program can not have (`inference/dispatch.jl`, `mapslices_val`)
+@testset "Dimensions that are constants" begin
+    mat() = reshape(collect(1:opaque(12)), 3, 4)
+    check_cases([
+        "cat dims = 1"           => () -> (A = mat(); sum(cat(A, A; dims = 1)) + length(cat(A, A; dims = 1))),
+        "cat dims = 2"           => () -> (A = mat(); sum(cat(A, A, A; dims = 2)) + size(cat(A, A; dims = 2), 2)),
+        "cat dims = 3"           => () -> (A = mat(); size(cat(A, A; dims = 3), 3) + sum(cat(A, A; dims = 3))),
+        "cat dims = (1, 2)"      => () -> (A = [1 2; 3 opaque(4)]; sum(cat(A, A; dims = (1, 2)))),
+        "mapslices of a number"  => () -> (A = mat(); sum(mapslices(sum, A; dims = 1)) + sum(mapslices(maximum, A; dims = 2))),
+        "mapslices of an array"  => () -> (A = mat(); sum(mapslices(x -> x .* 2, A; dims = 2)) + sum(mapslices(reverse, A; dims = 1) .* A)),
+        "mapslices (1, 2)"       => () -> (A = mat(); sum(mapslices(x -> [sum(x)], A; dims = (1, 2)))),
+        "stack, selectdim"       => () -> (v = [[1, 2], [3, opaque(4)], [5, 6]]; sum(stack(v)) + size(stack(v; dims = 1), 1) + sum(selectdim(mat(), 2, 3))),
+        "reductions with dims"   => () -> (A = mat(); sum(mapreduce(abs2, +, A; dims = 2)) + sum(sum(A; dims = 1)) + sum(maximum(A; dims = 2))),
+    ])
+end

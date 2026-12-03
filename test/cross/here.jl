@@ -25,7 +25,7 @@ file_arch(arch) = arch == "x86_64" ? r"x86[-_]64" : r"arm64|aarch64"
                     main = StaticRuntime.make_main(f)
                     native = compile_executable(main, entry, mktempdir(), "native")
                     dir = mktempdir()
-                    crossed = Base.invokelatest(compile_executable, main, entry, dir, "exe"; target)
+                    crossed = compile_executable(main, entry, dir, "exe"; target)
                     command = triple_system(triple) == "wasm" ? `$(node_command()) $(joinpath(dir, "exe.mjs"))` : `$crossed`
                     if runs_here(triple)
                         @test run_program(command) == run_program(`$native`)

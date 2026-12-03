@@ -39,7 +39,7 @@ assert_message(n::Int) = (@assert n > 0 "n = $n is not positive"; n + 1)
 @testset "@assert with a message" begin
     @test static_result(() -> assert_message(opaque(3))) == 4
     main = StaticRuntime.make_main(() -> (try; assert_message(opaque(-5)); catch e; e isa AssertionError ? length(e.msg) : -1; end))
-    exe = Base.invokelatest(compile_executable, main, (Int, Ptr{Ptr{UInt8}}), mktempdir(), string(nameof(main)))
+    exe = compile_executable(main, (Int, Ptr{Ptr{UInt8}}), mktempdir(), string(nameof(main)))
     @test parse(Int, readchomp(`$exe`)) == length("n = -5 is not positive")
 end
 
@@ -95,4 +95,25 @@ end
     expected = try parse(Int, "x") catch e; sprint(showerror, e) end * "\n" * sprint(showerror, ErrorException("boom 2")) * "\n"
     @test err == expected
     @test code == 1
+end
+
+# The fields of a caught exception are read as those of any other value of the type `Any` (`e.msg` is `getproperty(e, :msg)`), with no check of the type first. (This was not so after the calls that a caught exception is
+# given to were limited to those that say what it is: `getproperty` was not one of them, and `e.msg` stopped with "no method matching `getproperty`".)
+@noinline caught_thrower(n::Int) = n > 0 ? error("boom ", n) : 0
+@testset "The fields of a caught exception" begin
+    check_cases([
+        "e.msg"              => () -> (try; caught_thrower(opaque(2)); catch e; length(e.msg); end),
+        "interpolated e.msg" => () -> (try; caught_thrower(opaque(2)); catch e; length("caught: $(e.msg)"); end),
+        "e.msg and isa"      => () -> (try; caught_thrower(opaque(2)); catch e; e isa ErrorException ? length(e.msg) : -1; end),
+    ])
+end
+
+# A program has no backtraces: the ones that are asked for are empty, and what is made of them compiles (`catch_backtrace()`, `stacktrace`, `showerror` with a backtrace)
+@testset "Backtraces are empty" begin
+    check_cases([
+        "catch_backtrace"    => () -> (try; error(opaque("x")); catch; length(catch_backtrace()) >= 0 ? 1 : 0; end),
+        "backtrace"          => () -> (length(backtrace()) >= 0 ? 1 : 0) + opaque(0),
+        "current_exceptions" => () -> (try; error(opaque("x")); catch; length(current_exceptions()) >= 0 ? 1 : 0; end),
+        "stacktrace"         => () -> (try; error(opaque("x")); catch; length(stacktrace(catch_backtrace())) >= 0 ? 1 : 0; end),
+    ])
 end

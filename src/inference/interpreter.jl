@@ -8,8 +8,6 @@
 # and behaves the same; `OverridesInterpreter` is the interpreter with it, and every hook in `src/inference` is a method
 # for that type.
 
-const CC = Base.Compiler
-
 # The most concrete subtypes of an abstract type that are listed and dispatched over.
 const DISPATCH_LIMIT = Ref(16)
 

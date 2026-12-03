@@ -195,7 +195,7 @@ end
 function typed_plot(plot::Plot, inputs)
     names, nodes = Symbol[], Any[]
     for key in keys(plot.attributes.outputs)
-        node = try StaticRuntime.typed_node(plot.attributes, key; inputs) catch; nothing end
+        node = StaticRuntime.attempt(() -> StaticRuntime.typed_node(plot.attributes, key; inputs))
         node === nothing && continue
         push!(names, key)
         push!(nodes, node)

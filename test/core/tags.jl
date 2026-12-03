@@ -1,4 +1,4 @@
-# Type tags, `isa` on boxed values and on constants, and the lowering of the `switch`es on tags (src/llvm/tags.jl,
+# Type tags, `isa` on boxed values and on constants, and the lowering of the `switch`es on tags (src/llvm.jl,
 # src/runtime/constants.jl). These are what depends most on how the Julia version lays out objects and generates code, so
 # they are the tests to look at first when a new version of Julia breaks something.
 
@@ -171,7 +171,7 @@ end
     ir(f) = (main = StaticRuntime.make_main(f);
              GPUCompiler = StaticRuntime.StaticCompiler.GPUCompiler;
              GPUCompiler.JuliaContext() do ctx
-                 mod = Base.invokelatest(static_llvm_module, main, Tuple{Int,Ptr{Ptr{UInt8}}})
+                 mod = static_llvm_module(main, Tuple{Int,Ptr{Ptr{UInt8}}})
                  text = string(mod)
                  LLVM.dispose(mod)
                  text

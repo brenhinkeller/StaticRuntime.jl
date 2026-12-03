@@ -6,7 +6,7 @@
 
 1. **Inference, in passes** (`src/inference/passes.jl`). Julia's type inference runs on the program with our interpreter, whose hooks resolve what Julia would leave to the runtime: calls on abstract types and on `Any` (split over the types that values can have), calls of functions that are not known, reads of slots of abstract types, boxes of closures, constant objects. After each inference, analyses look at the code that the program reaches and record what it stores, what functions it makes, and what objects it writes. If a pass finds something that it was not made with (a new function type, different slot types, ...), another pass is made with it, until nothing changes. Later passes reuse what earlier passes inferred, except for methods whose answers changed (`src/inference/passes.jl`).
 2. **Optimization.** Julia's optimizer runs, with our rewrites before and after it (`src/inference/optimize.jl`): replaced calls are written into the code (see below), reads of slots are checked, and constructs that a binary can not run are rewritten.
-3. **Code generation.** GPUCompiler and LLVM generate the code, with our LLVM passes (`src/llvm/`): type tags on the objects that the program allocates, and the vectorizers.
+3. **Code generation.** GPUCompiler and LLVM generate the code, with our LLVM passes (`src/llvm.jl`): type tags on the objects that the program allocates, and the vectorizers.
 4. **Linking.** The runtime is linked into the module (`src/runtime/`): the allocator and the collector, the functions of the runtime that the code calls, and the constants that the code refers to, copied into the binary. By default, whatever still needs the Julia runtime is refused.
 
 Nothing of a compilation is left for the next one: what it inferred is removed when it ends.
@@ -127,6 +127,8 @@ What is read from a container or a field of the type `Any` is first given the ty
 ```julia
 add_dispatch_candidates!(Tuple{Int,Float64})   # before compiling
 ```
+
+For the instances of a parametric type that a value of that type (and not of `Any`) can have, and that can't be listed (`Dates.DatePart{'y'}`, `Dates.DatePart{'m'}`, ... for an argument of `Dates.DatePart`), [`add_family_candidates!`](@ref) registers them for calls on that type only, so that they are not added to every call on `Any`. It is experimental (nothing in StaticRuntime uses it now) and may be removed in a future version.
 
 A value of a type that is not registered and not otherwise inferred **aborts the program when it reaches such a call**, with a message that says which call (`MethodError: no method matches the types of the arguments of a call of f`), because it is not known when compiling which types the values of an `Any` can have. So compiling says, once for what it did this way, what was resolved over the registered types, in a debug message (set `JULIA_DEBUG=StaticRuntime` to see it). Calls on values whose types are all registered are as fast as any other call: it is a few comparisons of the type tag. A binary that does not have such a call is not bigger for the list.
 

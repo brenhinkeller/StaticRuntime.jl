@@ -112,9 +112,10 @@ DynamicSite(function_name, signature, frames, path, methods) = DynamicSite(funct
 # (the definition of the method of a subprogram of the debug information, as `DynamicSite.methods` has it)
 function subprogram_method(@nospecialize(sp))
     sp === nothing && return nothing
-    name = try first(split(LLVM.name(sp), ';')) catch; return nothing end
-    file = try (fl = LLVM.file(sp); fl === nothing ? "" : basename(LLVM.filename(fl))) catch; "" end
-    line = try Int(LLVM.line(sp)) catch; 0 end
+    name = attempt(() -> first(split(LLVM.name(sp), ';')))
+    name === nothing && return nothing
+    file = attempt(() -> (fl = LLVM.file(sp); fl === nothing ? "" : basename(LLVM.filename(fl))), "")
+    line = attempt(() -> Int(LLVM.line(sp)), 0)
     return (String(name), String(file), line)
 end
 
@@ -122,15 +123,15 @@ end
 function site_methods(inst::LLVM.Instruction, path::Vector{String}, fns)
     found = Tuple{String,String,Int}[]
     add(m) = (m === nothing || m in found || push!(found, m); nothing)
-    loc = try LLVM.debug_location(inst) catch; nothing end
+    loc = attempt(() -> LLVM.debug_location(inst))
     depth = 0
     while loc !== nothing && depth < 16
-        add(subprogram_method(try LLVM.scope(loc) catch; nothing end))
-        loc = try LLVM.inlined_at(loc) catch; nothing end
+        add(subprogram_method(attempt(() -> LLVM.scope(loc))))
+        loc = attempt(() -> LLVM.inlined_at(loc))
         depth += 1
     end
     for name in path
-        haskey(fns, name) && add(subprogram_method(try LLVM.subprogram(fns[name]) catch; nothing end))
+        haskey(fns, name) && add(subprogram_method(attempt(() -> LLVM.subprogram(fns[name]))))
     end
     return found
 end
@@ -138,19 +139,19 @@ end
 # "file.jl:12 in `name`", for the debug location of an instruction and the places that it was inlined into
 function debug_frames(inst::LLVM.Instruction)
     frames = String[]
-    loc = try LLVM.debug_location(inst) catch; nothing end
+    loc = attempt(() -> LLVM.debug_location(inst))
     depth = 0
     while loc !== nothing && depth < 8
-        line = try Int(LLVM.line(loc)) catch; 0 end
-        scope = try LLVM.scope(loc) catch; nothing end
-        name = scope === nothing ? nothing : try first(split(LLVM.name(scope), ';')) catch; nothing end
-        file = scope === nothing ? nothing : try
+        line = attempt(() -> Int(LLVM.line(loc)), 0)
+        scope = attempt(() -> LLVM.scope(loc))
+        name = scope === nothing ? nothing : attempt(() -> first(split(LLVM.name(scope), ';')))
+        file = scope === nothing ? nothing : attempt() do
             f = LLVM.file(scope)
             f === nothing ? nothing : basename(LLVM.filename(f))
-        catch; nothing end
+        end
         file === nothing && name === nothing && line == 0 && break
         push!(frames, string(file === nothing ? "?" : file, ":", line, name === nothing ? "" : string(" in `", name, "`")))
-        loc = try LLVM.inlined_at(loc) catch; nothing end
+        loc = attempt(() -> LLVM.inlined_at(loc))
         depth += 1
     end
     return frames

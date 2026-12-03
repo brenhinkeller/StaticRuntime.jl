@@ -206,3 +206,77 @@ end
 end
 
 @device_override Base.Dict(ps::Pair...) = static_dict_pairs(ps)
+
+# `mapslices(f, A; dims = 1)` with the dimensions constants: Base's is compiled for any number, where which dimensions are sliced is not known when it is compiled, the
+# index of a slice is a tuple of `Colon`s and numbers of unknown positions, and what it makes of that needs the runtime. This is it with the dimensions in the type
+# (`Val`), so that they are constants of the code (see `Core.kwcall` of `mapslices` in `inference/dispatch.jl`). It is Base's, as of Julia 1.14.
+function mapslices_val(::Val{D}, f, A::AbstractArray) where {D}
+    dims = D
+    isempty(dims) && return map(f, A)
+    for d in dims
+        d isa Integer || throw(ArgumentError("mapslices: dimension must be an integer, got $d"))
+        d >= 1 || throw(ArgumentError("mapslices: dimension must be ≥ 1, got $d"))
+        d > ndims(A) && throw(ArgumentError("mapslices does not accept dimensions > ndims(A) = $(ndims(A)), got $d"))
+    end
+    dim_mask = ntuple(d -> d in dims, ndims(A))
+    idx1 = ntuple(d -> d in dims ? (:) : firstindex(A, d), ndims(A))
+    Aslice = A[idx1...]
+    r1 = f(Aslice)
+    res1 = if r1 isa AbstractArray && ndims(r1) > 0
+        n = sum(dim_mask)
+        if ndims(r1) > n && any(ntuple(d -> size(r1, d + n) > 1, ndims(r1) - n))
+            s = size(r1)[1:n]
+            throw(DimensionMismatch("mapslices cannot assign slice f(x) of size $(size(r1)) into output of size $s"))
+        end
+        r1
+    else
+        _res1 = similar(Aslice, typeof(r1), Base.reduced_indices(Aslice, 1:ndims(Aslice)))
+        _res1[begin] = r1
+        _res1
+    end
+    din = Ref(0)
+    Rsize = ntuple(ndims(A)) do d
+        if d in dims
+            axes(res1, din[] += 1)
+        else
+            axes(A, d)
+        end
+    end
+    R = similar(res1, Rsize)
+    itershape = ntuple(d -> d in dims ? Base.OneTo(1) : axes(A, d), ndims(A))
+    indices = Iterators.drop(CartesianIndices(itershape), 1)
+    ridx = ntuple(d -> d in dims ? Base.Slice(axes(R, d)) : firstindex(A, d), ndims(A))
+    Base.concatenate_setindex!(R, res1, ridx...)
+    safe_for_reuse = isa(Aslice, StridedArray) &&
+                     (isa(r1, Number) || (isa(r1, AbstractArray) && eltype(r1) <: Number))
+    inner_mapslices_val!(Val(D), R, indices, f, A, Aslice, safe_for_reuse)
+    return R
+end
+
+# (Base's `_inner_mapslices!`, which has the mask of the dimensions as an argument: a tuple of `Bool`s that is not known when it is compiled, and what the indices that it makes of it
+# are of types that are not either. Here it is made from the dimensions in the type)
+function inner_mapslices_val!(::Val{D}, R, indices, f, A, Aslice, safe_for_reuse) where {D}
+    dims = D
+    dim_mask = ntuple(d -> d in dims, ndims(A))
+    must_extend = any(dim_mask .& (size(R) .> 1))
+    if safe_for_reuse
+        for I in indices
+            idx = ifelse.(dim_mask, Base.Slice.(axes(A)), Tuple(I))
+            Base._unsafe_getindex!(Aslice, A, idx...)
+            r = f(Aslice)
+            if r isa AbstractArray || must_extend
+                ridx = ifelse.(dim_mask, Base.Slice.(axes(R)), Tuple(I))
+                Base.concatenate_setindex!(R, r, ridx...)
+            else
+                ridx = ifelse.(dim_mask, first.(axes(R)), Tuple(I))
+                R[ridx...] = r
+            end
+        end
+    else
+        for I in indices
+            idx = ifelse.(dim_mask, Base.Slice.(axes(A)), Tuple(I))
+            ridx = ifelse.(dim_mask, Base.Slice.(axes(R)), Tuple(I))
+            Base.concatenate_setindex!(R, f(A[idx...]), ridx...)
+        end
+    end
+end

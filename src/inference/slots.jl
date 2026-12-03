@@ -834,23 +834,6 @@ function note_slots_in!(c::Compilation, @nospecialize(x))
     return
 end
 
-# The operands of a statement that can be constants: those of a call (the function too: a closure has what it captured),
-# and what a `return`, a `φ` or a `π` has, which is where a function that is not inlined gives a container that is a
-# constant (`f() = TABLE`); a statement that is only a constant (a global, a `QuoteNode`, an object) is its own operand.
-function statement_operands(st)
-    if st isa Expr
-        st.head === :foreigncall && return ()
-        skip = st.head === :call ? 1 : st.head === :invoke ? 2 : st.head === :new ? 2 : 1
-        return (st.args[i] for i in skip:length(st.args))
-    end
-    st isa Core.ReturnNode && return isdefined(st, :val) ? (st.val,) : ()
-    st isa Core.PiNode && return (st.val,)
-    st isa Core.UpsilonNode && return isdefined(st, :val) ? (st.val,) : ()
-    (st isa Core.PhiNode || st isa Core.PhiCNode) && return (st.values[i] for i in eachindex(st.values) if isassigned(st.values, i))
-    st isa Union{Core.GotoNode,Core.GotoIfNot,Core.EnterNode,Core.SlotNumber,Core.NewvarNode,LineNumberNode,Core.SSAValue,Core.Argument,Nothing} && return ()
-    return (st,)
-end
-
 # the value that a constant operand stands for, or `nothing`
 function constant_operand(a)
     a isa GlobalRef && return isdefined(a.mod, a.name) && isconst(a.mod, a.name) ? getglobal(a.mod, a.name) : nothing
@@ -871,7 +854,7 @@ const PLAIN_CONSTANTS = Union{Bool,Int8,Int16,Int32,Int64,Int128,UInt8,UInt16,UI
     return
 end
 
-# (the loops over the statements are written out, not made of `statement_operands`, which makes a generator for each: this is made for every method that is
+# (the loops over the statements are written out, and not made of a generator of the operands of each: this is made for every method that is
 # inferred, in each pass, and what the optimizer folded into the code is looked at again after it is inlined)
 function note_slots_in_constants!(c::Compilation, code)
     for st in code

@@ -35,21 +35,43 @@ using Libdl
     end
 
     @testset "Regex" begin
-        check_cases([
-            "match"         => () -> (m = match(r"b+", s("aabbb")); m === nothing ? 0 : length(m.match)),
-            "no match"      => () -> match(r"z", s("aabbb")) === nothing ? 1 : 0,
-            "occursin"      => () -> Int(occursin(r"^a+b", s("aabbb"))),
-            "captures"      => () -> (m = match(r"(\d+)-(\d+)", s("tel 555-1234 x")); m === nothing ? 0 : parse(Int, m[1]) + parse(Int, m[2])),
-            "named, string" => () -> (m = match(r"(?<k>[a-z]+)=(?<v>\d+)", s("key=42")); m === nothing ? 0 : parse(Int, m["v"])),
-            "named, symbol" => () -> (m = match(r"(?<k>[a-z]+)=(?<v>\d+)", s("key=42")); m === nothing ? 0 : parse(Int, m[:v])),
-            "replace"       => () -> length(replace(s("a1b22c333"), r"\d+" => "#")),
-            "eachmatch"     => () -> count(_ -> true, eachmatch(r"\w+", s("one two three"))),
-            "split"         => () -> length(split(s("a, b,c ,d"), r"\s*,\s*")),
+        check_cases([common_regex_cases(s)...,
             "made at run time" => () -> (m = match(Regex(s("x+y")), s("axxy")); m === nothing ? 0 : m.offset),
-            "startswith"    => () -> Int(startswith(s("abc"), r"ab")),
-            "unicode"       => () -> (m = match(r"é+", s("caféé!")); m === nothing ? 0 : length(m.match)),
-            "caseless"      => () -> Int(occursin(r"HELLO"i, s("say hello"))),
         ])
+    end
+
+    # The functions of the C library that are called by name (`ccall(:abs, ...)`): the ones that a program is likely to call are linked to, and others are looked up when the program runs, which it can not do
+    Sys.iswindows() || @testset "ccall of the C library by name" begin
+        check_cases([
+            "abs, labs"        => @opaque(() -> Int(ccall(:abs, Cint, (Cint,), -3)) + Int(ccall(:labs, Clong, (Clong,), -40))),
+            "toupper, tolower" => @opaque(() -> Int(ccall(:toupper, Cint, (Cint,), Int('a'))) + Int(ccall(:tolower, Cint, (Cint,), Int('Z')))),
+            "isdigit, isalpha" => @opaque(() -> Int(ccall(:isdigit, Cint, (Cint,), Int('7')) != 0) + 2 * Int(ccall(:isalpha, Cint, (Cint,), Int('7')) != 0)),
+            "strcasecmp"       => @opaque(() -> Int(ccall(:strcasecmp, Cint, (Cstring, Cstring), "AbC", "aBc"))),
+            "strcpy, strlen"   => @opaque(() -> (buf = zeros(UInt8, 16); ccall(:strcpy, Ptr{UInt8}, (Ptr{UInt8}, Cstring), buf, "hello"); Int(ccall(:strlen, Csize_t, (Ptr{UInt8},), buf)))),
+            "atoi"             => @opaque(() -> Int(ccall(:atoi, Cint, (Cstring,), "42"))),
+            "libm, more"       => @opaque(() -> Int(ccall(:ilogb, Cint, (Cdouble,), 8.0)) + Int(ccall(:lrint, Clong, (Cdouble,), 2.6)) + Int(ccall(:fdim, Cdouble, (Cdouble, Cdouble), 5.0, 2.0)) +
+                                           Int(ccall(:scalbn, Cdouble, (Cdouble, Cint), 1.5, 3)) + Int(ccall(:nextafter, Cdouble, (Cdouble, Cdouble), 1.0, 2.0) > 1.0)),
+            "libm, Float32"    => @opaque(() -> Int(round(100 * ccall(:erff, Cfloat, (Cfloat,), 0.5f0))) + Int(ccall(:fmaf, Cfloat, (Cfloat, Cfloat, Cfloat), 2f0, 3f0, 1f0))),
+            "difftime, clock"  => @opaque(() -> Int(ccall(:difftime, Cdouble, (Clong, Clong), 10, 4)) + Int(ccall(:clock, Clong, ()) >= 0)),
+            "strndup"          => @opaque(() -> (p = ccall(:strndup, Ptr{UInt8}, (Cstring, Csize_t), "hello", 3); n = Int(ccall(:strlen, Csize_t, (Ptr{UInt8},), p)); ccall(:free, Cvoid, (Ptr{UInt8},), p); n)),
+            "snprintf"         => @opaque(() -> (b = zeros(UInt8, 32); ccall(:snprintf, Cint, (Ptr{UInt8}, Csize_t, Cstring, Cint...), b, 32, "%d", 42); Int(b[1]) + Int(b[2]))),
+            "a name that no list has" => @opaque(() -> Int(ccall(:ffs, Cint, (Cint,), 8))), # (the linker resolves it, as it does for C)
+            "dup, close"       => @opaque(() -> (fd = ccall(:dup, Cint, (Cint,), 1); r = Int(fd > 2); ccall(:close, Cint, (Cint,), fd); r)),
+        ])
+    end
+
+    # a name that nothing has is an error of the linker, as in C, and not a program that aborts when it is run
+    Sys.iswindows() || @testset "A name that the linker does not find" begin
+        # (what the linker says is for the terminal, and is the error that the test is for: it is not shown)
+        err = redirect_stderr(devnull) do
+            try
+                compile_executable(@opaque(() -> Int(ccall(:definitely_not_a_function_xyz, Cint, ()))), (), mktempdir(), "p")
+                nothing
+            catch e
+                e
+            end
+        end
+        @test err isa Base.ProcessFailedException # (the linker says which name, as it does for C)
     end
 
     @testset "A Symbol as a C string is the Symbol in the program" begin
@@ -79,7 +101,7 @@ using Libdl
         function run_compiled(f; kwargs...)
             main = StaticRuntime.make_main(f)
             out = mktempdir()
-            exe = Base.invokelatest(compile_executable, main, (Int, Ptr{Ptr{UInt8}}), out, string(nameof(main)); kwargs...)
+            exe = compile_executable(main, (Int, Ptr{Ptr{UInt8}}), out, string(nameof(main)); kwargs...)
             return out, exe
         end
 
@@ -143,7 +165,7 @@ const TEST_LIBM = Libdl.LazyLibrary(Base.libm_name)
     # another library: loaded when the program runs, from the path that it had when compiling
     if Libdl.dlopen("libmpfr", throw_error = false) !== nothing
         main = StaticRuntime.make_main(() -> (length(mpfr_version())))
-        exe = Base.invokelatest(compile_executable, main, (Int, Ptr{Ptr{UInt8}}), mktempdir(), string(nameof(main)))
+        exe = compile_executable(main, (Int, Ptr{Ptr{UInt8}}), mktempdir(), string(nameof(main)))
         @test parse(Int, readchomp(`$exe`)) == length(mpfr_version())
     else
         @info "Skipping the test of another library: libmpfr is not found"

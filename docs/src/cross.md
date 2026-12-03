@@ -7,7 +7,7 @@ using StaticRuntime
 compile_executable(main, (Vector{String},), "build", "hello"; target = "x86_64-apple-macosx11.0.0")
 ```
 
-`target` is a triple, or [`cross_target`](@ref)`(triple; ...)`, which also says how the machine code is made and how it is linked. It is a `StaticTarget` of StaticCompiler.jl: made for by retargeting (`target.machine` has the triple, the CPU and the features, and `target.llc` the `llc` if one is given), with the toolchain that links it (`target.toolchain`: the `lld` of Julia for Linux and WebAssembly, `clang` with the SDK for macOS). What is missing for the link (the SDK, the C library) is said when the program is linked, so `output = :llvmir` and `output = :object` need neither. A triple that is the architecture and the system of the host is the host's, and nothing is different.
+`target` is a triple, or [`cross_target`](@ref)`(triple; ...)`, which also says how the machine code is made and how it is linked. It is a `CrossTarget{System}` (`System` is `MacOS`, `Linux`, `Windows` or `WebAssembly`, which is what the code that differs between systems chooses by), with the triple and the architecture, and the `StaticTarget` of StaticCompiler.jl in `target.static`: made for by retargeting (`target.static.machine` has the triple, the CPU and the features, and `target.static.llc` the `llc` if one is given), with the toolchain that links it (`target.static.toolchain`: the `lld` of Julia for Linux and WebAssembly, `clang` with the SDK for macOS). What is missing for the link (the SDK, the C library) is said when the program is linked, so `output = :llvmir` and `output = :object` need neither. A triple that is the architecture and the system of the host is the host's, and nothing is different.
 
 ## How it is made
 
@@ -90,7 +90,7 @@ MSVC (`x86_64-pc-windows-msvc`) is refused. The architecture is x86-64 (the code
 * **The paths are POSIX ones**, whatever the host is: `joinpath("/tmp", "a")` is `/tmp/a` (Windows takes `/` as well as `\\`, and a path that starts with a drive letter and a separator is absolute). Base chooses the separator and the meaning of a drive when it is compiled, for the host's system; on a Windows host `src/overrides/paths.jl` gives a program the paths that Base has on the other hosts, so a program for Linux or WebAssembly that is made on Windows joins its paths as one made anywhere else does.
 
 **What it has not, yet:** pipes between commands (`pipeline(a, b)`), links (`symlink` and `readlink` need a privilege), loading libraries when the program runs, `mmap`, locks, ownership and permissions other than whether a file can be written, and paths that are longer than 260
-characters (they need the prefix `\\?\`). A program that uses them is refused when it is made, with the functions that it uses (`ONLY_POSIX` in `src/cross.jl`). Shared libraries (`compile_shlib`) are not made for Windows. The code page of the console is not
+characters (they need the prefix `\\?\`). A program that uses them is refused when it is made, with the functions that it uses (`unavailable(::Windows)` in `src/cross.jl`). Shared libraries (`compile_shlib`) are not made for Windows. The code page of the console is not
 changed: text that is not ASCII is written as UTF-8, which a console shows as it is set to.
 
 **What has been checked.** The programs are made, linked (against the libraries of MinGW-w64, so every function that they call is one that the libraries have) and, on a Mac, the IR and the code that LLVM makes for the exceptions are looked at; the tests
@@ -103,7 +103,7 @@ A program for Windows is linked with MinGW-w64's `msvcrt` (the `LLDToolchain(:mi
 in a C compiler driver by asking it (`clang -print-file-name=libucrt.a`), and an `LLDToolchain` has it if `"ucrt"` is in its `libs`. The two have the standard streams differently (`__iob_func()[i]` and `__acrt_iob_func(i)`) and `printf` is inline in the
 headers of the universal one, so the program is given what its C library has not: the streams, and `printf` and `fprintf` over `__stdio_common_vfprintf`. The program for `msvcrt` is the one that is tested; the other is made the same way, and not run yet.
 
-On a Windows host, the host's own target is made by `StaticCompiler`'s default: the IR is given to the host's `clang` (`Clang_jll`), which links it. `target = cross_target("x86_64-w64-mingw32")`, or `StaticTarget(...; toolchain = LLDToolchain(:mingw))`, makes it with `lld` and the libraries of `Mingw_jll`, as it is made on every other host.
+On a Windows host, the host's own target is made as a program for `x86_64-w64-mingw32` is on any host: the code is linked by `lld` with the libraries of `Mingw_jll` (`msvcrt`). It was linked by the host's `clang` (`Clang_jll`), which links MinGW's libgcc, whose `Float16` conversions pass the value in a register of another kind than the code generator does and gave wrong answers (the program defines its own, but as weak symbols). A `StaticTarget` that is given a toolchain is as it was given.
 
 ## WebAssembly
 

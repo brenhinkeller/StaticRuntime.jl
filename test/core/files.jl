@@ -69,7 +69,7 @@
         end
         read(path, String)
     end
-    exe = Base.invokelatest(compile_executable, file_main, (Vector{String},), mktempdir())
+    exe = compile_executable(file_main, (Vector{String},), mktempdir())
     @test read(`$exe $exe_dir`, String) == expected
     # and the files written are the same ones
     @test read(joinpath(host_dir, "demo.txt"), String) == read(joinpath(exe_dir, "demo.txt"), String)
@@ -113,7 +113,7 @@ end
         println("rest: ", length(rest), " ", isempty(rest) ? "" : rest[end])
         return 0
     end
-    exe = Base.invokelatest(compile_executable, stdin_forms_main, (Vector{String},), mktempdir())
+    exe = compile_executable(stdin_forms_main, (Vector{String},), mktempdir())
     input = "one\ntwo\nthree\nfour\nfive\nsix"
     @test read(pipeline(`$exe`; stdin = IOBuffer(input)), String) == "first: one\n1: two\n2: three\nrest: 3 six\n"
 end
@@ -156,7 +156,7 @@ end
         end
         read(path, String)
     end
-    exe = Base.invokelatest(compile_executable, binary_main, (Vector{String},), mktempdir())
+    exe = compile_executable(binary_main, (Vector{String},), mktempdir())
     @test read(`$exe $exe_dir`, String) == expected
     @test read(joinpath(host_dir, "data.bin")) == read(joinpath(exe_dir, "data.bin"))
 end

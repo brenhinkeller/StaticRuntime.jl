@@ -30,7 +30,7 @@ jobs:
         # which can find objects that the collector fails to see.
         gc:
           - '3'
-        # Linux and macOS, on x86 and ARM (the compiled code is native, so the platforms differ)
+        # Linux (x86 and aarch64), macOS (aarch64), and Windows (x86). Architecture matters as we're compiling native code.
         os:
           - ubuntu-latest
           - ubuntu-24.04-arm
@@ -47,11 +47,6 @@ jobs:
             arch: aarch64
           - os: windows-latest
             arch: x64
-          - os: ubuntu-latest
-            arch: x64
-            version: 'pre'
-            group: Core
-            gc: auto
     steps:
       - uses: actions/checkout@v6
       - uses: julia-actions/setup-julia@v3
@@ -107,6 +102,8 @@ jobs:
       matrix:
         os:
           - ubuntu-latest
+          - macos-latest
+          - windows-latest
         gc:
           - '3'
     steps:

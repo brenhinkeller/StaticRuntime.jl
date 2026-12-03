@@ -19,11 +19,9 @@ include("registry.jl")
 
 # The runtime that is linked into programs (a module of its own), our method table, and our LLVM passes
 include("runtime/runtime.jl")
-using .Runtime: link_runtime!, UnsupportedCodeError, LibraryCallError, target_system, target_arch, target_macos, target_windows, target_wasm, target_ucrt, target_choice, target_value, with_target, TARGET_SYSTEM, TARGET_ARCH, TARGET_CROSS, TARGET_UCRT
+using .Runtime: attempt, rethrow_interrupt, link_runtime!, UnsupportedCodeError, LibraryCallError, target_system, target_arch, target_macos, target_windows, target_wasm, target_ucrt, target_choice, target_value, with_target, TARGET_SYSTEM, TARGET_ARCH, TARGET_CROSS, TARGET_UCRT
 include("method_table.jl")   # our method table, `@device_override`, and the parameters of our compilations
-include("extensions.jl")     # functions that package extensions add methods to (Makie)
-include("llvm/tags.jl")      # the type tags of the objects that a program allocates
-include("llvm/pipeline.jl")  # the LLVM pipeline of our compilations: vectorizers, tags
+include("llvm.jl")           # the type tags of the objects that a program allocates, and the LLVM pipeline of our compilations: vectorizers, tags
 
 # The overrides of Base that make what it does compile, by what they are for
 include("overrides/strings.jl")    # building strings, CRC32c, `LazyString`, properties of characters
@@ -48,13 +46,12 @@ include("overrides/tasks.jl")      # Tasks that run to completion: @async, Chann
 
 # Inference: what the compiler does with what Julia's inference leaves to the runtime. The state of a compilation, and
 # the interpreter, come first: the others extend them.
-include("inference/compilation.jl")     # the state of a compilation and the key of what it infers
+include("inference/compilation.jl")     # the state of a compilation, the key of what it infers, and what is found while a method is inferred, kept with its result
 include("inference/interpreter.jl")     # our interpreter: its method table, limits, and the small hooks
-include("inference/findings.jl")        # what is found while a method is inferred, kept with its result
 include("inference/redirect.jl")        # calls replaced by other calls while they are inferred
 include("inference/dispatch.jl")        # calls on abstract types, split over the types that values can have
 include("inference/tuples.jl")          # tuples of a few kinds, splats, fields by an index that is not known
-include("inference/closures.jl")        # calls of functions that are not known: candidates, callbacks, listeners
+include("inference/closures.jl")        # calls of functions that are not known: candidates, callbacks, listeners; and `@cfunction`: C functions that call functions of the program
 include("inference/noted.jl")           # types that the program notes, for the code that reads a value of any of them (`deserialize`)
 include("inference/boxes.jl")           # the types of what the boxes of closures hold
 include("inference/slots.jl")           # the types of what slots of abstract types (`Vector{Any}`, `x::Any`) hold
@@ -62,7 +59,6 @@ include("inference/types_as_values.jl") # slots that hold types (`Vector{Type}`)
 include("inference/objects.jl")         # the objects that the program has as constants, known one by one
 include("inference/object_calls.jl")    # code of its own for each such object (`object_call`, `keyed_method`)
 include("inference/assume.jl")          # types that are stated: `@assume f(::A)::R`, `@assume_field S.x::T`
-include("inference/cfunctions.jl")      # `@cfunction`: C functions that call functions of the program
 include("inference/optimize.jl")        # the hooks of the optimizer, and the rewrites of the optimized code
 include("inference/passes.jl")          # the passes of a compilation, and what each takes from the one before
 include("inference/diagnostics.jl")     # why an entry point does not infer to a concrete type
@@ -124,11 +120,14 @@ check_gc(gc) = (gc isa Bool || gc === :auto || gc isa Integer) ||
 # (Not `retarget = true` of `StaticTarget`, which takes the generic CPU with the triple that LLVM has for the host, `aarch64-apple-darwin22.6.0` on a Mac: the code that Julia's code generation makes with it
 # is not the same, and a program for WebAssembly was left without the `showerror` of a caught error, as the types of its slots came out differently. This is the triple that the programs for the host are made with.)
 function generic_host_target()
-    triple = StaticCompiler.target_triple(default_target())
+    triple = StaticCompiler.target_triple(default_static_target())
     return StaticCompiler.StaticTarget(triple, "generic", "")
 end
 
-function default_target()
+# the host's own target (a `HostTarget`, see cross.jl), as the host's C compiler links it (on Windows, with the `Float16` conversions of the program: `host_own_target`)
+default_target() = host_own_target(Target(default_static_target()))
+
+function default_static_target()
     Sys.isapple() || return StaticCompiler.StaticTarget()
     arch, minimum = Sys.ARCH === :x86_64 ? ("x86_64", "10.13.0") : ("aarch64", "11.0.0")
     features = LLVM.host_cpu_features()
@@ -165,7 +164,7 @@ function early_entry_check(c, args, rooted; method_table, params, target)
     end
     trace_on() && trace("check of the entry point (not settled): ", round(time() - started; digits = 1), " s")
     job = StaticCompiler.static_job(rooted[1], rooted[2]; method_table, params, target)
-    Base.invokelatest(precompile, job)
+    precompile(job)
     started = time()
     check_entry(args[1], args[2]; method_table, params, target)
     trace_on() && trace("check of the entry point, again: ", round(time() - started; digits = 1), " s")
@@ -181,135 +180,95 @@ end
 # the `Regex`es that are constants of the program: each is given a program (see `overrides/regex_replace.jl`)
 register_regex_constants!(mod) = (for re in Runtime.regex_constants(mod); register_regex!(re.pattern, re.compile_options); end; nothing)
 
-for f in (:compile_executable, :compile_shlib, :static_code_typed, :static_llvm_module)
-    @eval begin
-        function $f(args...; method_table = method_table, params = nothing, strict::Bool = true, stub_errors::Bool = true, allow = (), gc = default_gc(), target = default_target(),
-                    libraries::Union{Symbol,Nothing} = nothing, small::Bool = false, optimize::Bool = default_optimize(), strip::Bool = true, llvm_postprocess = nothing, inspect_llvm = nothing, kwargs...)
-            libraries === nothing || libraries in (:system, :bundle, :replace, :error) || throw(ArgumentError("`libraries` is `:system`, `:bundle`, `:replace` or `:error`, not `$(repr(libraries))`"))
-            target = resolve_target(target)
-            $(f === :compile_executable ? :(output = get(kwargs, :output, :executable)) : :(output = :executable))
-            output in (:executable, :object, :llvmir) || throw(ArgumentError("`output` is `:executable`, `:object` or `:llvmir`, not `$(repr(output))`"))
-            # (another system or architecture than the host's: the code is made for the host and the last steps are the target's, see cross.jl. Only a program is made for it, and not what looks at the code or a library)
-            is_foreign(target) && $(QuoteNode(f)) !== :compile_executable && throw(ArgumentError("`target` is not the host's: only `compile_executable` can make a program for it (not `$($(QuoteNode(f)))`)"))
-            # (`output = :object` or `:llvmir` is made by the same steps as for another target, with the host's: the code of the generic CPU)
-            output === :executable || is_cross(target) || (target = cross_target(StaticCompiler.target_triple(target)))
-            # (the code for a target that is made by retargeting does not use what only the host's CPU has)
-            made_for = target
-            is_cross(target) && (target = generic_host_target())
-            # (`libraries` is `:system` where the program can load the libraries that are on this machine, and `:replace` where it cannot: WebAssembly, another system or architecture than the host's)
-            libraries === nothing && (libraries = can_load_libraries(made_for) ? :system : :replace)
-            replace_libs = libraries === :replace
-            # (the libraries that are not replaced are bundled, where there are some for the program to load)
-            replace_libs && (libraries = can_load_libraries(made_for) ? :bundle : :system)
-            check_gc(gc)
-            register_custom_deepcopy!() # (this can change the registry, which the compilation takes a copy of when it starts)
-            explicit_params = params
-            # (The code keeps its debug information until it has been accepted, which is what says where in the Julia
-            # code the calls of the runtime that it refuses are: `link_runtime!` removes it then, as `strip` says. The
-            # code was made without it, and made again with it when it was refused: that was twice the time of what is
-            # refused. With a postprocess of the caller's, the code is given to it as `strip` says.)
-            ours = llvm_postprocess === nothing
-            # (`inspect_llvm`, for the tests: a function that is given the module as it is before the runtime is linked
-            # to it, and does not change it; see `input_dependent_cases` in testing.jl)
-            postprocess = ours ? (mod -> (comp = compilation(); report_registered_dispatch(comp); inspect_llvm === nothing || inspect_llvm(mod); replace_libs && register_regex_constants!(mod); started = time(); linked = link_runtime!(mod; strict, stub_errors, allow, gc, libraries, optimize, strip, bounded = $(f in (:compile_executable, :static_llvm_module)), cfunctions = comp.closures.cfunction_roots, libraries_used = comp.libraries, known_objects = vcat(comp.objects.keyed_objects, collect(Any, keys(comp.slots.scan_cache)))); trace_on() && trace("linking the runtime (and embedding the constants): ", round(time() - started; digits = 1), " s"); linked)) : llvm_postprocess
-            result, c = with_libraries(replace_libs, made_for) do
-            compile_passes(; strict) do c
-                job_params = explicit_params === nothing ? OverridesParams(c) : explicit_params
-                entry_args = rooted_arguments(c, args)
-                $(f in (:compile_executable, :compile_shlib) ?
-                    :(length(args) >= 2 && args[1] isa Function && args[2] isa Tuple && early_entry_check(c, args, entry_args; method_table, params = job_params, target)) : :nothing)
-                $(f === :compile_executable ?
-                    :(Base.invokelatest(output === :executable ? make_executable : make_object, entry_args...; method_table, params = job_params, target = made_for, llvm_postprocess = postprocess, strip = !ours && strip,
-                                        small, NamedTuple(kwargs)...)) :
-                  f === :compile_shlib ?
-                    :(Base.invokelatest(StaticCompiler.compile_shlib, entry_args...; method_table, params = job_params, target = made_for, llvm_postprocess = postprocess, strip = !ours && strip,
-                                        merge(library_hooks(made_for), (; cflags = link_flags(made_for, small; shared = true)), NamedTuple(kwargs))...)) :
-                  f === :static_code_typed ?
-                    # (the typed code is what inference makes: nothing is made of it that a hook or the stripping of debug information is for)
-                    :(Base.invokelatest(StaticCompiler.$f, entry_args...; method_table, params = job_params, target = made_for, NamedTuple(kwargs)...)) :
-                    :(Base.invokelatest(StaticCompiler.$f, entry_args...; method_table, params = job_params, target = made_for, llvm_postprocess = postprocess, strip = !ours && strip, NamedTuple(kwargs)...)))
+# The entry points (`compile_executable`, `compile_shlib`, `static_code_typed`, `static_llvm_module`) each say what they make of the code of the program, in their own body, and
+# `front_end` does what they share. What it does, in order:
+#   1. `check_options`: what the keywords can be, and the target and libraries that follow from them
+#   2. `link_step`: what is done to the code when it is made (the runtime is linked to it)
+#   3. the passes of a compilation (inference/passes.jl) around `make`, the function that makes the code (for the entry point), which is given the entry point, the options for StaticCompiler, and the other keywords
+#   4. the libraries that the program needs are bundled with it, where they are (`program`)
+# Which of what it does is for the entry point is said by its keywords: `program` (what is linked: its entry point is checked first, and its libraries are bundled), `foreign` (it can be made for another system
+# or architecture than the host's, which only a program can: not what looks at the code, or a library), `bounded` (the runtime is linked to it as a whole program: see `link_runtime!`), and `product` (what
+# is made of a program, see `compile_executable`).
+
+# What the keywords say, checked, and the target that the code is made for (`made_for`) and the one that it is made with (`target`: the host's, for what is
+# made for another by retargeting). `libraries` is what the program does with the libraries that it calls (`:system`, `:bundle`, `:error`) and `replace_libs`
+# whether those with a replacement in Julia are replaced.
+function check_options(name::Symbol, foreign::Bool, target, libraries, gc, product)
+    libraries === nothing || libraries in (:system, :bundle, :replace, :error) || throw(ArgumentError("`libraries` is `:system`, `:bundle`, `:replace` or `:error`, not `$(repr(libraries))`"))
+    target = resolve_target(target)
+    product in (:executable, :object, :llvmir) || throw(ArgumentError("`output` is `:executable`, `:object` or `:llvmir`, not `$(repr(product))`"))
+    # (another system or architecture than the host's: the code is made for the host and the last steps are the target's, see cross.jl. Only a program is made for it, and not what looks at the code or a library)
+    is_foreign(target) && !foreign && throw(ArgumentError("`target` is not the host's: only `compile_executable` can make a program for it (not `$name`)"))
+    # (`output = :object` or `:llvmir` is made by the same steps as for another target, with the host's: the code of the generic CPU)
+    product === :executable || is_cross(target) || (target = cross_target(target.triple))
+    # (the code for a target that is made by retargeting does not use what only the host's CPU has)
+    made_for = target
+    target = is_cross(target) ? generic_host_target() : static_target(target) # (what StaticCompiler is given of it, here and in the checks)
+    # (`libraries` is `:system` where the program can load the libraries that are on this machine, and `:replace` where it cannot: WebAssembly, another system or architecture than the host's)
+    libraries === nothing && (libraries = can_load_libraries(made_for) ? :system : :replace)
+    replace_libs = libraries === :replace
+    # (the libraries that are not replaced are bundled, where there are some for the program to load)
+    replace_libs && (libraries = can_load_libraries(made_for) ? :bundle : :system)
+    check_gc(gc)
+    return (; target, made_for, libraries, replace_libs)
+end
+
+# What is done to the code of a program when it has been made, as a function of the module (`llvm_postprocess`): the runtime is linked to it (`link_runtime!`).
+# The code keeps its debug information until it has been accepted, which is what says where in the Julia code the calls of the runtime that it refuses are:
+# `link_runtime!` removes it then, as `strip` says. (The code was made without it, and made again with it when it was refused: that was twice the time of what is
+# refused.) `inspect_llvm`, for the tests, is given the module as it is before the runtime is linked to it, and does not change it (see `input_dependent_cases` in testing.jl).
+function link_step(; bounded, strict, stub_errors, allow, gc, libraries, optimize, strip, replace_libs, inspect_llvm)
+    return function (mod)
+        comp = compilation()
+        report_registered_dispatch(comp)
+        inspect_llvm === nothing || inspect_llvm(mod)
+        replace_libs && register_regex_constants!(mod)
+        started = time()
+        linked = link_runtime!(mod; strict, stub_errors, allow, gc, libraries, optimize, strip, bounded,
+                               cfunctions = comp.closures.cfunction_roots, libraries_used = comp.libraries,
+                               known_objects = vcat(comp.objects.keyed_objects, collect(Any, keys(comp.slots.scan_cache))))
+        trace_on() && trace("linking the runtime (and embedding the constants): ", round(time() - started; digits = 1), " s")
+        return linked
+    end
+end
+
+# `make(entry_args, job, kw)` makes the code of the entry point: `job` is what StaticCompiler is asked with (`method_table`, `params`, `target` (a `Target`: see cross.jl), `llvm_postprocess`, `strip`, `small`), and `kw` the other keywords.
+function front_end(make, name::Symbol, args...; program::Bool = false, foreign::Bool = false, bounded::Bool = false, product::Symbol = :executable,
+                   method_table = method_table, params = nothing, strict::Bool = true, stub_errors::Bool = true, allow = (), gc = default_gc(), target = default_target(),
+                   libraries::Union{Symbol,Nothing} = nothing, small::Bool = false, optimize::Bool = default_optimize(), strip::Bool = true, llvm_postprocess = nothing, inspect_llvm = nothing, kwargs...)
+    (; target, made_for, libraries, replace_libs) = check_options(name, foreign, target, libraries, gc, product)
+    register_custom_deepcopy!() # (this can change the registry, which the compilation takes a copy of when it starts)
+    # With a postprocess of the caller's, the code is given to it as `strip` says.
+    ours = llvm_postprocess === nothing
+    postprocess = ours ? link_step(; bounded, strict, stub_errors, allow, gc, libraries, optimize, strip, replace_libs, inspect_llvm) : llvm_postprocess
+    kw = NamedTuple(kwargs)
+    result, c = with_libraries(replace_libs, made_for) do
+        compile_passes(; strict) do c
+            job_params = params === nothing ? OverridesParams(c) : params
+            entry_args = rooted_arguments(c, args)
+            # (in the latest world once more: `rooted_arguments` defines the functions that the `@cfunction`s of the program call, which are what the code of this pass is made of)
+            Base.invokelatest(c, entry_args, job_params) do c, entry_args, job_params
+                program && length(args) >= 2 && args[1] isa Function && is_signature(args[2]) && early_entry_check(c, args, entry_args; method_table, params = job_params, target)
+                make(entry_args, (; method_table, params = job_params, target = made_for, llvm_postprocess = postprocess, strip = !ours && strip, small), kw)
             end
-            end
-            $(f in (:compile_executable, :compile_shlib) ? :(libraries === :bundle && result isa AbstractString && Runtime.bundle_libraries(result, c.libraries[])) : :nothing)
-            return result
-        end
-        @doc """
-            $($f)(args...; method_table = StaticRuntime.method_table, strict = true, allow = (), kwargs...)
-
-        `StaticCompiler.$($f)`, using the method table of StaticRuntime by default, and with its
-        runtime (allocation, exceptions, ...) added to the code that is generated.
-
-        By default (`strict = true`) the code is rejected with an [`UnsupportedCodeError`](@ref) if
-        it contains something that can't work in a standalone binary: calls that need the Julia runtime
-        (most often, dynamic dispatch), or references to Julia objects by their address. `strict = false`
-        compiles it anyway, with calls that need the runtime aborting the program if they are reached.
-        `allow` is a collection of names of runtime functions (as in the error message) to accept even
-        in strict mode. A call on a value of `Any` (or of an abstract type that can't be listed) is made over the registered types (see
-        [`add_dispatch_candidates!`](@ref)), and compiling says so in a debug message (`JULIA_DEBUG=StaticRuntime`).
-
-        `libraries` is where a program looks for the libraries that it calls functions of (BigInt, Regex, a JLL, a library of yours): `:system` (the default)
-        at the path that they have when compiling, or `:bundle`, in the folder `lib` next to the program, where they are copied (those that they need as
-        well), and, if they are not there, at that path. The default is `:system`, but `:replace` for the targets that cannot load a library (WebAssembly, another system or architecture than the host's: a call of
-        a function of a library that has no replacement in Julia is then an error when it is reached, which says so). `:error` allows no library: compiling a program that calls a function of one fails with a [`LibraryCallError`](@ref) that says which functions of which libraries, where in the Julia code they are called from, and what to do instead. `:replace` replaces the libraries that have a replacement in Julia by it, and bundles the others. So far that is
-        PCRE2 (`Regex`): the matcher is in Julia, over automata that are made when the program is compiled with [Automa.jl](https://github.com/BioJulia/Automa.jl) (`using Automa` first), so only
-        the patterns that are in the program then (literals, `r"..."`) can be used, and what they accept is in the section on Regex of the manual.
-
-        `gc` says whether the program has a garbage collector. By default (`gc = :auto`, where the collector is available) it has one if it needs it: a program that allocates only a finite amount of memory in all
-        (nothing that is allocated is in a loop, or in a function that is called from one or that calls itself, or that a library calls; what makes the arguments of the command line, and what is allocated only to
-        stop with an error, are not counted) never frees anything, and has the allocator that does not collect (see [Binary size](@ref)). A library, `compile_shlib`, can be called any number of
-        times, so there only what is allocated to stop with an error is not counted. `gc = true` always has the collector: memory that is not used any more is freed (see the section on memory in the manual).
-        `gc = false` never has it, and never frees memory. A number (`gc = 100`) is `true` that also collects every that many allocations and overwrites what it frees, which is for finding bugs
-        in the collector.
-
-        `optimize = true` optimizes the program once more after it is linked (the pipeline `O2` of LLVM on the whole program): recursion and allocation can be faster. The program can add up a reduction in `@simd`
-        (or the elements of a `Float16` sum) in another order than Julia does, and so give another result in the last digits. It is `false` by default.
-
-        `small = true` makes a smaller file, where that can be done without a difference in what the program does: the linker leaves out what the program does not look at (the names of its functions, a
-        segment of constants on macOS).
-        """ $f
-    end
-end
-
-"""
-    static_code_llvm(f, types; io = stdout, kwargs...)
-
-Write the LLVM IR of the compiled `f(types...)`, as it is when the program is made (with the runtime of this package,
-and the objects that it refers to in it), to `io`. The options are those of [`static_llvm_module`](@ref).
-"""
-function static_code_llvm(f, types; io::IO = stdout, kwargs...)
-    tt = Base.to_tuple_type(types)
-    StaticCompiler.GPUCompiler.JuliaContext() do ctx
-        mod = static_llvm_module(f, tt; kwargs...)
-        try
-            print(io, string(mod))
-        finally
-            LLVM.dispose(mod)
         end
     end
-    return nothing
+    program && libraries === :bundle && result isa AbstractString && Runtime.bundle_libraries(result, c.libraries[])
+    return result
 end
 
-"""
-    static_code_native(f, types; io = stdout, kwargs...)
+# The one place that the compilation is entered in the latest world: the function that is compiled may have been defined after the call that
+# this is called from began (in a test, a script, a function that defines it), and what is called from here, which looks at the methods of it, sees them
+run_front_end(make, name::Symbol, args...; kwargs...) = Base.invokelatest(front_end, make, name, args...; kwargs...)
 
-Write the assembly of the compiled `f(types...)` to `io`. The options are those of [`static_llvm_module`](@ref).
-"""
-function static_code_native(f, types; io::IO = stdout, target = default_target(), method_table = method_table, params = nothing, kwargs...)
-    tt = Base.to_tuple_type(types)
-    StaticCompiler.GPUCompiler.JuliaContext() do ctx
-        mod = static_llvm_module(f, tt; target, method_table, params, kwargs...)
-        try
-            job = StaticCompiler.static_job(f, tt; target, method_table, params = params === nothing ? OverridesParams() : params)
-            asm, _ = StaticCompiler.GPUCompiler.emit_asm(job, mod, LLVM.CodeGenFileType.Assembly)
-            print(io, asm isa AbstractString ? asm : String(asm))
-        finally
-            LLVM.dispose(mod)
-        end
-    end
-    return nothing
-end
-
-## Entry points that take the arguments of the command line
+## The entry points of a program: the signatures that `compile_executable` is given
+#
+# What the program runs is `f(args::Vector{String})` (`CommandLine`), `f()` (`NoArguments`), or anything else, which is the `main(argc, argv)` of C: `f` is what StaticCompiler is given, as it is, and so are the other arguments (which
+# are also those of a vector of functions). The `types` that are given say which, as a tuple of types, or the type of a tuple, which is what they are made into (`Base.to_tuple_type`), and StaticCompiler takes both. The first two are made
+# into a `main(argc, argv)` of their own.
+const CommandLine = Tuple{Vector{String}}
+const NoArguments = Tuple{}
+const CMain = Tuple{Int,Ptr{Ptr{UInt8}}}
 
 "The arguments of the command line, without the name of the program, as in `Base.ARGS`. (Not inlined: the allocations in its loop are as many as the arguments, which `allocation_is_finite` has to know.)"
 @noinline function command_line_arguments(argc::Int, argv::Ptr{Ptr{UInt8}})
@@ -325,71 +284,159 @@ end
 # does not return an integer.
 exit_status(status) = status isa Integer ? Int(status) : 0
 
-# what the entry point of `f(args::Vector{String})` does:
-function run_entry(f, argc::Int, argv::Ptr{Ptr{UInt8}})
-    args = command_line_arguments(argc, argv)
-    return exit_status(f(args))
-end
+# what the entry point of `f` does
+run_entry(::Type{CommandLine}, f, argc::Int, argv::Ptr{Ptr{UInt8}}) = exit_status(f(command_line_arguments(argc, argv)))
+run_entry(::Type{NoArguments}, f, argc::Int, argv::Ptr{Ptr{UInt8}}) = exit_status(f())
 
-# what the entry point of `f()` does
-function run_entry_without_arguments(f, argc::Int, argv::Ptr{Ptr{UInt8}})
-    return exit_status(f())
-end
-
-# A function `main(argc::Int, argv::Ptr{Ptr{UInt8}})` that runs `f(args)` (or `f()`, with `arguments = false`), named
-# `name`. The entry point of the executable has the name of the function, so it is made in a module of its own.
-function entry_point(f, name::AbstractString; arguments::Bool = true)
+# A function `main(argc::Int, argv::Ptr{Ptr{UInt8}})` that runs `f` as the signature says, named `name`. The entry point of the
+# executable has the name of the function, so it is made in a module of its own.
+function entry_point(types::Type{<:Union{CommandLine,NoArguments}}, f, name::AbstractString)
     entry = Module(:StaticEntryPoint)
-    runner = arguments ? run_entry : run_entry_without_arguments
     Core.eval(entry, :(function $(Symbol(name))(argc::Int, argv::Ptr{Ptr{UInt8}})
-        return $runner($f, argc, argv)
+        return $run_entry($types, $f, argc, argv)
     end))
-    return Base.invokelatest(getproperty, entry, Symbol(name))
+    return Core.eval(entry, Symbol(name)) # (evaluated in the latest world, where the function is defined)
+end
+entry_point(f, name::AbstractString) = entry_point(CommandLine, f, name)
+
+"""
+    compile_executable(f::Function, [types], [path], [name]; kwargs...)
+    compile_executable([(f::Function, types), ...], [path], [name]; kwargs...)
+
+Compile the function `f` to a standalone executable, and return the path to it. `path` is the directory that it is made in (the current directory), and `name` its name (that of `f`).
+
+The argument `types` may be specified as a tuple of types, or as the equivalent tuple type, but must fit one of three scenarios
+1. `f()`, with `types` omitted or empty (`()`): the function has no arguments; the function needs no arguments. May return an integer exit code; anything else will be replaced by `0`
+2. `f(args::Vector{String})`, with `types` as `(Vector{String}): a Julia-style entry, with `args` as in `ARGS` of a Julia script. May return an integer exit code; anything else will be replaced by `0`
+3. `f(argc::Int, argv::Ptr{Ptr{UInt8}})`, with `types` as `(Int, Ptr{Ptr{UInt8}})` : a C-style entry. Must return an `Int` or `Int32` by law.
+
+# Keywords
+
+* `target`: what the program is made for, a triple (`"aarch64-unknown-linux-gnu"`) or a [`cross_target`](@ref): the host's own system and architecture by default (see [Cross-compiling](@ref)).
+* `output`: `:executable` (the default), or `:object` or `:llvmir`, which give the object file or the IR for the target instead of the executable, to link some other way.
+* `strict = true` rejects code that can't work in a standalone binary with an [`UnsupportedCodeError`](@ref): calls that need the Julia runtime (most often, dynamic dispatch), or references to Julia objects by their address. `strict = false` compiles it anyway,
+  with the calls that need the runtime aborting the program if they are reached, and `allow` is a collection of names of runtime functions (as in the error message) to accept even in strict mode (see [Code that needs the Julia runtime is rejected](@ref)).
+  A call on a value of `Any`, or of an abstract type that can't be listed, is made over the registered types (see [`add_dispatch_candidates!`](@ref)).
+* `libraries` is where the program looks for the libraries that it calls functions of (`BigInt`, `Regex`, a JLL, a library of yours): `:system`, at the path that they have when compiling (the default), `:bundle`, in the folder `lib` next to the program, `:replace`, with the replacements
+  in Julia for those that have them (and `:system` or `:bundle` for the rest), the default for the targets that can't load a library (WebAssembly, another system or architecture than the host's), or `:error`, which allows none and fails with a [`LibraryCallError`](@ref) (see [Libraries: `BigInt`, `BigFloat`, `Regex`, JLLs and libraries of your own](@ref)).
+* `gc` says whether the program has a garbage collector: `:auto` (the default, where the collector is available) has one only if the program needs it, `true` always, `false` never, and a number (`gc = 100`) is `true` that also collects every that many allocations, for finding bugs in the collector (see [Memory and the garbage collector](@ref)).
+* `optimize = true` optimizes the program once more after it is linked, which can make recursion and allocation faster, and `small = true` makes a smaller file, by leaving out what the program does not look at (see [Binary size](@ref)).
+* `method_table` is the table of overrides that is compiled with ([`StaticRuntime.method_table`](@ref) by default, see [`@device_override`](@ref)).
+"""
+compile_executable(f::Function; kwargs...) = compile_executable(f, NoArguments; kwargs...)
+compile_executable(f::Function, types::Tuple, args...; kwargs...) = compile_executable(f, Base.to_tuple_type(types), args...; kwargs...)
+function compile_executable(f::Function, types::Type{<:Union{CommandLine,NoArguments}}, path::AbstractString = pwd(), name::AbstractString = string(nameof(f)); kwargs...)
+    return compile_executable(entry_point(types, f, name), CMain, path, String(name); kwargs...)
+end
+function compile_executable(args...; output::Symbol = :executable, kwargs...)
+    return run_front_end(:compile_executable, args...; program = true, foreign = true, bounded = true, product = output, kwargs...) do entry_args, job, kw
+        (output === :executable ? make_executable : make_object)(entry_args...; job..., output, kw...)
+    end
 end
 
 """
-    compile_executable(f, (Vector{String},), [path], [name]; kwargs...)
-    compile_executable(f, (), [path], [name]; kwargs...)
-    compile_executable(f; kwargs...)
+    compile_shlib(f, types, [path], [name]; kwargs...)
+    compile_shlib([(f, types), ...], [path], [name]; kwargs...)
 
-Compile an executable that runs `f(args)`, where `args` are the arguments of the command line, 
-as `ARGS` is in a Julia script, or `f()`, for a program that takes no arguments. 
-If `f` returns an integer, it is the exit status of the program, 
-and it is 0 if `f` returns anything else (`nothing`, for example). 
-This is the convention of Julia's `main(args)`:
+Compile `f(types...)` (or each of several functions, `[(f, types), ...]`) to a shared library, and give the path of it. Each function is a symbol of the library that C can call, under its name, and `path` and `name` are as for [`compile_executable`](@ref).
+`types` is a tuple of types (or the type of a tuple), as `(Float64, Int)`.
 
-```julia
-function main(args::Vector{String})
-    println("Hello, ", isempty(args) ? "world" : args[1], "!")
-end
-compile_executable(main, (Vector{String},))
-```
-
-The third form of the entry point is C's: `compile_executable(f, (Int, Ptr{Ptr{UInt8}}))` 
-compiles `f(argc, argv)` to the `main` of a C program,
-with the arguments as C has them. The exit status is then what `f` returns, 
-which has to be an integer (`Int` or `Int32`): for anything else it is not defined.
+The keywords are those of [`compile_executable`](@ref), except that a library is made for the host's own system and architecture, and that it has no `output`. The one that differs in what it does is `gc`: a library can be called any number of times, so only what is allocated to stop with an error is
+not counted when `gc = :auto` decides whether it needs the collector, so a library that allocates anywhere else has one (see [Memory and the garbage collector](@ref)).
 """
-function compile_executable(f::Function, types::Tuple{DataType}, args...; kwargs...)
-    # (the type of a tuple of types is a tuple of `DataType`s: it is the value that tells)
-    types == (Vector{String},) || return invoke(compile_executable, Tuple{Vararg{Any}}, f, types, args...; kwargs...)
-    return compile_executable_with_arguments(f, args...; kwargs...)
+function compile_shlib(args...; kwargs...)
+    return run_front_end(:compile_shlib, args...; program = true, kwargs...) do entry_args, job, kw
+        target = job.target
+        StaticCompiler.compile_shlib(entry_args...; job.method_table, job.params, target = static_target(target), job.llvm_postprocess, job.strip,
+                                     merge(library_hooks(target), (; cflags = link_flags(target, job.small; shared = true)), kw)...)
+    end
 end
 
-compile_executable(f::Function, types::Tuple{}, args...; kwargs...) = compile_executable_with_arguments(f, args...; arguments = false, kwargs...)
+# (the typed code is what inference makes: nothing is made of it that a hook or the stripping of debug information is for)
+"""
+    static_code_typed(f, types; kwargs...)
 
-compile_executable(f::Function; kwargs...) = compile_executable(f, (); kwargs...)
+The typed code of `f(types...)` as the compiler of this package infers it, in the form of `Base.code_typed`: a vector of pairs of the `CodeInfo` and the type that the call returns. Nothing is made of it (the runtime is not linked, and nothing is checked), so this is the quick way to see
+whether a function infers to a concrete type, and what: with the methods of StaticRuntime, and the types that the program is known to have (see [Dynamic dispatch on abstract types and on `Any`](@ref)), which are not what `Base.code_typed` gives. For why a program does not infer, see [Finding out why a compilation is slow, or does not finish](@ref).
 
-function compile_executable_with_arguments(f::Function, path::String = pwd(), name::AbstractString = string(nameof(f)); arguments::Bool = true, kwargs...)
-    entry = entry_point(f, name; arguments)
-    # (the entry point was just defined, so look at the latest world)
-    return Base.invokelatest(compile_executable, entry, (Int, Ptr{Ptr{UInt8}}), path, String(name); kwargs...)
+The keywords are those of [`compile_executable`](@ref) that are about what is inferred (`method_table`, `target`).
+"""
+function static_code_typed(args...; kwargs...)
+    return run_front_end(:static_code_typed, args...; kwargs...) do entry_args, job, kw
+        StaticCompiler.static_code_typed(entry_args...; job.method_table, job.params, target = static_target(job.target), kw...)
+    end
+end
+
+# (the module is given the hooks that an object or a program for the target is: `llvm_postprocess`, as the others, and `llvm_finalize` of the target, or the caller's, which StaticCompiler applies
+# only where it makes an object or the IR of a file. Not the `main` of the program and the builtins of its toolchain, which are added to a file: the module is that of the function)
+"""
+    static_llvm_module(f, types; kwargs...)
+
+The `LLVM.Module` of `f(types...)`, as it is when a program is made of it: `llvm_postprocess` has been applied to it (by default the runtime of this package is linked to it, and the objects that it refers to are in it), and then `llvm_finalize`, which is the caller's, or that of the target
+(what a program for Windows needs of its module, for one). Use it to look at what is compiled: [`static_code_llvm`](@ref) writes it, and [`static_code_native`](@ref) writes the assembly.
+
+The module belongs to the active LLVM context, so call this in a `GPUCompiler.JuliaContext() do ctx ... end` block, and `LLVM.dispose` the module before the block ends.
+
+What is added to a file is not in it: the `main` of the program and the builtins of the toolchain. The module is that of the code of a program (an executable is), and not of a library (see [`compile_shlib`](@ref)), and for the host's own system and architecture:
+a program for another is made in a file (`output = :llvmir` of [`compile_executable`](@ref)). The keywords are those of [`compile_executable`](@ref), with `llvm_postprocess` and `llvm_finalize`.
+"""
+function static_llvm_module(args...; kwargs...)
+    return run_front_end(:static_llvm_module, args...; bounded = true, kwargs...) do entry_args, job, kw
+        target = job.target
+        finalize = get(kw, :llvm_finalize, get(target_hooks(target; prepare = false), :llvm_finalize, nothing))
+        mod = StaticCompiler.static_llvm_module(entry_args...; job.method_table, job.params, target = static_target(target), job.llvm_postprocess, job.strip, Base.structdiff(kw, NamedTuple{(:llvm_finalize,)})...)
+        isnothing(finalize) || finalize(mod)
+        return mod
+    end
+end
+
+# `emit(mod, tt)` of the module of `f(types...)` as `static_llvm_module` makes it, with the tuple type of the types; the module is disposed of when it is done
+function with_static_module(emit, f, types; kwargs...)
+    tt = Base.to_tuple_type(types)
+    return StaticCompiler.GPUCompiler.JuliaContext() do ctx
+        mod = static_llvm_module(f, tt; kwargs...)
+        try
+            return emit(mod, tt)
+        finally
+            LLVM.dispose(mod)
+        end
+    end
+end
+
+"""
+    static_code_llvm(f, types; io = stdout, kwargs...)
+
+Write the LLVM IR of `f(types...)` to `io`, as it is when a program is made of it: with the runtime of this package linked to it, and the objects that it refers to in it (after `llvm_postprocess` and `llvm_finalize`, see [`static_llvm_module`](@ref)).
+It is what to look at for what the compiler made of a function: whether a loop was vectorized, whether something allocates (see also [`allocation_sites`](@ref)), what is left of a call.
+The `main` that an executable adds is not in it, and a program that has the entry point `f(args::Vector{String})` is that function, and not the one that makes `args` from the command line (see [`compile_executable`](@ref)).
+The keywords are those of [`compile_executable`](@ref), as for [`static_llvm_module`](@ref), which this is made of, and which has the module itself.
+"""
+function static_code_llvm(f, types; io::IO = stdout, kwargs...)
+    with_static_module((mod, tt) -> print(io, string(mod)), f, types; kwargs...)
+    return nothing
+end
+
+"""
+    static_code_native(f, types; io = stdout, kwargs...)
+
+Write the assembly of `f(types...)` to `io`: what the code generator of the target makes of the module that [`static_llvm_module`](@ref) gives (see [`static_code_llvm`](@ref) for that module), which is what the object file of a program has of it.
+It is for the host's own system and architecture, as `static_llvm_module` is. The executable is also linked, which is not in it: the linker leaves out what the program does not look at (see `small` in [`compile_executable`](@ref), and [Binary size](@ref)).
+The keywords are those of [`compile_executable`](@ref), as for [`static_llvm_module`](@ref).
+"""
+function static_code_native(f, types; io::IO = stdout, target = default_target(), method_table = method_table, params = nothing, kwargs...)
+    with_static_module(f, types; target, method_table, params, kwargs...) do mod, tt
+        # (the assembly is made as the object of a program is: by the code generator of the target, which the job has)
+        job = StaticCompiler.static_job(f, tt; target = static_target(resolve_target(target)), method_table, params = params === nothing ? OverridesParams() : params)
+        asm, _ = StaticCompiler.GPUCompiler.emit_asm(job, mod, LLVM.CodeGenFileType.Assembly)
+        print(io, asm isa AbstractString ? asm : String(asm))
+    end
+    return nothing
 end
 
 export compile_script, compile_script_string, cross_target
 export compile_executable, compile_shlib, static_code_llvm, static_code_typed, static_code_native,
        static_llvm_module, @device_override
-export UnsupportedCodeError, LibraryCallError, InferenceError, add_dispatch_candidates!, add_deserialize_types!, @assume, @assume_field, @assume_field_embedded
+export UnsupportedCodeError, LibraryCallError, InferenceError, add_dispatch_candidates!, add_family_candidates!, add_deserialize_types!, @assume, @assume_field, @assume_field_embedded
 export StaticIO, StaticFile, STDIN, STDOUT, STDERR
 export static_result, static_status, static_status_batch, undefined_symbols, allocation_sites, @static_test
 export gc_live_bytes, gc_collections, gc_heap_bytes

@@ -1,3 +1,5 @@
+const CC = Base.Compiler # (the compiler's own functions, which inference is extended with)
+
 # The state of a compilation.
 #
 # A compilation is made in passes (passes.jl): each infers the program with what the passes before found, and finds more,
@@ -72,24 +74,33 @@ Base.hash(s::Settings, h::UInt) = foldl((h, name) -> hash(getfield(s, name), h),
 # - `ir:<text>`: the optimized code of each method whose `MethodInstance` text contains `<text>`;
 # - `dispatch`: for each call that is made over the registered types and the universe (an argument of the type `Any` or another
 #   that can't be listed), where the value comes from and how many types it was made over (`census`, dispatch.jl).
-# It is read once per compilation (`Trace`; not part of the `Settings`, since it does not change what is compiled).
+# The census of the calls that are made over registered types (dispatch.jl) is asked for by its own variables, which name a file that a line is appended to for each call or pass:
+# `STATIC_RUNTIME_CENSUS` (the calls), `STATIC_RUNTIME_CENSUS_FLOW` (the calls, with what the flow of types found), `STATIC_RUNTIME_CENSUS_SETS` (the candidates of each pass), and `STATIC_RUNTIME_FLOW`
+# (the flow of types, which is looked at only with the census).
+# They are all read once per compilation (`Trace`; not part of the `Settings`, since they do not change what is compiled): they are asked of each call that is inferred.
 struct Trace
     on::Bool
     methoderrors::Bool
-    embed::Bool
     ir::String # (`""`: none)
     dispatch::Bool
+    census::String      # (`""`: none)
+    census_flow::String
+    census_sets::String
+    flow::Bool
 end
 function Trace(v::AbstractString = get(ENV, "STATIC_RUNTIME_TRACE", "0"))
     on = !(v == "0" || isempty(v))
-    return Trace(on, v == "methoderrors", v == "embed", startswith(v, "ir:") ? String(v[4:end]) : "", v == "dispatch")
+    return Trace(on, v == "methoderrors", startswith(v, "ir:") ? String(v[4:end]) : "", v == "dispatch",
+                 get(ENV, "STATIC_RUNTIME_CENSUS", ""), get(ENV, "STATIC_RUNTIME_CENSUS_FLOW", ""), get(ENV, "STATIC_RUNTIME_CENSUS_SETS", ""), haskey(ENV, "STATIC_RUNTIME_FLOW"))
 end
 # (that of the running compilation, or of the environment outside of one: the runtime's linker is also used alone)
 current_trace() = (c = CURRENT_COMPILATION[]; c === nothing ? Trace() : c.trace)
 trace_on() = current_trace().on
-trace_method_errors_on() = current_trace().methoderrors
-trace_embed_on() = current_trace().embed
 trace_dispatch_on() = current_trace().dispatch
+# whether the calls over registered types are noted (each call, and each pass: with the census of the sets of candidates too)
+census_on() = (t = current_trace(); t.dispatch || !isempty(t.census) || !isempty(t.census_flow))
+census_pass_on() = (t = current_trace(); t.dispatch || !isempty(t.census) || !isempty(t.census_flow) || !isempty(t.census_sets))
+flow_shadow_on() = current_trace().flow
 trace(args...) = (println(stderr, "[static-runtime] ", args...); nothing)
 
 ## The state of each concern
@@ -405,7 +416,7 @@ in a way that is the same in every process (`type_hash`).
 inference_key(c::Compilation) = inference_key(c.settings, c.registered, c.closures, c.boxes, c.slots, c.objects)
 function inference_key(settings::Settings, registered::Registered, closures::ClosureState, boxes::BoxState, slots::SlotState, objects::ObjectState)
     h = hash(settings)
-    h = hash((TARGET_SYSTEM[], TARGET_ARCH[], TARGET_CROSS[], TARGET_UCRT[], REPLACE_LIBRARIES[]), h) # (what a program is made for decides which code inference reads: `TARGET_REPLACEMENTS`, `target_system()`)
+    h = hash((TARGET_SYSTEM[], TARGET_ARCH[], TARGET_CROSS[], TARGET_UCRT[], REPLACE_LIBRARIES[]), h) # (what a program is made for decides which code inference reads: the replacements of the registry (`replace_on_target!`), `target_system()`)
     h = hash(registered.version, h)
     h = hash(closures_hash(closures), h)
     h = hash(boxes_hash(boxes), h)
@@ -493,6 +504,87 @@ function purge_owners!(mi::Core.MethodInstance, owners::Vector{Any})
     replaced || return
     for i in 1:(length(kept) - 1)
         @atomic kept[i].next = kept[i + 1]
+    end
+    return
+end
+## What is found while a method is inferred
+
+# What is found while a method is inferred and optimized (the function types its code has, the types that it notes
+# (callbacks, and what `note_type` says) and the `@cfunction`s it declares, its unknown calls, the boxes it makes, the questions it asked of the compilation's state).
+# A method taken from the cache is not inferred again, so this is kept with its result (`analysis_results`, which the
+# cache keeps) and replayed from every method that the program reaches (`replay_findings!`): what a compilation finds
+# does not depend on what was inferred before it.
+
+Base.@kwdef mutable struct InferenceFindings
+    functions::Vector{Type} = Type[]
+    cfunctions::Vector{Tuple{DataType,Vector{DataType},DataType,Any}} = Tuple{DataType,Vector{DataType},DataType,Any}[]
+    noted::Vector{Tuple{Any,Type}} = Tuple{Any,Type}[]        # `note_type(kind, T)` and `note_callback(V, f)`
+    noted_asked::Vector{Symbol} = Symbol[]                    # `call_over_noted(kind, ...)`
+    cases::Vector{Tuple{Symbol,Any}} = Tuple{Symbol,Any}[]    # (function, type) of the calls over the registered types that the method made (dispatch.jl)
+    boxes::Vector{Tuple{Core.CodeInfo,Core.MethodInstance}} = Tuple{Core.CodeInfo,Core.MethodInstance}[] # code that makes boxes, as inferred (for `learn_boxes!`)
+    dispatch_requested::Bool = false
+    union_used::Bool = false
+    callback_call_requested::Bool = false
+    box_function_seen::Bool = false
+    deps::Union{Nothing,Dict{Any,Any}} = nothing # questions asked of the compilation's state, with their answers (passes.jl)
+end
+
+findings_of(x) = CC.traverse_analysis_results(x) do @nospecialize result
+    result isa InferenceFindings ? result : nothing
+end
+
+function findings!(result::CC.InferenceResult)
+    f = findings_of(result)
+    f === nothing || return f
+    f = InferenceFindings()
+    CC.stack_analysis_result!(result, f)
+    return f
+end
+
+# (the frame of inference that a call is made in: not the one of a method that is looked at again with the constants of
+# a call, which is not what is kept)
+function frame_findings(sv)
+    # (a frame that is made for the constants of a call is not what is kept: what it finds is kept with the frame that
+    # made the call, whose code has it)
+    while sv isa CC.InferenceState && sv.result.overridden_by_const !== nothing
+        sv = CC.frame_parent(sv)
+    end
+    return sv isa CC.InferenceState ? findings!(sv.result) : nothing
+end
+
+function note_flag!(sv, name::Symbol)
+    f = frame_findings(sv)
+    f === nothing || setfield!(f, name, true)
+    return
+end
+
+function replay_findings!(c::Compilation, interp, root)
+    cl = c.closures
+    for ci in reachable_code_instances(interp, root)
+        f = findings_of(ci)
+        f === nothing && continue
+        for T in f.functions
+            add_seen_function!(cl, T)
+        end
+        for x in f.noted
+            x in cl.seen_noted || push!(cl.seen_noted, x)
+        end
+        for k in f.noted_asked
+            push!(cl.asked_noted, k)
+        end
+        for x in f.cases
+            push!(c.dispatch.cases, x)
+        end
+        for x in f.cfunctions
+            any(s -> s[1] === x[1] && s[2] == x[2] && s[3] === x[3], cl.seen_cfunctions) || push!(cl.seen_cfunctions, x)
+        end
+        f.dispatch_requested && (cl.dispatch_requested = true)
+        f.union_used && (cl.union_used = true)
+        f.callback_call_requested && (cl.callback_call_requested = true)
+        f.box_function_seen && (cl.box_function_seen = true)
+        for (src, mi) in f.boxes
+            learn_boxes!(c.boxes, src, mi)
+        end
     end
     return
 end

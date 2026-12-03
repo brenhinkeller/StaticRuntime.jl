@@ -124,7 +124,7 @@ end
 # Allocations of objects that can't refer to others are made as such (the collector doesn't look inside them): a call
 # that is `julia.gc_alloc_bytes(ptls, size, type)` or `jl_alloc_genericmemory_unchecked(ptls, nbytes, type)` of a type
 # that is a constant. (Those of `julia.gc_alloc_obj` are made so by the pass that tags them, which sees the type: see
-# `src/llvm/tags.jl`.)
+# `src/llvm.jl`.)
 function classify_allocations!(mod::LLVM.Module)
     fns = LLVM.functions(mod)
     ptrT = LLVM.PointerType()
@@ -389,116 +389,163 @@ end
 # catch that goes on is fine, if what it is in is not repeated.)
 function allocation_is_finite(mod::LLVM.Module; bounded::Bool = false)
     allocators = Set([INLINED_ALLOCATORS..., "static_alloc"])
-    # whether the program is about to stop where the block is: whether every way on from it ends in `unreachable` (an
-    # error that is thrown, or an abort), and none of it goes on to a `ret` or to anything that is not known. A loop on
-    # the way is fine if it is in the part of the program that only stops: what builds the message of an error (`show`,
-    # `escape_string`, `join`) is a loop, and runs once, for an error. It is not if that part is where the program
-    # starts: a loop that goes on until it throws, or exits, is the program, and what it allocates is allocated each
-    # time round.
-    abort_only_cache = Dict{Ptr{Cvoid},Bool}() # (whether no way on from the block goes on, and one ends in `unreachable`: loops do not matter)
-    function abort_only(bb::LLVM.BasicBlock)
-        get!(abort_only_cache, Ptr{Cvoid}(bb.ref)) do
-            seen = Set{Ptr{Cvoid}}()
-            todo = [bb]
-            aborts = false
-            while !isempty(todo)
-                b = pop!(todo)
-                key = Ptr{Cvoid}(b.ref)
-                key in seen && continue
-                push!(seen, key)
-                term = LLVM.terminator(b)
-                if term isa LLVM.UnreachableInst
-                    aborts = true
-                elseif term isa LLVM.BrInst || term isa LLVM.SwitchInst
-                    append!(todo, LLVM.successors(term))
-                else
-                    return false # (`ret`, and what is not known)
-                end
-            end
-            aborts
-        end
+    flow = BlockFlow()
+    stops_at_throw, try_sites = scan_catches!(flow, mod)
+    stops_at_throw || bounded || return false
+    defined = [fn for fn in LLVM.functions(mod) if !LLVM.isdeclaration(fn) && !(LLVM.name(fn) in allocators)]
+    calls, called_only, roots = call_graph(defined)
+    # What makes the arguments of the command line (`command_line_arguments`) allocates as much as
+    # there are arguments, which the system limits and the program does not decide: it is not counted, in any function
+    # that they call (that is only called from them, or where the program is about to stop) either
+    ignored(fn) = startswith(LLVM.name(fn), "julia_command_line_arguments")
+    stops = Dict{Ptr{Cvoid},Bool}() # (the blocks that only lead to `unreachable`)
+    dying_is_final = Ref(stops_at_throw) # (whether what is after a throw is no more of the program)
+    block_dies(b) = dying_is_final[] && get!(() -> dies(flow, b), stops, Ptr{Cvoid}(b.ref))
+    loops = Dict{Ptr{Cvoid},Bool}()
+    # (the loop that makes the arguments of the command line is one that runs as many times as there are arguments,
+    # which is fixed when the program starts: see `command_line_arguments`)
+    block_in_loop(b) = get!(loops, Ptr{Cvoid}(b.ref)) do
+        startswith(LLVM.name(LLVM.parent(b)), "julia_command_line_arguments") ? false : in_loop(flow, b)
     end
-    # whether a way on from the block goes round (in the blocks that can be reached from it)
-    function goes_round(bb::LLVM.BasicBlock)
-        state = Dict{Ptr{Cvoid},Int}() # (1: on the way from `bb`, 2: done)
-        function visit(b)
-            key = Ptr{Cvoid}(b.ref)
-            get(state, key, 0) == 1 && return true
-            get(state, key, 0) == 2 && return false
-            state[key] = 1
-            term = LLVM.terminator(b)
-            found = (term isa LLVM.BrInst || term isa LLVM.SwitchInst) && any(visit, LLVM.successors(term))
-            state[key] = 2
-            return found
+    once = Set{Ptr{Cvoid}}()
+    if bounded
+        if !stops_at_throw
+            # A catch that goes on: what is thrown is not the end, but each throw is for a `try` that was run, so the
+            # throws are as many as the `try`s are run, which is finite if none is in a loop or in a function that is
+            # run again and again
+            once = functions_run_once(defined, roots, called_only, calls, block_dies, block_in_loop)
+            dying_is_final[] = all(site -> Ptr{Cvoid}(site[1].ref) in once && !block_in_loop(site[2]), try_sites)
         end
-        return visit(bb)
+        once = functions_run_once(defined, roots, called_only, calls, block_dies, block_in_loop)
     end
-    predecessors_cache = Dict{Ptr{Cvoid},Dict{Ptr{Cvoid},Vector{LLVM.BasicBlock}}}() # (of the blocks of each function)
-    function predecessors(fn::LLVM.Function)
-        get!(predecessors_cache, Ptr{Cvoid}(fn.ref)) do
-            preds = Dict{Ptr{Cvoid},Vector{LLVM.BasicBlock}}()
-            for b in LLVM.blocks(fn)
-                term = LLVM.terminator(b)
-                (term isa LLVM.BrInst || term isa LLVM.SwitchInst) || continue
-                for succ in LLVM.successors(term)
-                    push!(get!(Vector{LLVM.BasicBlock}, preds, Ptr{Cvoid}(succ.ref)), b)
-                end
-            end
-            preds
-        end
-    end
-    # whether the way from the start of the function to the block is through blocks that only stop: whether the function
-    # begins with the part that it is about to stop in
-    function starts_stopping(bb::LLVM.BasicBlock)
-        fn = LLVM.parent(bb)
-        entry = first(LLVM.blocks(fn))
-        preds = predecessors(fn)
+    doomed = functions_that_only_stop(defined, called_only, calls, block_dies, ignored)
+    return !allocates_where_needed(defined, doomed, once, called_only, calls, allocators, bounded, block_dies, block_in_loop, ignored)
+end
+
+## The blocks of the functions of a module: where they go, and what stops
+
+# What is known of the blocks of the functions of a module, as it is asked: a cache for each question (the keys are the addresses of the blocks, and of the functions)
+struct BlockFlow
+    aborts::Dict{Ptr{Cvoid},Bool}                                         # (whether no way on from the block goes on, and one ends in `unreachable`: loops do not matter)
+    predecessors::Dict{Ptr{Cvoid},Dict{Ptr{Cvoid},Vector{LLVM.BasicBlock}}} # (of the blocks of each function)
+    catches::Dict{Ptr{Cvoid},Vector{LLVM.BasicBlock}}                     # (the blocks that catch, of each function: after a throw, control goes to one of them)
+end
+BlockFlow() = BlockFlow(Dict{Ptr{Cvoid},Bool}(), Dict{Ptr{Cvoid},Dict{Ptr{Cvoid},Vector{LLVM.BasicBlock}}}(), Dict{Ptr{Cvoid},Vector{LLVM.BasicBlock}}())
+
+# whether the program is about to stop where the block is: whether every way on from it ends in `unreachable` (an
+# error that is thrown, or an abort), and none of it goes on to a `ret` or to anything that is not known. A loop on
+# the way is fine if it is in the part of the program that only stops: what builds the message of an error (`show`,
+# `escape_string`, `join`) is a loop, and runs once, for an error. It is not if that part is where the program
+# starts: a loop that goes on until it throws, or exits, is the program, and what it allocates is allocated each
+# time round.
+function abort_only(flow::BlockFlow, bb::LLVM.BasicBlock)
+    get!(flow.aborts, Ptr{Cvoid}(bb.ref)) do
         seen = Set{Ptr{Cvoid}}()
         todo = [bb]
+        aborts = false
         while !isempty(todo)
             b = pop!(todo)
-            b == entry && return true
             key = Ptr{Cvoid}(b.ref)
             key in seen && continue
             push!(seen, key)
-            for p in get(preds, key, LLVM.BasicBlock[])
-                abort_only(p) && push!(todo, p) # (a block that can go on is a place that this part is entered from)
+            term = LLVM.terminator(b)
+            if term isa LLVM.UnreachableInst
+                aborts = true
+            elseif term isa LLVM.BrInst || term isa LLVM.SwitchInst
+                append!(todo, LLVM.successors(term))
+            else
+                return false # (`ret`, and what is not known)
             end
         end
-        return false
+        aborts
     end
-    dies(bb::LLVM.BasicBlock) = abort_only(bb) && (!goes_round(bb) || !starts_stopping(bb))
-    # whether the block is in a loop of its function: whether it can be reached from itself (what is not known is taken
-    # to be)
-    function in_loop(bb::LLVM.BasicBlock)
-        seen = Set{Ptr{Cvoid}}()
-        todo = LLVM.BasicBlock[]
-        function push_successors(b)
+end
+
+# whether a way on from the block goes round (in the blocks that can be reached from it)
+function goes_round(bb::LLVM.BasicBlock)
+    state = Dict{Ptr{Cvoid},Int}() # (1: on the way from `bb`, 2: done)
+    function visit(b)
+        key = Ptr{Cvoid}(b.ref)
+        get(state, key, 0) == 1 && return true
+        get(state, key, 0) == 2 && return false
+        state[key] = 1
+        term = LLVM.terminator(b)
+        found = (term isa LLVM.BrInst || term isa LLVM.SwitchInst) && any(visit, LLVM.successors(term))
+        state[key] = 2
+        return found
+    end
+    return visit(bb)
+end
+
+function block_predecessors(flow::BlockFlow, fn::LLVM.Function)
+    get!(flow.predecessors, Ptr{Cvoid}(fn.ref)) do
+        preds = Dict{Ptr{Cvoid},Vector{LLVM.BasicBlock}}()
+        for b in LLVM.blocks(fn)
             term = LLVM.terminator(b)
-            term isa LLVM.UnreachableInst && (append!(todo, get(catches, Ptr{Cvoid}(LLVM.parent(b).ref), LLVM.BasicBlock[])); return true) # (a throw goes to a catch of the function, if there is one)
-            term isa LLVM.RetInst && return true
-            (term isa LLVM.BrInst || term isa LLVM.SwitchInst) || return false
-            append!(todo, LLVM.successors(term))
-            return true
+            (term isa LLVM.BrInst || term isa LLVM.SwitchInst) || continue
+            for succ in LLVM.successors(term)
+                push!(get!(Vector{LLVM.BasicBlock}, preds, Ptr{Cvoid}(succ.ref)), b)
+            end
         end
-        push_successors(bb) || return true
-        while !isempty(todo)
-            b = pop!(todo)
-            b == bb && return true
-            key = Ptr{Cvoid}(b.ref)
-            key in seen && continue
-            push!(seen, key)
-            push_successors(b) || return true
-        end
-        return false
+        preds
     end
-    # Whether an exception that is thrown stops the program: whether what a `catch` runs for an exception ends in
-    # `unreachable`. (If it does not, a block that ends in `unreachable` can be followed by more of the program, and is
-    # no end.) A `try` is `sigsetjmp` and a branch on whether it is 0 (nothing was thrown): the other branch is what
-    # catches.
+end
+
+# whether the way from the start of the function to the block is through blocks that only stop: whether the function
+# begins with the part that it is about to stop in
+function starts_stopping(flow::BlockFlow, bb::LLVM.BasicBlock)
+    fn = LLVM.parent(bb)
+    entry = first(LLVM.blocks(fn))
+    preds = block_predecessors(flow, fn)
+    seen = Set{Ptr{Cvoid}}()
+    todo = [bb]
+    while !isempty(todo)
+        b = pop!(todo)
+        b == entry && return true
+        key = Ptr{Cvoid}(b.ref)
+        key in seen && continue
+        push!(seen, key)
+        for p in get(preds, key, LLVM.BasicBlock[])
+            abort_only(flow, p) && push!(todo, p) # (a block that can go on is a place that this part is entered from)
+        end
+    end
+    return false
+end
+
+dies(flow::BlockFlow, bb::LLVM.BasicBlock) = abort_only(flow, bb) && (!goes_round(bb) || !starts_stopping(flow, bb))
+
+# whether the block is in a loop of its function: whether it can be reached from itself (what is not known is taken
+# to be)
+function in_loop(flow::BlockFlow, bb::LLVM.BasicBlock)
+    seen = Set{Ptr{Cvoid}}()
+    todo = LLVM.BasicBlock[]
+    function push_successors(b)
+        term = LLVM.terminator(b)
+        term isa LLVM.UnreachableInst && (append!(todo, get(flow.catches, Ptr{Cvoid}(LLVM.parent(b).ref), LLVM.BasicBlock[])); return true) # (a throw goes to a catch of the function, if there is one)
+        term isa LLVM.RetInst && return true
+        (term isa LLVM.BrInst || term isa LLVM.SwitchInst) || return false
+        append!(todo, LLVM.successors(term))
+        return true
+    end
+    push_successors(bb) || return true
+    while !isempty(todo)
+        b = pop!(todo)
+        b == bb && return true
+        key = Ptr{Cvoid}(b.ref)
+        key in seen && continue
+        push!(seen, key)
+        push_successors(b) || return true
+    end
+    return false
+end
+
+# Whether an exception that is thrown stops the program: whether what a `catch` runs for an exception ends in
+# `unreachable`. (If it does not, a block that ends in `unreachable` can be followed by more of the program, and is
+# no end.) A `try` is `sigsetjmp` and a branch on whether it is 0 (nothing was thrown): the other branch is what
+# catches. Gives that, and the places that the `try`s are (the function and the block), and notes the blocks that catch in `flow`.
+function scan_catches!(flow::BlockFlow, mod::LLVM.Module)
     stops_at_throw = true
     try_sites = Tuple{LLVM.Function,LLVM.BasicBlock}[]
-    catches = Dict{Ptr{Cvoid},Vector{LLVM.BasicBlock}}() # (the blocks that catch, of each function: after a throw, control goes to one of them)
     for fn in LLVM.functions(mod)
         LLVM.isdeclaration(fn) && continue
         for bb in LLVM.blocks(fn), inst in LLVM.instructions(bb)
@@ -518,19 +565,29 @@ function allocation_is_finite(mod::LLVM.Module; bounded::Bool = false)
                     if !(branch isa LLVM.BrInst && length(LLVM.successors(branch)) == 2)
                         @debug("setjmp branch not expected", function_name = LLVM.name(fn))
                         stops_at_throw = false
-                    elseif (push!(get!(Vector{LLVM.BasicBlock}, catches, Ptr{Cvoid}(fn.ref)), last(collect(LLVM.successors(branch)))); !dies(last(collect(LLVM.successors(branch))))) # (the false branch: it was thrown)
-                        @debug("a catch that goes on", function_name = LLVM.name(fn))
-                        stops_at_throw = false
+                    else
+                        caught = last(collect(LLVM.successors(branch))) # (the false branch: it was thrown)
+                        push!(get!(Vector{LLVM.BasicBlock}, flow.catches, Ptr{Cvoid}(fn.ref)), caught)
+                        if !dies(flow, caught)
+                            @debug("a catch that goes on", function_name = LLVM.name(fn))
+                            stops_at_throw = false
+                        end
                     end
                 end
             end
         end
     end
-    stops_at_throw || bounded || return false
-    defined = [fn for fn in LLVM.functions(mod) if !LLVM.isdeclaration(fn) && !(LLVM.name(fn) in allocators)]
-    calls = Dict{Ptr{Cvoid},Vector{Tuple{LLVM.Function,LLVM.BasicBlock}}}() # (where each is called from)
-    called_only = Set{Ptr{Cvoid}}()  # (those that are only called: nothing refers to them otherwise)
-    roots = Set{Ptr{Cvoid}}()        # (those that nothing refers to: the entry point)
+    return stops_at_throw, try_sites
+end
+
+## Who calls whom
+
+# Where each of the functions is called from (`calls`: the function and the block of each call), those that are only called (nothing refers to them otherwise: `called_only`), and those
+# that nothing refers to (`roots`: the entry point).
+function call_graph(defined)
+    calls = Dict{Ptr{Cvoid},Vector{Tuple{LLVM.Function,LLVM.BasicBlock}}}()
+    called_only = Set{Ptr{Cvoid}}()
+    roots = Set{Ptr{Cvoid}}()
     # A call of a function of the runtime by `ccall` goes through a function of its own (`jlplt_name`), which refers to
     # the function, and calls it by its address: it is a call of the function
     in_stub(inst) = LLVM.name(LLVM.parent(LLVM.parent(inst))) |> name -> startswith(name, "jlplt_")
@@ -567,49 +624,32 @@ function allocation_is_finite(mod::LLVM.Module; bounded::Bool = false)
     for (stub, target) in stubs # (what calls the stub calls the function)
         haskey(calls, Ptr{Cvoid}(target.ref)) && haskey(calls, Ptr{Cvoid}(stub.ref)) && append!(calls[Ptr{Cvoid}(target.ref)], calls[Ptr{Cvoid}(stub.ref)])
     end
-    # What makes the arguments of the command line (`command_line_arguments`) allocates as much as
-    # there are arguments, which the system limits and the program does not decide: it is not counted, in any function
-    # that they call (that is only called from them, or where the program is about to stop) either
-    ignored(fn) = startswith(LLVM.name(fn), "julia_command_line_arguments")
-    stops = Dict{Ptr{Cvoid},Bool}() # (the blocks that only lead to `unreachable`)
-    dying_is_final = Ref(stops_at_throw) # (whether what is after a throw is no more of the program)
-    block_dies(b) = dying_is_final[] && get!(() -> dies(b), stops, Ptr{Cvoid}(b.ref))
-    loops = Dict{Ptr{Cvoid},Bool}()
-    # (the loop that makes the arguments of the command line is one that runs as many times as there are arguments,
-    # which is fixed when the program starts: see `command_line_arguments`)
-    block_in_loop(b) = get!(loops, Ptr{Cvoid}(b.ref)) do
-        startswith(LLVM.name(LLVM.parent(b)), "julia_command_line_arguments") ? false : in_loop(b)
-    end
-    # The functions that run a finite number of times, from the entry point on (what is called from itself is not
-    # reached)
-    function run_once()
-        once = copy(roots)
-        while true
-            added = false
-            for fn in defined
-                key = Ptr{Cvoid}(fn.ref)
-                (key in once || !(key in called_only)) && continue
-                if all(site -> block_dies(site[2]) || (Ptr{Cvoid}(site[1].ref) in once && !block_in_loop(site[2])), calls[key])
-                    push!(once, key)
-                    added = true
-                end
+    return calls, called_only, roots
+end
+
+## What runs how often
+
+# The functions that run a finite number of times, from the entry point on (what is called from itself is not
+# reached)
+function functions_run_once(defined, roots, called_only, calls, block_dies, block_in_loop)
+    once = copy(roots)
+    while true
+        added = false
+        for fn in defined
+            key = Ptr{Cvoid}(fn.ref)
+            (key in once || !(key in called_only)) && continue
+            if all(site -> block_dies(site[2]) || (Ptr{Cvoid}(site[1].ref) in once && !block_in_loop(site[2])), calls[key])
+                push!(once, key)
+                added = true
             end
-            added || return once
         end
+        added || return once
     end
-    once = Set{Ptr{Cvoid}}()
-    if bounded
-        if !stops_at_throw
-            # A catch that goes on: what is thrown is not the end, but each throw is for a `try` that was run, so the
-            # throws are as many as the `try`s are run, which is finite if none is in a loop or in a function that is
-            # run again and again
-            once = run_once()
-            dying_is_final[] = all(site -> Ptr{Cvoid}(site[1].ref) in once && !block_in_loop(site[2]), try_sites)
-        end
-        once = run_once()
-    end
-    # The functions that are only called where the program is about to stop (the function that makes an exception, which
-    # its caller throws): what they allocate is allocated then too.
+end
+
+# The functions that are only called where the program is about to stop (the function that makes an exception, which
+# its caller throws): what they allocate is allocated then too.
+function functions_that_only_stop(defined, called_only, calls, block_dies, ignored)
     doomed = copy(called_only)
     changed = true
     while changed
@@ -623,6 +663,11 @@ function allocation_is_finite(mod::LLVM.Module; bounded::Bool = false)
             end
         end
     end
+    return doomed
+end
+
+# Whether a function allocates where the program does not stop (and, with `bounded`, where it is not run once and out of a loop): then there is something that a collector is for
+function allocates_where_needed(defined, doomed, once, called_only, calls, allocators, bounded, block_dies, block_in_loop, ignored)
     for fn in defined
         key = Ptr{Cvoid}(fn.ref)
         (key in doomed || ignored(fn)) && continue
@@ -638,10 +683,10 @@ function allocation_is_finite(mod::LLVM.Module; bounded::Bool = false)
             bounded && key in once && !block_in_loop(bb) && continue
             @debug("A collector is needed: this function allocates where it can return" * (bounded ? ", or repeatedly" : ""), function_name = LLVM.name(fn),
                    called_from = join([string(LLVM.name(site[1]), " once=", Ptr{Cvoid}(site[1].ref) in once, " dies=", block_dies(site[2]), " loop=", block_in_loop(site[2])) for site in calls[key]], "; "), in_once = key in once, called_only = key in called_only)
-            return false
+            return true
         end
     end
-    return true
+    return false
 end
 
 # Whether the code registers finalizers: a C function for an object (`BigInt` does), or `finalizer(f, x)`, which is

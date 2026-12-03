@@ -186,6 +186,12 @@ new process; `Random.seed!(seed)` sets it, so a seeded program gives Julia's num
 (`Xoshiro(1)`, `MersenneTwister(1)`) and `RandomDevice` work as in Julia. There is one default generator for the whole
 program, not one for each task.
 
+## Dimensions that are constants: `cat` and `mapslices`
+
+`cat(A, B; dims = 1)` and `mapslices(f, A; dims = 1)` work when the dimensions are constants (a number, or a tuple of them), as they are written in a program. Julia compiles them for any dimensions, which a program can not have: the
+type of what they build depends on which dimensions are meant. Here they are rewritten when compiling to the form that has the dimensions in its type (`cat` takes `dims = Val(1)` in Julia itself, and `mapslices` has a copy of
+Julia's own for it, `mapslices_val` in `src/overrides/collections.jl`). Dimensions that are only known when the program runs are not supported by these two. (`sum(A; dims = 1)`, `maximum`, `mapreduce`, `stack`, `selectdim` and `eachslice` with constants work as they are.)
+
 ## Libraries: `BigInt`, `BigFloat`, `Regex`, JLLs and libraries of your own
 
 A `ccall` into a compiled library (e.g., `ccall((:name, "libname"), ...)`) should be supported as a dynamic call in the compiled program. 
@@ -226,6 +232,10 @@ Base features that work through this mechanism (and are included in the unit tes
 Most other libraries, including JLLs and `LazyLibraries` in base or user code should be supported in the same way.
 Exceptions are functions of the math library (`libm`, `libopenlibm`), which are linked by name instead,
 and libraries of the Julia runtime (libjulia, libuv, ...), which are not included.
+
+A `ccall` of a name with no library (`ccall(:ffs, Cint, (Cint,), 8)`) is a call of the C library of the target, as it is in C: it is a symbol that the linker resolves, and a name that nothing has is an error of the linker when the program is made
+(`Undefined symbols ...`), and not a program that aborts when it is run. The standard functions of C and of the math library are known to the compiler, and any other name is left to the linker, except for the functions of libjulia (`jl_...`), which a program
+does not have, and WebAssembly, whose host has the functions that it has (a name that it does not have is an error that says so). The signature is that of the `ccall`: what C takes from a header is not checked.
 
 Limits: a `Ptr` field (i.e., an address) as a constant of the program is null in compiled code, 
 and will trigger a warning during compilation.
@@ -342,8 +352,8 @@ What is read is, for the compiler, a value of one of those types (a union that J
 * **Dates**: `Date`, `DateTime` and `Time` (construction, fields, arithmetic with periods, ranges, `dayofweek` and the like, `monthname`, `show`),  
   parsing a string (`Date("2021-12-25")`, `DateTime(...)`, `tryparse`, and with a format), 
   `now()` and `today()` (the time zone of the machine that runs the program). 
-  A format made at compile-time with the macro works: `Dates.format(d, dateformat"dd/mm/yyyy")`.
-  However, `Dates.format(d, "dd/mm/yyyy")` makes a format when the program runs, from the characters of the string, which is not supported.
+  A format made when compiling works: with the macro, `Dates.format(d, dateformat"dd/mm/yyyy")`, and as a string that is a constant, `Dates.format(d, "dd/mm/yyyy")`, `Date(s, "dd/mm/yyyy")` (also `DateTime` and `Time`) and `DateFormat("yyyy-mm-dd")`.
+  A format that is not a constant string (one that the program reads or makes, or that is given with a `locale`) is made from the characters of the string when the program runs, which is not supported.
 * **Future**: `copy!`; not `randjump`
 * **Libdl**: `dlopen`, `dlsym` and `dlclose` of libraries opened when the program runs, not `DL_LOAD_PATH`
 * **Logging.** `@warn`, `@info` and `@error` write to the standard error, as the default logger of Julia does to something that is not a terminal

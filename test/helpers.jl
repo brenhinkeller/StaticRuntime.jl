@@ -24,7 +24,7 @@ Compile the zero-argument `f` as the program that prints its result (see `make_m
 """
 function compile_main(f; kwargs...)
     main = StaticRuntime.make_main(f)
-    return Base.invokelatest(compile_executable, main, ENTRY_TYPES, mktempdir(), string(nameof(main)); kwargs...)
+    return compile_executable(main, ENTRY_TYPES, mktempdir(), string(nameof(main)); kwargs...)
 end
 
 # what the program of `f` writes to its standard output (including the result, in the last line)
@@ -39,13 +39,13 @@ end
 
 # compile `main(argc, argv)`, run it, and return what it prints
 function run_main(main; dir = mktempdir())
-    exe = Base.invokelatest(compile_executable, main, ENTRY_TYPES, dir, string(nameof(main)))
+    exe = compile_executable(main, ENTRY_TYPES, dir, string(nameof(main)))
     return readchomp(`$exe`)
 end
 
 # The exit status and the standard error of a program that is expected to fail (what it says when it stops is not for the log of the tests)
 function run_main_failing(main; dir = mktempdir())
-    exe = Base.invokelatest(compile_executable, main, ENTRY_TYPES, dir, string(nameof(main)))
+    exe = compile_executable(main, ENTRY_TYPES, dir, string(nameof(main)))
     out, err = tempname(), tempname()
     p = run(ignorestatus(pipeline(`$exe`; stdout = out, stderr = err)))
     return p.exitcode, read(err, String)
@@ -66,6 +66,8 @@ opaque(x::Symbol) = time_ns() >> 63 == 0 ? x : :opaque_other
 opaque(x::String) = time_ns() >> 63 == 0 ? x : "opaque_other"
 # (a type that is chosen when the program runs, between `T` and another)
 opaque(::Type{T}) where {T} = time_ns() >> 63 == 0 ? T : Nothing
+# a value that the compiler does not know the type of (`Any`), for the calls over the types that a value of `Any` can have (core/dispatch.jl, core/slots.jl)
+anyvalue(x) = Base.inferencebarrier(x)::Any
 
 # The calls whose arguments stay as they are in `@opaque`: the ones that have to be constants for the types to be known (`Val(3)`, `ntuple(f, 3)`), the fields that are named, and the calls to C
 const OPAQUE_KEEP = (:Val, :ntuple, :getfield, :setfield!, :getproperty, :setproperty!, :fieldtype, :hasfield, :NamedTuple, :ccall, :Symbol, :Tuple, :NTuple, :reshape, :zeros, :ones, :fill, :Matrix, :Vector, :Array, :ones, :rand, :randn)
@@ -182,3 +184,20 @@ function check_cases(cases; broken = (), folded_ok = (), batch::Bool = true, chu
     end
     return nothing
 end
+
+# The cases of `Regex` that the programs with PCRE2 (core/libraries.jl) and the programs without it (`libraries = :replace`, core/regex_replace.jl) are both checked with: they have to do the same, which is what is
+# compared with Julia. `s` makes a string that the compiler does not know.
+common_regex_cases(s) = [
+    "match" => () -> (m = match(r"b+", s("aabbb")); m === nothing ? 0 : length(m.match)),
+    "no match" => () -> match(r"z", s("aabbb")) === nothing ? 1 : 0,
+    "occursin" => () -> Int(occursin(r"^a+b", s("aabbb"))),
+    "captures" => () -> (m = match(r"(\d+)-(\d+)", s("tel 555-1234 x")); m === nothing ? 0 : parse(Int, m[1]) + parse(Int, m[2])),
+    "named, string" => () -> (m = match(r"(?<k>[a-z]+)=(?<v>\d+)", s("key=42")); m === nothing ? 0 : parse(Int, m["v"])),
+    "named, symbol" => () -> (m = match(r"(?<k>[a-z]+)=(?<v>\d+)", s("key=42")); m === nothing ? 0 : parse(Int, m[:v])),
+    "replace" => () -> length(replace(s("a1b22c333"), r"\d+" => "#")),
+    "eachmatch" => () -> count(_ -> true, eachmatch(r"\w+", s("one two three"))),
+    "split" => () -> length(split(s("a, b,c ,d"), r"\s*,\s*")),
+    "startswith" => () -> Int(startswith(s("abc"), r"ab")),
+    "unicode" => () -> (m = match(r"é+", s("caféé!")); m === nothing ? 0 : length(m.match)),
+    "caseless" => () -> Int(occursin(r"HELLO"i, s("say hello"))),
+]

@@ -53,7 +53,8 @@ function closure_assigns_box(T, world::UInt, seen::Set{Any}, depth::Int = 0)
     for mm in ms
         m = (mm::Core.MethodMatch).method
         isdefined(m, :source) || isdefined(m, :generator) && return true
-        src = try Base.uncompressed_ast(m) catch; return true end
+        src = attempt(() -> Base.uncompressed_ast(m))
+        src === nothing && return true
         code = src.code
         for st in code
             call = st isa Expr && st.head === :(=) && length(st.args) == 2 ? st.args[2] : st
@@ -291,7 +292,7 @@ function field_remaker(c::Compilation, @nospecialize(sv), argtypes::Vector{Any})
     sv isa CC.InferenceState && (m = sv.linfo.def; m isa Method && m.name === :remade_field && m.module === @__MODULE__) && return nothing
     key = (T, name.val)
     haskey(c.objects.remakers, key) && return c.objects.remakers[key]
-    make = try Base.invokelatest(remade_by, T, Val(name.val)) catch; nothing end
+    make = attempt(() -> Base.invokelatest(remade_by, T, Val(name.val)))
     c.objects.remakers[key] = make
     return make
 end

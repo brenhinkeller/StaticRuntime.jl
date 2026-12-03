@@ -1,5 +1,5 @@
 # A minimal, libjulia-free runtime for statically compiled code, which is installed in the code
-# that StaticCompiler generates by `link_runtime!` (see `llvm_postprocess` in `entry_points.jl`).
+# that StaticCompiler generates by `link_runtime!` (see `llvm_postprocess` in `StaticRuntime.jl`).
 #
 # GPUCompiler lowers most of the Julia runtime interface to a small set of hooks
 # (`gpu_gc_pool_alloc`, ...), but StaticCompiler compiles with `libraries=false`, so nothing
@@ -57,7 +57,54 @@ function abort_message!(builder::LLVM.IRBuilder, mod::LLVM.Module, message)
     return
 end
 
-include("target.jl")      # the system and the architecture that the program is made for
+## The target: The system and the architecture that the program that is being compiled is made for. The code of the runtime and of the overrides that differs between systems (the flags of
+# `open`, the layout of `struct stat`, the names of functions of the C library) is chosen by these, by `if target_macos()`, and not by `@static if Sys.isapple()`, which is the
+# host's, chosen when this package is compiled: a program for another system than the host's has the code of its own. While a program is compiled the calls of `target_system()`
+# and `target_arch()` are constants for the inference (see `src/inference/dispatch.jl`), so the code for the other systems is not looked at, and not in the program; where they
+# are called as Julia code they are the host's, unless `with_target` says another.
+
+## Failures that are an answer
+#
+# What is asked of reflection, of the code of a package or of the user's hooks, or of a tool of the system can fail, and the failure is then the answer (there is no method, the library is not there):
+# those are `attempt`s. A failure is not an interruption: `InterruptException` (Ctrl-C) is not an answer to anything, and is always thrown on, so that a compilation, or a test that tries a program, can be stopped.
+rethrow_interrupt(e) = e isa InterruptException && rethrow(e)
+
+"`f()`, or `default` if it throws (see `rethrow_interrupt`)"
+function attempt(f, default = nothing)
+    try
+        return f()
+    catch e
+        rethrow_interrupt(e)
+        return default
+    end
+end
+
+# the system of the host (the one place that it is found out: `host_system()` in cross.jl is made of it)
+const HOST_SYSTEM = Sys.isapple() ? :macos : Sys.islinux() ? :linux : Sys.iswindows() ? :windows : :unknown
+const TARGET_SYSTEM = Base.ScopedValues.ScopedValue{Symbol}(HOST_SYSTEM)
+const TARGET_ARCH = Base.ScopedValues.ScopedValue{Symbol}(Sys.ARCH)
+# whether the program is made for a target other than the host's (what the host has when the program is made, as the library that BLAS is in, is not what the program finds where it runs)
+const TARGET_CROSS = Base.ScopedValues.ScopedValue{Bool}(false)
+# for a program for Windows, whether its C library is the universal one (`ucrt`) and not `msvcrt` (see `windows_crt` in `cross.jl`): the streams and `printf` that StaticTools has are those of the one that is asked
+const TARGET_UCRT = Base.ScopedValues.ScopedValue{Bool}(false)
+
+"The system that the program is made for: `:macos`, `:linux`, ... (a constant while the program is compiled)"
+@inline target_system() = TARGET_SYSTEM[]
+"The architecture that the program is made for: `:aarch64`, `:x86_64`, ... (a constant while the program is compiled)"
+@inline target_arch() = TARGET_ARCH[]
+@inline target_macos() = target_system() === :macos
+@inline target_windows() = target_system() === :windows
+@inline target_wasm() = target_system() === :wasm
+"For a program for Windows, whether its C library is the UCRT and not `msvcrt` (a constant while the program is compiled)"
+@inline target_ucrt() = TARGET_UCRT[]
+# the value for macOS, or the one for the other systems that this package has code for (Linux)
+@inline target_choice(macos, other) = target_macos() ? macos : other
+# the value for each of the systems that this package has code for
+@inline target_value(macos, linux, windows) = target_macos() ? macos : target_windows() ? windows : linux
+
+# Run `f` with the target of a compilation: `system` and `arch` as symbols
+with_target(f, system::Symbol, arch::Symbol; cross::Bool = false, ucrt::Bool = false) = Base.ScopedValues.with(f, TARGET_SYSTEM => system, TARGET_ARCH => arch, TARGET_CROSS => cross, TARGET_UCRT => ucrt)
+
 include("heap.jl")        # the allocator and the collector, in Julia (compiled into the program)
 include("shims.jl")       # the runtime in LLVM IR, and the functions that a program may call
 include("strict.jl")      # what is refused, and what aborts
@@ -167,7 +214,7 @@ function link_runtime_resolving!(mod::LLVM.Module; strict::Bool = true, stub_err
                                                                             describe_unresolved(e.failures, addresses)))
     end
     say_dangling_pointers(e)
-    strip && LLVM.strip_debuginfo!(mod) # (what refusing the code needed it for is done: see `entry_points.jl`)
+    strip && LLVM.strip_debuginfo!(mod) # (what refusing the code needed it for is done: see `StaticRuntime.jl`)
     define_dynamic_stubs!(mod)
     needed = filter(RUNTIME_SHIM_FUNCTIONS) do name
         haskey(LLVM.functions(mod), name) && LLVM.isdeclaration(LLVM.functions(mod)[name])

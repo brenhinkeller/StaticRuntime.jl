@@ -17,7 +17,7 @@ split_apply_type(::Type{F}, ::Type{A}, ::Type{B}, ::Type{C}) where {F,A,B,C} = F
 # of a few such (`Type{X}` is a `Core.TypeEq`, and in what inference has, a `Core.TypeEgal{X}`, which is a subtype of
 # it)
 exact_type_argument(@nospecialize(t)) = (t isa CC.Const && t.val isa Type) ||
-    ((t isa Core.TypeEq || t isa Core.TypeEgal) && (p = try Base.type_parameter(t) catch; nothing end; p isa Type && !CC.has_free_typevars(p)))
+    ((t isa Core.TypeEq || t isa Core.TypeEgal) && (p = attempt(() -> Base.type_parameter(t)); p isa Type && !CC.has_free_typevars(p)))
 
 function few_types_argument(@nospecialize(t))
     t isa Union || return false
@@ -43,7 +43,8 @@ function applied_types(argtypes)
     for combination in Iterators.product(choices...)
         R = try
             Core.apply_type(combination...)
-        catch
+        catch e
+            rethrow_interrupt(e)
             return nothing
         end
         push!(made, Core.TypeEgal{R})

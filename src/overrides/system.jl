@@ -47,6 +47,19 @@ end
 
 # There is one thread
 @device_override Base.Threads.nthreads() = 1
+@device_override Base.Threads.maxthreadid() = 1 # (`OncePerThread`, and a package's per-thread scratch with it, asks)
+
+# A program has no backtraces (they are made of the frames of the stack of Julia, and of its tables of the code): the ones that are asked for are empty, as the
+# backtrace of an uncaught exception is (see `docs/src/limits.md`), so that `catch_backtrace()` and `stacktrace()` of a program that logs them compile
+@device_override Base.backtrace() = Union{Ptr{Cvoid},Base.InterpreterIP}[]
+@device_override Base.catch_backtrace() = Union{Ptr{Cvoid},Base.InterpreterIP}[]
+@device_override Base.stacktrace() = Base.StackTraces.StackFrame[]
+@device_override Base.stacktrace(c_funcs::Bool) = Base.StackTraces.StackFrame[]
+@device_override Base.stacktrace(trace::Vector) = Base.StackTraces.StackFrame[]
+@device_override Base.stacktrace(trace::Vector, c_funcs::Bool) = Base.StackTraces.StackFrame[]
+@device_override Base.show_backtrace(io::IO, t::Vector) = nothing # (no frames: nothing to show; the table of the frames of Julia's code is not in the program)
+@device_override Base.current_exceptions(; backtrace::Bool = true) = Base.ExceptionStack(NamedTuple{(:exception, :backtrace)}[])
+@device_override Base.current_exceptions(task::Task; backtrace::Bool = true) = Base.ExceptionStack(NamedTuple{(:exception, :backtrace)}[])
 
 # The time of day: `jl_gettimeofday` is a function of libjulia; `gettimeofday` is that of the C library (so
 # `Dates.now()` and `today()` work: the zone is that of the machine that runs the program, from `localtime_r`)

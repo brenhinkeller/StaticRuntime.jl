@@ -25,7 +25,7 @@ end
     # the type of the stream is not known when compiling (an abstract type that has too many subtypes, none of which is registered: dynamic dispatch)
     printing() = (io = Base.inferencebarrier(STDOUT)::IO; println(io, "a"); 1)
     main = StaticRuntime.make_main(printing)
-    compile(; kwargs...) = Base.invokelatest(compile_executable, main, (Int, Ptr{Ptr{UInt8}}), mktempdir(), string(nameof(main)); kwargs...)
+    compile(; kwargs...) = compile_executable(main, (Int, Ptr{Ptr{UInt8}}), mktempdir(), string(nameof(main)); kwargs...)
 
     err = try compile(); nothing catch e; e end
     @test err isa UnsupportedCodeError
@@ -43,7 +43,7 @@ end
     # a global variable that is not a constant (`Base.PROGRAM_FILE`) is read by its address in this process: the message says so (the `stderr` of Base, which is a global of the abstract type `IO`, is `STDERR` in a program)
     uses_stderr() = (println(Base.PROGRAM_FILE); 1)
     stderr_main = StaticRuntime.make_main(uses_stderr)
-    err2 = try Base.invokelatest(compile_executable, stderr_main, (Int, Ptr{Ptr{UInt8}}), mktempdir(), string(nameof(stderr_main))); nothing catch e; e end
+    err2 = try compile_executable(stderr_main, (Int, Ptr{Ptr{UInt8}}), mktempdir(), string(nameof(stderr_main))); nothing catch e; e end
     @test err2 isa UnsupportedCodeError
     @test occursin("by their address", sprint(showerror, err2))
     @test !isempty(err2.pointers) # references to Julia objects by their address are reported too
@@ -52,17 +52,17 @@ end
     # it is reached); `allow` accepts specific runtime functions, and keeps the check for the rest
     dynamic() = (io = Base.inferencebarrier(STDOUT)::IO; println(io, 3); 1)
     dyn_main = StaticRuntime.make_main(dynamic)
-    compile_dynamic(; kwargs...) = Base.invokelatest(compile_executable, dyn_main, (Int, Ptr{Ptr{UInt8}}), mktempdir(), string(nameof(dyn_main)); kwargs...)
+    compile_dynamic(; kwargs...) = compile_executable(dyn_main, (Int, Ptr{Ptr{UInt8}}), mktempdir(), string(nameof(dyn_main)); kwargs...)
     @test_throws UnsupportedCodeError compile_dynamic()
     @test isfile(compile_dynamic(strict = false))
     @test isfile(compile_dynamic(allow = ("ijl_apply_generic",)))
     # (not enough when there are other problems, here references to Julia objects by their address)
-    @test_throws UnsupportedCodeError Base.invokelatest(compile_executable, stderr_main, (Int, Ptr{Ptr{UInt8}}), mktempdir(),
+    @test_throws UnsupportedCodeError compile_executable(stderr_main, (Int, Ptr{Ptr{UInt8}}), mktempdir(),
                                                         string(nameof(stderr_main)); allow = ("ijl_apply_generic",))
     # code that is supported is not affected
     ok() = 1
     ok_main = StaticRuntime.make_main(ok)
-    @test isfile(Base.invokelatest(compile_executable, ok_main, (Int, Ptr{Ptr{UInt8}}), mktempdir(), string(nameof(ok_main))))
+    @test isfile(compile_executable(ok_main, (Int, Ptr{Ptr{UInt8}}), mktempdir(), string(nameof(ok_main))))
 end
 
 # An entry point that does not infer to a concrete type says where in the program that comes from
@@ -72,7 +72,7 @@ inference_always() = inference_leaf(-1) + error("never")
     function message(f)
         main = StaticRuntime.make_main(f)
         err = try
-            Base.invokelatest(compile_executable, main, (Int, Ptr{Ptr{UInt8}}), mktempdir(), string(nameof(main)))
+            compile_executable(main, (Int, Ptr{Ptr{UInt8}}), mktempdir(), string(nameof(main)))
             nothing
         catch e
             e
@@ -99,20 +99,20 @@ cold_reflection(f, x::Int) = x > 0 ? x : error("no method like ", first(methods(
     ]; batch = false)
     # reaching it stops the program, and the message says why
     main = StaticRuntime.make_main(@opaque(() -> cold_dynamic_only(opaque(-1))))
-    exe = Base.invokelatest(compile_executable, main, (Int, Ptr{Ptr{UInt8}}), mktempdir(), string(nameof(main)))
+    exe = compile_executable(main, (Int, Ptr{Ptr{UInt8}}), mktempdir(), string(nameof(main)))
     err_path = tempname()
     proc = run(pipeline(ignorestatus(`$exe`); stdout = devnull, stderr = err_path))
     @test proc.exitcode == 1
     # (and with `stub_errors = false` it is refused, as the same call is where the program goes on)
-    @test_throws UnsupportedCodeError Base.invokelatest(compile_executable, main, (Int, Ptr{Ptr{UInt8}}), mktempdir(), string(nameof(main)); stub_errors = false)
+    @test_throws UnsupportedCodeError compile_executable(main, (Int, Ptr{Ptr{UInt8}}), mktempdir(), string(nameof(main)); stub_errors = false)
     hot = StaticRuntime.make_main(@opaque(() -> cold_dynamic_hot(opaque(3))))
-    @test_throws UnsupportedCodeError Base.invokelatest(compile_executable, hot, (Int, Ptr{Ptr{UInt8}}), mktempdir(), string(nameof(hot)))
+    @test_throws UnsupportedCodeError compile_executable(hot, (Int, Ptr{Ptr{UInt8}}), mktempdir(), string(nameof(hot)))
 end
 
 
 ## the functions that test a program (`src/testing.jl`)
 
-# The functions that look at a program and test it (src/testing.jl, and the introspection functions of src/entry_points.jl): `static_status` and how it classifies, running many cases as one program,
+# The functions that look at a program and test it (src/testing.jl, and the introspection functions of src/StaticRuntime.jl): `static_status` and how it classifies, running many cases as one program,
 # `static_result`, `@static_test`, `undefined_symbols`, `allocation_sites`, `static_code_typed`, `static_code_llvm` and `static_code_native`.
 
 harness_add(n::Int) = n + 1
@@ -170,4 +170,16 @@ harness_throws() = (Base.inferencebarrier(1) > 0 ? throw(ArgumentError("it is no
         @test occursin("harness_add", native)
         @test occursin("ret", native)
     end
+end
+# What is tried fails with an answer, and is not given an interruption as one: Ctrl-C stops a compilation, and a test that tries programs
+@testset "attempt and rethrow_interrupt" begin
+    attempt = StaticRuntime.attempt
+    @test attempt(() -> 7, 3) == 7
+    @test attempt(() -> error("no")) === nothing
+    @test attempt(() -> error("no"), 3) == 3
+    @test attempt(() -> Core.sizeof(Vector{Int}), -1) == 24 # (a reflection that has an answer)
+    @test attempt(() -> Core.sizeof(Integer), -1) == -1     # (and one that has none: an abstract type has no size)
+    @test_throws InterruptException attempt(() -> throw(InterruptException()), 3)
+    @test (try; error("no"); catch e; StaticRuntime.rethrow_interrupt(e); :caught; end) === :caught
+    @test_throws InterruptException (try; throw(InterruptException()); catch e; StaticRuntime.rethrow_interrupt(e); :swallowed; end)
 end

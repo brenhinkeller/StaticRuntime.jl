@@ -31,7 +31,7 @@ function run_case(f)
     main = StaticRuntime.make_main(f)
     dir = mktempdir()
     exe = try
-        Base.invokelatest(compile_executable, main, (Int, Ptr{Ptr{UInt8}}), dir, string(nameof(main)))
+        compile_executable(main, (Int, Ptr{Ptr{UInt8}}), dir, string(nameof(main)))
     catch e
         return "compile error: " * first(replace(sprint(showerror, e), '\n' => ' '), 300)
     end
@@ -56,12 +56,13 @@ end
         run(pipeline(`$(Base.julia_cmd()) --project=$(Base.active_project()) $script $order`; stdout = out, stderr = err))
         return String(take!(out)), String(take!(err))
     end
-    forward, forward_err = compile_in_order("forward")
+    # (the cases in the order that they are in, and each of them twice, which begins with the order that they are in: so that is the one to compare with the other order, and a process less)
     reverse, reverse_err = compile_in_order("reverse")
     twice, twice_err = compile_in_order("twice")
     lines(s) = sort!(filter(!isempty, split(s, '\n')))
-    @test lines(forward) == lines(reverse)
-    @test !any(l -> occursin("error", l), lines(forward)) || (println(forward); false) # (every program was compiled, and ran)
+    forward_lines = sort!(String["$(m[1]) => $(m[2])" for m in (match(r"^(.*?) => (\".*?\"),(\".*\")$", l) for l in lines(twice)) if m !== nothing])
+    @test forward_lines == lines(reverse)
+    @test !any(l -> occursin("error", l), forward_lines) || (println(twice); false) # (every program was compiled, and ran)
     # (each case twice in the same process: the second compilation is the same as the first)
     @test all(l -> (m = match(r"=> (\".*?\"),(\".*\")$", l); m !== nothing && m[1] == m[2]), lines(twice))
 end

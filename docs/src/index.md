@@ -22,7 +22,7 @@ end
 compile_executable(main, (Int, Ptr{Ptr{UInt8}}))   # writes ./main
 ```
 
-Julia 1.14 or later is required, on macOS or Linux.
+Julia 1.14 or later is required, on macOS, Linux or Windows. Programs can also be made for another system than the host's (macOS, Linux, Windows, WebAssembly): see [Cross-compiling](@ref).
 
 ## Example: a differential equation, plotted in the terminal
 

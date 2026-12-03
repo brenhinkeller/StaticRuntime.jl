@@ -9,7 +9,7 @@
         return length(args)
     end
     exe = try
-        Base.invokelatest(compile_executable, args_main, (Vector{String},), mktempdir())
+        compile_executable(args_main, (Vector{String},), mktempdir())
     catch
     end
     @test read(`$exe`, String) == "0\n"
@@ -26,7 +26,7 @@
         println(total)
         return 0
     end
-    exe = Base.invokelatest(compile_executable, stdin_main, (Vector{String},), mktempdir())
+    exe = compile_executable(stdin_main, (Vector{String},), mktempdir())
     @test read(pipeline(`$exe`; stdin = IOBuffer("abc")), String) == "$(sum(codeunits("abc")))\n"
     @test read(pipeline(`$exe`; stdin = IOBuffer("")), String) == "0\n"
 
@@ -37,7 +37,7 @@
         end
         return 0
     end
-    exe = Base.invokelatest(compile_executable, readline_main, (Vector{String},), mktempdir())
+    exe = compile_executable(readline_main, (Vector{String},), mktempdir())
     @test read(pipeline(`$exe`; stdin = IOBuffer("hello\nworld wide\n\nlast")), String) == "5: hello\n10: world wide\n0: \n4: last\n"
 end
 
@@ -48,7 +48,7 @@ end
         dir = mktempdir()
         main = StaticRuntime.make_main(() -> 1)
         name = string(nameof(main))
-        Base.invokelatest(compile_executable, main, (Int, Ptr{Ptr{UInt8}}), dir, name)
+        compile_executable(main, (Int, Ptr{Ptr{UInt8}}), dir, name)
         @test occursin("LC_BUILD_VERSION", read(`otool -l $(joinpath(dir, name * ".o"))`, String))
     end
 end
@@ -129,30 +129,30 @@ end
     @eval no_args_nothing() = println("no arguments")
     @eval no_args_three() = (println("three"); 3)
     @eval no_args_cond() = (rand() < 2 ? 5 : 0)
-    exe = Base.invokelatest(compile_executable, no_args_nothing, (), mktempdir())
+    exe = compile_executable(no_args_nothing, (), mktempdir())
     @test read(`$exe`, String) == "no arguments\n"
     @test exit_code(exe) == 0
     @test exit_code(exe, "a", "b") == 0
-    exe = Base.invokelatest(compile_executable, no_args_three, (), mktempdir())
+    exe = compile_executable(no_args_three, (), mktempdir())
     @test read(ignorestatus(`$exe`), String) == "three\n"
     @test exit_code(exe) == 3
-    exe = Base.invokelatest(compile_executable, no_args_cond, (), mktempdir())
+    exe = compile_executable(no_args_cond, (), mktempdir())
     @test exit_code(exe) == 5
     # (`compile_executable(f)`: the types are `()`, and the name is that of the function)
     dir = mktempdir()
     exe = cd(dir) do
-        Base.invokelatest(compile_executable, no_args_nothing)
+        compile_executable(no_args_nothing)
     end
     @test splitext(basename(exe))[1] == "no_args_nothing" && exit_code(exe) == 0
 
     # with `args`: `nothing` is 0 as well, and an integer is the status
     @eval args_nothing(args::Vector{String}) = println(length(args))
-    exe = Base.invokelatest(compile_executable, args_nothing, (Vector{String},), mktempdir())
+    exe = compile_executable(args_nothing, (Vector{String},), mktempdir())
     @test read(`$exe a b`, String) == "2\n" && exit_code(exe, "a", "b") == 0
 
     # `main(argc, argv)` is C's: the integer that it returns is the status (`Int` or `Int32`)
     @eval raw_main(argc::Int, argv::Ptr{Ptr{UInt8}}) = (println(argc); Int32(4))
-    exe = Base.invokelatest(compile_executable, raw_main, (Int, Ptr{Ptr{UInt8}}), mktempdir())
+    exe = compile_executable(raw_main, (Int, Ptr{Ptr{UInt8}}), mktempdir())
     @test read(ignorestatus(`$exe a b`), String) == "3\n"
     @test exit_code(exe, "a", "b") == 4
 
@@ -162,7 +162,7 @@ end
         main(argc::Int, argv::Ptr{Ptr{UInt8}}) = (println(sum(collect(1:argc+3))); 0)
     end
     for llvm_to_clang in (false, true)
-        exe = Base.invokelatest(compile_executable, EntryNamedMain.main, (Int, Ptr{Ptr{UInt8}}), mktempdir(); llvm_to_clang)
+        exe = compile_executable(EntryNamedMain.main, (Int, Ptr{Ptr{UInt8}}), mktempdir(); llvm_to_clang)
         @test splitext(basename(exe))[1] == "main" && read(`$exe a b`, String) == "21\n"
     end
 end

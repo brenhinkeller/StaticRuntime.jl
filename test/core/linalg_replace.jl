@@ -268,13 +268,13 @@ using Random
     end
 
     @testset "The functions that have no replacement are errors that say so" begin
-        stubs = Dict(first(p) => last(p) for p in StaticRuntime.TARGET_REPLACEMENTS[:cross])
+        stubs = Dict(first(p) => last(p) for p in StaticRuntime.REGISTRY.replacements[:cross])
         for f in (LAPACK.gesdd!, LAPACK.geev!, LAPACK.geqrf!, LAPACK.gees!, LAPACK.trtri!, BLAS.get_config)
             @test haskey(stubs, f)
             err = try stubs[f](); nothing catch e e end
             @test err isa ErrorException && occursin(string(nameof(f)), err.msg) && occursin("libraries = :replace", err.msg)
         end
-        replaced = StaticRuntime.TARGET_REPLACEMENTS[:replace]
+        replaced = StaticRuntime.REGISTRY.replacements[:replace]
         @test haskey(replaced, LAPACK.syevr!) && haskey(replaced, LAPACK.lacpy!) && haskey(replaced, BLAS.gemm!)
     end
 end

@@ -15,24 +15,12 @@ const RX_HOLDER = RxHolder(r"\d+")
     SR = StaticRuntime
 
     @testset "Programs" begin
-        check_cases([
-            "match"          => () -> (m = match(r"b+", s("aabbb")); m === nothing ? 0 : length(m.match)),
-            "no match"       => () -> match(r"z", s("aabbb")) === nothing ? 1 : 0,
-            "occursin"       => () -> Int(occursin(r"^a+b", s("aabbb"))),
-            "captures"       => () -> (m = match(r"(\d+)-(\d+)", s("tel 555-1234 x")); m === nothing ? 0 : parse(Int, m[1]) + parse(Int, m[2])),
-            "named, string"  => () -> (m = match(r"(?<k>[a-z]+)=(?<v>\d+)", s("key=42")); m === nothing ? 0 : parse(Int, m["v"])),
-            "named, symbol"  => () -> (m = match(r"(?<k>[a-z]+)=(?<v>\d+)", s("key=42")); m === nothing ? 0 : parse(Int, m[:v])),
+        check_cases([common_regex_cases(s)...,
             "offsets"        => () -> (m = match(r"(\w+)@(\w+)\.com", s("mail bob@example.com now")); m === nothing ? 0 : m.offset * 100 + m.offsets[1] * 10 + m.offsets[2]),
-            "replace"        => () -> length(replace(s("a1b22c333"), r"\d+" => "#")),
             "replace, groups" => () -> length(replace(s("a1b22"), r"([a-z])(\d+)" => s"\2\1")),
-            "eachmatch"      => () -> count(_ -> true, eachmatch(r"\w+", s("one two three"))),
             "empty matches"  => () -> count(_ -> true, eachmatch(r"x*", s("axxb"))),
-            "split"          => () -> length(split(s("a, b,c ,d"), r"\s*,\s*")),
-            "startswith"     => () -> Int(startswith(s("abc"), r"ab")),
             "endswith"       => () -> Int(endswith(s("abc"), r"bc")),
-            "unicode"        => () -> (m = match(r"é+", s("caféé!")); m === nothing ? 0 : length(m.match)),
             "unicode class"  => () -> (m = match(r"\w+", s("héllo wörld")); m === nothing ? 0 : length(m.match)),
-            "caseless"       => () -> Int(occursin(r"HELLO"i, s("say hello"))),
             "dot and newline" => () -> Int(occursin(r"a.b", s("a\nb"))) + 2 * Int(occursin(r"a.b"s, s("a\nb"))),
             "multiline"      => () -> (m = match(r"^b+$"m, s("aa\nbbb\ncc")); m === nothing ? 0 : length(m.match)),
             "dollar before the last newline" => () -> Int(occursin(r"a$", s("a\n"))) + 2 * Int(occursin(r"a\z", s("a\n"))),

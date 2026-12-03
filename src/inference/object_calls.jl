@@ -67,7 +67,7 @@ function keyed_call(interp::OverridesInterpreter, @nospecialize(f), arginfo::CC.
     c = CURRENT_COMPILATION[]
     (c !== nothing && keys_on(c)) || return nothing
     x = argtypes[2].val
-    g = try Base.invokelatest(keyed_method, f, x) catch; nothing end
+    g = attempt(() -> Base.invokelatest(keyed_method, f, x))
     g === nothing && return nothing
     # (the call `g(key, args...)` in its place: see redirect.jl)
     return redirect(interp, g, Any[object_key!(c, x)], 3, arginfo, si, vtypes, sv)
@@ -107,7 +107,7 @@ function CC.abstract_call_known(interp::OverridesInterpreter, f::typeof(known_ob
     c = CURRENT_COMPILATION[]
     if c !== nothing && keys_on(c) && length(argtypes) == 3 && argtypes[3] isa Core.Const && (g = CC.singleton_type(argtypes[2])) !== nothing
         depends!(c, sv, (:closures,)) # (what `g` gives is of the compilation: the listeners that are compared with, see closures.jl and passes.jl)
-        t = try Base.invokelatest(g, argtypes[3].val) catch; nothing end
+        t = attempt(() -> Base.invokelatest(g, argtypes[3].val))
         # (a value of bits that has a size has no key: it is not an object of the program that code refers to, but a
         # value, which the code would have as one of this process. Then there are none, and the code does without)
         t isa Tuple && !any(keyless, t) && return const_call(map(x -> object_key!(c, x), t))
@@ -151,7 +151,7 @@ bakeable(@nospecialize(v)) = v isa Symbol
 # which extensions add to), then Julia's)
 function object_call_method(@nospecialize(F), @nospecialize(T), args, world::UInt)
     sig = Tuple{F,T,args...}
-    found = try CC.findsup(sig, CC.OverlayMethodTable(world, method_table)) catch; nothing end
+    found = attempt(() -> CC.findsup(sig, CC.OverlayMethodTable(world, method_table)))
     found === nothing && return nothing
     match = found[1]
     match isa Core.MethodMatch || return nothing

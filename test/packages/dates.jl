@@ -17,6 +17,12 @@
         "tryparse"                => () -> (d = tryparse(Date, any_value("2021-12-25")); d === nothing ? 0 : year(d)),
         "parse with a format"     => () -> (d = Date(any_value("25/12/2021"), const_format); year(d) * 10000 + month(d) * 100 + day(d)),
         "format with a format"    => () -> (println(Dates.format(Date(2021, 12, 25), const_format)); 0),
+        # a format given as a string that is a constant is made when compiling, as the macro does (`ext/StaticRuntimeDatesExt.jl`)
+        "format with a string"    => () -> (println(Dates.format(Date(2021, 12, 25), "dd/mm/yyyy")); println(Dates.format(DateTime(2021, 12, 25, 10, 20, 30), "yyyy-mm-dd HH:MM:SS")); 0),
+        "parse with a string"     => () -> (d = Date(any_value("25/12/2021"), "dd/mm/yyyy"); year(d) * 10000 + month(d) * 100 + day(d)),
+        "DateTime, a string format" => () -> (t = DateTime(any_value("2021-12-25 10:20:30"), "yyyy-mm-dd HH:MM:SS"); hour(t) * 10000 + minute(t) * 100 + second(t)),
+        "Time, a string format"   => () -> (t = Time(any_value("10:20:30"), "HH:MM:SS"); hour(t) * 10000 + minute(t) * 100 + second(t)),
+        "DateFormat of a string"  => () -> (fmt = DateFormat("yyyy/mm/dd"); println(Dates.format(Date(2021, 1, 2), fmt)); 0),
         "now and today"           => () -> (year(today()) > 2000) + (year(now()) > 2000),
         "unix2datetime" => @opaque(() -> year(unix2datetime(1.6e9))),
     ])

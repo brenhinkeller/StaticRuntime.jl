@@ -410,6 +410,11 @@ define linkonce_odr void @jl_gc_safe_leave(i8 %state) {
   ret void
 }
 
+; (what `OncePerProcess` and `OncePerThread` tell the precompiler about the fields that they set: a hint for a package image, and nothing when the program runs)
+define linkonce_odr void @jl_set_precompile_field_replace(ptr %obj, ptr %field, ptr %value) {
+  ret void
+}
+
 define linkonce_odr ptr @jl_cstr_to_string(ptr %p) {
   %s = call ptr @ijl_cstr_to_string(ptr %p)
   ret ptr %s
@@ -750,7 +755,7 @@ const RUNTIME_SHIM_FUNCTIONS = (
     "ijl_box_int8", "ijl_box_uint8", "ijl_box_int16", "ijl_box_uint16", "ijl_box_float32", "ijl_box_float64",
     "ijl_alloc_string", "ijl_pchar_to_string", "jl_pchar_to_string", "ijl_cstr_to_string", "jl_cstr_to_string", "jl_string_to_genericmemory", "jl_genericmemory_to_string",
     "jl_genericmemory_copyto",
-    "ijl_gc_add_ptr_finalizer", "jl_gc_have_pending_finalizers", "jl_gc_run_pending_finalizers", "jl_gc_safe_enter", "jl_gc_safe_leave",
+    "ijl_gc_add_ptr_finalizer", "jl_gc_have_pending_finalizers", "jl_gc_run_pending_finalizers", "jl_gc_safe_enter", "jl_gc_safe_leave", "jl_set_precompile_field_replace",
     "ijl_ptr_to_genericmemory", "jl_ptr_to_genericmemory", "static_new_task",
 )
 
@@ -766,7 +771,25 @@ const LIBC_FUNCTIONS = Set([
     "mkstemp", "mkdtemp", "fdopen", "getpid", "setenv", "unsetenv", "strerror", "close", "__error", "__errno_location",
     "open", "lseek", "ftruncate", "mmap", "munmap", "getpagesize", "msync",
     "gethostname", "wcsftime", "strftime", "chmod", "symlink", "readlink", "sysconf", "sysctlbyname", "mach_host_self", "host_statistics",
+    "abs", "labs", "llabs", "toupper", "tolower", "isalpha", "isdigit", "isalnum", "isspace", "isupper", "islower", "isprint", "ispunct", "isxdigit", "iscntrl", "isgraph",
+    "strcpy", "strncpy", "strcat", "strncat", "strdup", "strcasecmp", "strncasecmp", "strspn", "strcspn", "strpbrk",
+    "rand", "srand", "sleep", "getppid", "getuid", "geteuid", "getgid", "raise",
     "dlopen", "dlsym", "dlclose", "dlerror",
+    # strings and numbers (the C standard, and what the BSDs and glibc have of it)
+    "strtok", "strtok_r", "strcoll", "strxfrm", "strndup", "strlcpy", "strlcat", "stpcpy", "stpncpy", "memccpy", "strsep", "strtoimax", "strtoumax",
+    "div", "ldiv", "lldiv", "system", "putenv", "rand_r", "random", "srandom", "drand48", "erand48", "srand48", "lrand48", "arc4random", "arc4random_uniform",
+    "_exit", "quick_exit", "posix_memalign", "aligned_alloc", "mblen", "mbstowcs", "wcstombs", "mbtowc", "wctomb",
+    "isblank", "isascii", "toascii", "iswalpha", "iswdigit", "iswspace", "towupper", "towlower", "wcslen", "wcscmp", "wcscpy", "setlocale", "localeconv",
+    # streams
+    "printf", "fprintf", "sprintf", "snprintf", "vprintf", "vfprintf", "vsprintf", "vsnprintf", "scanf", "fscanf", "sscanf",
+    "fopen", "fclose", "fgets", "fgetc", "getc", "putc", "ungetc", "fseek", "ftell", "rewind", "fgetpos", "fsetpos", "feof", "ferror", "clearerr", "perror", "remove",
+    "tmpfile", "tmpnam", "setvbuf", "setbuf", "freopen", "getline", "getdelim", "fileno",
+    # time
+    "clock", "difftime", "mktime", "timegm", "localtime", "gmtime", "asctime", "ctime", "asctime_r", "ctime_r", "strptime", "tzset", "clock_getres", "clock_settime", "timespec_get",
+    # files and the process
+    "dup", "dup2", "isatty", "fsync", "fdatasync", "truncate", "link", "pread", "pwrite", "fcntl", "ioctl", "pipe2", "umask", "rewinddir", "chown", "fchmod", "fstat", "fchdir",
+    "getlogin", "getpgrp", "setsid", "alarm", "pause", "getrusage", "setrlimit", "uname", "nice", "sched_yield", "nl_langinfo",
+    "signal", "sigaction", "sigemptyset", "sigfillset", "sigaddset", "sigprocmask",
     "posix_spawnp", "posix_spawn_file_actions_init", "posix_spawn_file_actions_destroy", "posix_spawn_file_actions_addopen", "posix_spawn_file_actions_adddup2",
     "posix_spawn_file_actions_addclose", "posix_spawn_file_actions_addchdir_np", "waitpid", "pipe", "_NSGetEnviron",
     # libm
@@ -774,9 +797,12 @@ const LIBC_FUNCTIONS = Set([
     "atanh", "exp", "exp2", "expm1", "log", "log2", "log10", "log1p", "pow", "sqrt", "cbrt", "hypot",
     "fabs", "floor", "ceil", "trunc", "round", "rint", "nearbyint", "fmod", "remainder", "ldexp",
     "frexp", "modf", "erf", "erfc", "tgamma", "lgamma", "copysign", "fma", "fmin", "fmax",
-    ("$(f)f" for f in ("sin", "cos", "tan", "asin", "acos", "atan", "atan2", "sinh", "cosh", "tanh", "exp",
+    "fdim", "ilogb", "logb", "lrint", "llrint", "lround", "llround", "nextafter", "remquo", "scalbn", "scalbln", "nan",
+    ("$(f)f" for f in ("sin", "cos", "tan", "asin", "acos", "atan", "atan2", "sinh", "cosh", "tanh", "asinh", "acosh", "atanh", "exp",
                        "exp2", "expm1", "log", "log2", "log10", "log1p", "pow", "sqrt", "cbrt", "hypot",
-                       "fabs", "floor", "ceil", "trunc", "round", "rint", "fmod", "ldexp", "copysign"))...,
+                       "fabs", "floor", "ceil", "trunc", "round", "rint", "nearbyint", "fmod", "remainder", "ldexp", "frexp", "modf", "copysign",
+                       "erf", "erfc", "tgamma", "lgamma", "fma", "fmin", "fmax", "fdim", "ilogb", "logb", "lrint", "llrint", "lround", "llround",
+                       "nextafter", "remquo", "scalbn", "scalbln", "nan"))...,
 ])
 
 # Variables of the C library (`cglobal(:environ)`): the lookup is the address of the variable
@@ -787,6 +813,16 @@ const LIBJULIA_ALIASES = Dict("jl_malloc" => "malloc", "ijl_malloc" => "malloc",
                               "jl_realloc" => "realloc", "ijl_realloc" => "realloc", "jl_free" => "free", "ijl_free" => "free",
                               # (libjulia's `strtod` and `strtof` that do not depend on the locale: a program does not set one, so it is the C locale, which these are the same in)
                               "jl_strtod_c" => "strtod", "ijl_strtod_c" => "strtod", "jl_strtof_c" => "strtof", "ijl_strtof_c" => "strtof")
+
+# whether the lookup `call` of the function `name` is of a bare name (no library), that the linker is to resolve
+function link_by_name(call::LLVM.CallInst, name)
+    name === nothing && return false
+    target_wasm() && return false
+    (isempty(name) || startswith(name, r"i?jl_|julia\.")) && return false
+    all(c -> isascii(c) && (isletter(c) || isdigit(c) || c in "_\$"), name) || return false
+    lib = LLVM.operands(call)[1]
+    return lib isa LLVM.PointerNull
+end
 
 # Julia binds `ccall`s lazily, through `ijl_load_and_lookup(lib, name, handle)`. For the symbols the
 # runtime shim implements, and those of the C library, resolve the lookup statically instead.
@@ -808,7 +844,11 @@ function resolve_lazy_lookups!(mod::LLVM.Module)
             changed = true
             continue
         end
-        (name in RUNTIME_SHIM_FUNCTIONS || name in LIBC_FUNCTIONS) || continue
+        # A name that no list has, with no library, is what C does with one: a symbol that the linker resolves (against the C library of the
+        # target, or a library that the program is linked with), and an error that it gives where there is none. Not for WebAssembly, whose
+        # host has the functions that it has by name, and not for the functions of libjulia (the check for what needs the runtime says which)
+        listed = name in RUNTIME_SHIM_FUNCTIONS || name in LIBC_FUNCTIONS
+        listed || link_by_name(call, name) || continue
         target = haskey(fns, name) ? fns[name] :
                  LLVM.Function(mod, name, LLVM.FunctionType(LLVM.VoidType()))
         LLVM.replace_uses!(call, target)

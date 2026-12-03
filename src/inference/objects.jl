@@ -556,7 +556,8 @@ end
 # (whether `getproperty` of a value of the type `T` is Base's, which is `getfield`: `p.out` before it is inlined)
 function default_getproperty(@nospecialize(T))
     (T isa DataType && isconcretetype(T)) || return false
-    m = try which(Base.getproperty, Tuple{T,Symbol}) catch; return false end
+    m = attempt(() -> which(Base.getproperty, Tuple{T,Symbol}))
+    m === nothing && return false
     return m.module === Base && m.sig == Tuple{typeof(Base.getproperty),Any,Symbol}
 end
 

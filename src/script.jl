@@ -124,8 +124,6 @@ function symbols_of!(set::Set{Symbol}, ex)
         symbols_of!(set, ex.args[2])
     elseif ex.head === :(.) && length(ex.args) == 2 && ex.args[2] isa QuoteNode
         symbols_of!(set, ex.args[1])
-    elseif ex.head === :(=) && is_function_head(ex.args[1])
-        foreach(a -> symbols_of!(set, a), ex.args)
     else
         foreach(a -> symbols_of!(set, a), ex.args)
     end
@@ -328,6 +326,9 @@ end
 
 ## Lowering
 
+# the macros in `ex` expanded, in the latest world (macros that the script defined are there): `Core.eval` of a call is evaluated there, as `Core.eval` of anything is
+expand_macros(mod::Module, ex) = Core.eval(mod, :($macroexpand($mod, $(QuoteNode(ex)); recursive = true)))
+
 # the statements of the script, in order: what is a definition is done now, and what can be worked out; the rest is kept
 function lower_items!(L::ScriptLowering, items, file::String)
     line = LineNumberNode(1, Symbol(file))
@@ -358,12 +359,12 @@ function lower_statement!(L::ScriptLowering, ex, line::LineNumberNode, file::Str
         elseif name === Symbol("@main") && length(ex.args) == 2
             return # (the mark, alone: what runs is `main` after the script)
         end
-        expanded_ex = Base.invokelatest(macroexpand, L.mod, ex; recursive = true)
+        expanded_ex = expand_macros(L.mod, ex)
         return lower_statement!(L, expanded_ex, line, file; expanded = true)
     end
     # (the macros in what is not a macro call: what is evaluated is what they give)
     if !expanded
-        expanded_ex = Base.invokelatest(macroexpand, L.mod, ex; recursive = true)
+        expanded_ex = expand_macros(L.mod, ex)
         expanded_ex isa Expr && expanded_ex.head === :toplevel && return lower_items!(L, expanded_ex.args, file)
         ex = expanded_ex
         ex isa Expr || return
@@ -379,7 +380,7 @@ function lower_statement!(L::ScriptLowering, ex, line::LineNumberNode, file::Str
             constructors = body isa Expr && any(a -> a isa Expr && (a.head === :function || (a.head === :(=) && is_function_head(a.args[1]))), body.args)
             constructors || push!(L.pure_types, struct_name(ex.args[2]))
         end
-        Base.invokelatest(Core.eval, L.mod, ex)
+        Core.eval(L.mod, ex)
         return
     end
     # `x = v` that can be worked out now
@@ -403,8 +404,9 @@ function lower_initializer!(L::ScriptLowering, ex)
     name, rhs = ex.args
     script_pure(L, rhs) || return false
     value = try
-        Base.invokelatest(Core.eval, L.mod, rhs)
-    catch
+        Core.eval(L.mod, rhs)
+    catch e
+        rethrow_interrupt(e)
         return false # (it throws: that is what the program does when it gets there, and is not what compiling does)
     end
     set_known!(L, name, value)
@@ -414,7 +416,7 @@ end
 function set_known!(L::ScriptLowering, name::Symbol, value)
     L.known[name] = value
     # (the module has it too, for what is worked out after it and for the functions that mention it)
-    Base.invokelatest(Core.eval, L.mod, Expr(:(=), name, QuoteNode(value)))
+    Core.eval(L.mod, Expr(:(=), name, QuoteNode(value)))
     push!(L.statements, (:init, name, value))
     return
 end
@@ -422,11 +424,12 @@ end
 function lower_compile_time!(L::ScriptLowering, ex, line, file)
     try
         if ex isa Expr && ex.head === :(=) && ex.args[1] isa Symbol
-            set_known!(L, ex.args[1], Base.invokelatest(Core.eval, L.mod, ex.args[2]))
+            set_known!(L, ex.args[1], Core.eval(L.mod, ex.args[2]))
         else
-            Base.invokelatest(Core.eval, L.mod, ex)
+            Core.eval(L.mod, ex)
         end
     catch e
+        rethrow_interrupt(e)
         throw(ArgumentError(string("`@comptime` at ", line.file, ":", line.line, " threw when compiling (it can use only what the script has defined or worked out before it, which is what is before the first statement that is done when the program runs): ",
                                    sprint(showerror, e))))
     end
@@ -440,7 +443,7 @@ function lower_runtime!(L::ScriptLowering, ex, line)
 end
 
 function lower_include!(L::ScriptLowering, arg, line, file)
-    path = Base.invokelatest(Core.eval, L.mod, arg)
+    path = Core.eval(L.mod, arg)
     path isa AbstractString || throw(ArgumentError("`include` in the script: the file is not a string ($(repr(path)))"))
     full = isabspath(path) ? String(path) : normpath(joinpath(dirname(file), path))
     isfile(full) || throw(ArgumentError(string("`include(", repr(path), ")` at ", line.file, ":", line.line, ": there is no file ", full)))
@@ -452,19 +455,11 @@ function lower_include!(L::ScriptLowering, arg, line, file)
 end
 
 """
-    ScriptProgram
+    lower_script(code, file; evaluate = :init, globals = :promote, scope = :soft)
 
-What a script becomes (`StaticRuntime.lower_script`): the module that has its definitions, the function that the program runs, and what was decided about its variables:
-`globals` (the variables that a function of the script mentions, which are variables of the module), `locals` (the other variables), and `evaluated` (the ones that were worked out when compiling).
+What a script becomes: the function `__script_main__(args::Vector{String})` that the program runs, in a module of its own that has the definitions of the script (`parentmodule` of the function).
+The variables that a function of the script mentions are variables of that module (`globals = :error` refuses them), and the other variables are locals of the function.
 """
-struct ScriptProgram
-    mod::Module
-    main::Function
-    globals::Vector{Symbol}
-    locals::Vector{Symbol}
-    evaluated::Vector{Symbol}
-end
-
 function lower_script(code::AbstractString, file::AbstractString; evaluate::Symbol = :init, globals::Symbol = :promote, scope::Symbol = :soft)
     scope in (:soft, :hard) || throw(ArgumentError("`scope` is `:soft` or `:hard`, not `$(repr(scope))`"))
     evaluate in (:init, :definitions) || throw(ArgumentError("`evaluate` is `:init` or `:definitions`, not `$(repr(evaluate))`"))
@@ -493,8 +488,7 @@ function lower_script(code::AbstractString, file::AbstractString; evaluate::Symb
         throw(ArgumentError(string("the variable", length(shared) > 1 ? "s " : " ", join(("`$s`" for s in shared), ", "), " of the script ", length(shared) > 1 ? "are" : "is",
                                    " mentioned by a function of it, which can't see the locals of the program (`globals = :promote` makes them globals of the module)")))
     end
-    locals = sort!(collect(setdiff(top, shared)))
-    localset = Set{Symbol}(locals)
+    localset = setdiff(top, shared)
     # the body of the program: the variables that are worked out are what they were made, and the rest of the statements are what they are
     arg = gensym("args")
     body = Any[Expr(:global, :ARGS, shared...), :(ARGS = $arg)]
@@ -512,8 +506,7 @@ function lower_script(code::AbstractString, file::AbstractString; evaluate::Symb
         push!(body, :(return 0))
     end
     Core.eval(mod, Expr(:function, Expr(:call, :__script_main__, Expr(:(::), arg, :(Vector{String}))), Expr(:block, body...)))
-    main = Base.invokelatest(getfield, mod, :__script_main__)
-    return ScriptProgram(mod, main, shared, locals, sort!(collect(keys(L.known))))
+    return Core.eval(mod, :__script_main__)
 end
 
 """
@@ -526,16 +519,14 @@ Compile the Julia script in the file `path` (or the code in `code`) to an execut
 `dir` is where the executable is made (the current directory) and `name` its name (that of the file). The other keywords are those of [`compile_executable`](@ref).
 """
 function compile_script_string(code::AbstractString, args...; filename::AbstractString = "script.jl", evaluate::Symbol = :init, globals::Symbol = :promote, scope::Symbol = :soft, kwargs...)
-    program = lower_script(code, filename; evaluate, globals, scope)
-    return compile_script_program(program, filename, args...; kwargs...)
+    main = lower_script(code, filename; evaluate, globals, scope)
+    return compile_executable(main, (Vector{String},), script_destination(filename, args...)...; kwargs...)
 end
 
-function compile_script(path::AbstractString, args...; evaluate::Symbol = :init, globals::Symbol = :promote, scope::Symbol = :soft, kwargs...)
+function compile_script(path::AbstractString, args...; kwargs...)
     isfile(path) || throw(ArgumentError("there is no file $path"))
-    program = lower_script(read(path, String), path; evaluate, globals, scope)
-    return compile_script_program(program, path, args...; kwargs...)
+    return compile_script_string(read(path, String), args...; filename = path, kwargs...)
 end
 
-function compile_script_program(program::ScriptProgram, file::AbstractString, dir::AbstractString = pwd(), name::AbstractString = first(splitext(basename(file))); kwargs...)
-    return Base.invokelatest(compile_executable, program.main, (Vector{String},), String(dir), String(name); kwargs...)
-end
+# where the executable of a script is made, and its name: `(dir, name)`, from what was given after the script (the directory, and the name of the file by default)
+script_destination(file::AbstractString, dir::AbstractString = pwd(), name::AbstractString = first(splitext(basename(file)))) = (String(dir), String(name))

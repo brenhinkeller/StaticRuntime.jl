@@ -58,6 +58,10 @@ end
     @test occursin("deadlock: every task waits for something that no task gives", err)
 end
 
+# a package's per-thread scratch (PureBLAS's, for one), and a value that is made once
+const once_thread = Base.OncePerThread{Vector{Int}}(() -> fill(7, 3))
+const once_process = Base.OncePerProcess{Vector{Int}}(() -> fill(5, 2))
+
 function threads_sum(s)
     Threads.@threads for i in 1:10
         Threads.atomic_add!(s, i)
@@ -69,5 +73,7 @@ end
     check_cases([
         "nthreads"              => () -> Threads.nthreads(),
         "@threads"              => () -> (s = Threads.Atomic{Int}(0); threads_sum(s)),
+        "OncePerThread"         => @opaque(() -> sum(once_thread()) + length(once_thread())),
+        "OncePerProcess"        => @opaque(() -> sum(once_process()) + length(once_process())),
     ], folded_ok = ("nthreads",)) # (the number of threads is the same for the whole run: a constant)
 end
