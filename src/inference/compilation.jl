@@ -332,7 +332,7 @@ const CURRENT_COMPILATION = Ref{Union{Nothing,Compilation}}(nothing)
 const COMPILATION_LOCK = ReentrantLock()
 const LAST_COMPILATION = Ref{Union{Nothing,Compilation}}(nothing) # (only for looking at what the last compilation found: `slots_report`)
 
-program_object(c::Compilation, ::Type{T}, key) where {T} = get!(() -> new_program_object(T, c), c.program_objects, (T, key))::T
+program_object(c::Compilation, ::Type{T}, key = T) where {T} = get!(() -> new_program_object(T, c), c.program_objects, (T, key))::T
 
 """
     compilation() -> Compilation

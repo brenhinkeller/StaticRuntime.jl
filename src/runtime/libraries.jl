@@ -368,9 +368,8 @@ function library_table_ir(plan::LibraryPlan, libraries::Symbol)
     return String(take!(io))
 end
 
-const LOADER_IR = Ref{String}("")
 function loader_ir()
-    isempty(LOADER_IR[]) || return LOADER_IR[]
+    isempty(process_cache().loader_ir) || return process_cache().loader_ir
     loader = StaticCompiler.compile_llvm_module(Loader.symbol, (Int,), "static_library_symbol")
     try
         for fn in LLVM.functions(loader)
@@ -379,11 +378,11 @@ function loader_ir()
         for g in LLVM.globals(loader)
             LLVM.isdeclaration(g) || LLVM.linkage!(g, LLVM.API.LLVMInternalLinkage)
         end
-        LOADER_IR[] = string(loader)
+        process_cache().loader_ir = string(loader)
     finally
         LLVM.dispose(loader)
     end
-    return LOADER_IR[]
+    return process_cache().loader_ir
 end
 
 # What the loader asks of the system, for Windows: `LoadLibraryExA` and `GetProcAddress` (the paths of libraries are those that they had when compiling, which the system gives to `LoadLibraryExA` as they are), and nothing for

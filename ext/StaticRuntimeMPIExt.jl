@@ -16,6 +16,7 @@
 # ABI), and are addresses for Open MPI, which a program that is compiled can't use.
 module StaticRuntimeMPIExt
 
+using StaticRuntime: StaticRuntime
 using StaticRuntime: @device_override
 using MPI: MPI
 
@@ -26,19 +27,23 @@ using MPI: MPI
     return Expr(:block, (Expr(:call, QuoteNode(h)) for h in hooks)..., nothing)
 end
 
-const INIT_DONE = Ref(false)
-const FINALIZE_DONE = Ref(false)
+mutable struct HookState
+    init::Bool
+    finalize::Bool
+end
+HookState() = HookState(false, false)
+hook_state() = StaticRuntime.per_program(HookState)
 
 @device_override function MPI.run_init_hooks()
-    INIT_DONE[] && return nothing
-    INIT_DONE[] = true
+    hook_state().init && return nothing
+    hook_state().init = true
     call_hooks(Val(:init))
     return nothing
 end
 
 @device_override function MPI.run_finalize_hooks()
-    FINALIZE_DONE[] && return nothing
-    FINALIZE_DONE[] = true
+    hook_state().finalize && return nothing
+    hook_state().finalize = true
     call_hooks(Val(:finalize))
     return nothing
 end

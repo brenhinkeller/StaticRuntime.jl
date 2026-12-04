@@ -172,7 +172,6 @@ end
 # and kept as IR: the module is made in the context that is active now (the one that the code that is compiled is
 # in, which the module of the heap is linked into), so what is kept is its text. Its functions other than the one that
 # the program calls, and its state, are internal to it, so that they can't clash with those of the program.
-const HEAP_IR = Dict{Tuple{Bool,Bool},String}()
 
 # The functions of the heap that run and register finalizers (`julia_` and then the name, and a number): a program that
 # has no finalizers has them do nothing, so that they and what only they call (several kilobytes) are not in it.
@@ -277,7 +276,7 @@ end
 
 function heap_ir(gc::Bool, finalizers::Bool = true)
     key = (gc, gc && finalizers)
-    haskey(HEAP_IR, key) && return HEAP_IR[key]
+    haskey(process_cache().heap_ir, key) && return process_cache().heap_ir[key]
     alloc = gc ? Heap.alloc : Heap.alloc_nogc
     heap = StaticCompiler.compile_llvm_module(alloc, (Int, Int), "static_alloc")
     try
@@ -303,11 +302,11 @@ function heap_ir(gc::Bool, finalizers::Bool = true)
             LLVM.isdeclaration(g) || LLVM.linkage!(g, LLVM.API.LLVMInternalLinkage)
         end
         run!(GlobalDCEPass(), heap)
-        HEAP_IR[key] = string(heap)
+        process_cache().heap_ir[key] = string(heap)
     finally
         LLVM.dispose(heap)
     end
-    return HEAP_IR[key]
+    return process_cache().heap_ir[key]
 end
 
 # What the collector looks at besides the stack: the data of the program that can refer to objects of the heap, which

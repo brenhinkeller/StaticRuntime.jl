@@ -110,7 +110,11 @@ end
 symbol_hash(q::Ptr{UInt8}, n::Int) = murmur(i -> unsafe_load(Ptr{UInt64}(q + i)), i -> unsafe_load(q + i), n, 0xdeadbeef)
 
 # the root of the tree of the symbols made by the program (the address of the first symbol, or 0)
-const DYNAMIC_SYMBOLS = Ref{UInt}(0)
+mutable struct SymbolTree
+    root::UInt
+end
+SymbolTree() = SymbolTree(0)
+symbol_tree() = per_program(SymbolTree)
 
 # a new symbol, outside of the heap that is collected (symbols are not freed), as { header (the type tag), left, right,
 # hash, name, NUL }
@@ -127,7 +131,7 @@ end
 # the symbol of the tree with this name, made if there is none
 function dynamic_symbol(q::Ptr{UInt8}, n::Int)
     h = symbol_hash(q, n)
-    slot = UInt(pointer_from_objref(DYNAMIC_SYMBOLS)) # (where the link to the next is: the root, and then `left` or `right` of a node)
+    slot = UInt(pointer_from_objref(symbol_tree())) # (where the link to the next is: the root, and then `left` or `right` of a node)
     while true
         node = unsafe_load(Ptr{UInt}(slot))
         if node == 0

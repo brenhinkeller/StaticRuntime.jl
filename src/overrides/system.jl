@@ -102,13 +102,17 @@ end
 # `call_callback`: they are the ones that were registered.
 struct AtExit end
 
-const ATEXIT_HOOKS = Any[]
+mutable struct AtExitState
+    const hooks::Vector{Any}
+    installed::Bool # (the function of the C library that runs them is registered)
+end
+AtExitState() = AtExitState(Any[], false)
+atexit_state() = per_program(AtExitState)
 
-const ATEXIT_INSTALLED = Ref(false)
 
 function run_atexit_hooks()
-    while !isempty(ATEXIT_HOOKS)
-        f = pop!(ATEXIT_HOOKS)
+    while !isempty(atexit_state().hooks)
+        f = pop!(atexit_state().hooks)
         try
             call_callback(AtExit, f)
         catch
@@ -118,8 +122,8 @@ function run_atexit_hooks()
 end
 
 @noinline function install_atexit_runner()
-    ATEXIT_INSTALLED[] && return nothing
-    ATEXIT_INSTALLED[] = true
+    atexit_state().installed && return nothing
+    atexit_state().installed = true
     ccall(:atexit, Cint, (Ptr{Cvoid},), @cfunction(run_atexit_hooks, Cvoid, ()))
     return nothing
 end
@@ -129,7 +133,7 @@ end
     standard = parent in (Base, Core) || nameof(parent) in (:LibSuiteSparse, :SparseArrays, :CHOLMOD, :UMFPACK, :SPQR)
     return standard ? :(nothing) : quote
         note_callback(AtExit, f)
-        push!(ATEXIT_HOOKS, f)
+        push!(atexit_state().hooks, f)
         install_atexit_runner()
         return nothing
     end

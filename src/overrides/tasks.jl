@@ -21,8 +21,13 @@
 # (`Task` has fields for what Julia's scheduler keeps in them: `last_started_running_at` says that it was started, here,
 # and `sticky` that it was woken by a `schedule` while it waited.)
 
-const RUNQUEUE = Task[]
-const CURRENT_TASK = Ref{Union{Nothing,Task}}(nothing)
+# the tasks that wait to run, and the one that runs (`nothing`: the main task, which has not been asked for)
+mutable struct Scheduler
+    const runqueue::Vector{Task}
+    current::Union{Nothing,Task}
+end
+Scheduler() = Scheduler(Task[], nothing)
+scheduler() = per_program(Scheduler)
 
 # a `Task` of the function `f` that runs in the scope `scope` (`new` of `Task` is refused, as it has fields of the
 # runtime of Julia: the object is made zero, by the runtime of this package, and given the fields that it has)
@@ -42,11 +47,11 @@ end
 @noinline function main_task()
     t = make_task(nothing, nothing, Base.ThreadSynchronizer())
     set_started!(t)
-    CURRENT_TASK[] = t
+    scheduler().current = t
     return t
 end
 
-@device_override Base.current_task() = (t = CURRENT_TASK[]; t === nothing ? main_task() : t)
+@device_override Base.current_task() = (t = scheduler().current; t === nothing ? main_task() : t)
 
 @device_override function Core.Task(f, reserved_stack::Int)
     note_callback(Tuple{}, f)
@@ -68,7 +73,7 @@ set_started!(t::Task) = (@atomic :release t.last_started_running_at = UInt64(1);
 # scheduling: the task waits in the queue; one that is woken is the one that waits in `wait()` below
 @device_override function Base.enq_work(t::Task)
     (task_state(t) === 0x00) || error("schedule: Task not runnable")
-    push!(RUNQUEUE, t)
+    push!(scheduler().runqueue, t)
     return t
 end
 
@@ -88,7 +93,7 @@ end
 # the code of a task, run now (to its end) as the current task, in the scope that it was made in
 function run_task!(t::Task)
     previous = current_task()
-    CURRENT_TASK[] = t
+    scheduler().current = t
     set_started!(t)
     try
         result = Base.ScopedValues.@enter_scope getfield(t, :scope) call_callback(Tuple{}, getfield(t, :code))
@@ -99,7 +104,7 @@ function run_task!(t::Task)
         setfield!(t, :_isexception, true)
         set_state!(t, 0x02)
     end
-    CURRENT_TASK[] = previous
+    scheduler().current = previous
     finish_task!(t)
     return nothing
 end
@@ -111,8 +116,8 @@ end
     me = current_task()
     skipped = 0
     while true
-        isempty(RUNQUEUE) && error("deadlock: every task waits for something that no task gives (the tasks of a program run one at a time, each to its end)")
-        t = popfirst!(RUNQUEUE)
+        isempty(scheduler().runqueue) && error("deadlock: every task waits for something that no task gives (the tasks of a program run one at a time, each to its end)")
+        t = popfirst!(scheduler().runqueue)
         if t === me
             result = getfield(me, :result)
             setfield!(me, :result, nothing)
@@ -128,9 +133,9 @@ end
             run_task!(t)
         else
             # a task that waits lower on the stack was woken: it goes on when the tasks above it have returned
-            push!(RUNQUEUE, t)
+            push!(scheduler().runqueue, t)
             skipped += 1
-            skipped > length(RUNQUEUE) && error("a task that waits was woken, but it is lower on the stack than the one that is running, and goes on only when this one returns: the tasks of a program run one at a time, each to its end")
+            skipped > length(scheduler().runqueue) && error("a task that waits was woken, but it is lower on the stack than the one that is running, and goes on only when this one returns: the tasks of a program run one at a time, each to its end")
         end
     end
 end
@@ -144,7 +149,7 @@ end
 # `yield(t)`: `t` runs first
 @device_override function Base.yield(t::Task, @nospecialize(x = nothing))
     (task_state(t) === 0x00) || error("yield: Task not runnable")
-    pushfirst!(RUNQUEUE, t)
+    pushfirst!(scheduler().runqueue, t)
     setfield!(t, :result, x)
     yield()
     return nothing

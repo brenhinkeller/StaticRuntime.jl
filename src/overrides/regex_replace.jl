@@ -39,7 +39,7 @@ struct RegexTable
     index::Dict{Tuple{String,UInt32},Int}
     programs::Vector{RegexProgram}
 end
-regex_table() = per_program(RegexTable, RegexTable)
+regex_table() = per_program(RegexTable)
 
 function add_regex!(table::RegexTable, key::Tuple{String,UInt32}, program)
     haskey(table.index, key) && return nothing

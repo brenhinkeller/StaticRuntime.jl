@@ -725,15 +725,19 @@ end
 # calls it, and the library is null when it is compiled.
 const FTA = Makie.FreeTypeAbstraction
 const FT = FTA.FreeType
-const PROGRAM_FT_LIBRARY = Ref{FT.FT_Library}(C_NULL)
+mutable struct FreeTypeState
+    library::FT.FT_Library
+end
+FreeTypeState() = FreeTypeState(C_NULL)
+freetype_state() = StaticRuntime.per_program(FreeTypeState)
 
 function program_ft_library()
-    lib = PROGRAM_FT_LIBRARY[]
+    lib = freetype_state().library
     if lib == C_NULL
         r = Ref{FT.FT_Library}(C_NULL)
         FT.FT_Init_FreeType(r) == 0 || error("FreeType could not be started")
         lib = r[]
-        PROGRAM_FT_LIBRARY[] = lib
+        freetype_state().library = lib
     end
     return lib
 end

@@ -490,13 +490,13 @@ function known_object_ranges(objects)
 end
 
 function embed_constants!(e::ObjectEmbedder; known_objects::AbstractVector = Any[])
-    # (the types of the tags, checked once each while the constants are embedded: see `TAG_TYPES`)
-    previous = TAG_TYPES[]
-    TAG_TYPES[] = Dict{UInt,Any}()
+    # (the types of the tags, checked once each while the constants are embedded: see `ProcessCache.tag_types`)
+    previous = process_cache().tag_types
+    process_cache().tag_types = Dict{UInt,Any}()
     try
         return embed_constants_with_tags!(e; known_objects)
     finally
-        TAG_TYPES[] = previous
+        process_cache().tag_types = previous
     end
 end
 

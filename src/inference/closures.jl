@@ -475,7 +475,7 @@ mutable struct CFunctionGuard
     calls::Int
     arguments::UInt # (what the arguments are folded into: see `define_cfunction_root`)
 end
-const CFUNCTION_GUARD = CFunctionGuard(0, 0)
+CFunctionGuard() = CFunctionGuard(0, 0) # (one for each program: see `rooted_arguments`)
 
 # an argument of the target of a `@cfunction`, as a number that is stored: it is then used, whatever the function does
 # with it (a struct that C passes by value is not, and can be dropped)
@@ -496,7 +496,7 @@ function rooted_arguments(c::Compilation, args)
     cl = c.closures
     isempty(cl.cfunction_roots) && return args
     length(args) >= 2 && args[1] isa Function && is_signature(args[2]) || return args
-    entry = rooted_entry(args[1], args[2], collect(zip(cl.cfunction_roots, cl.cfunction_functions)))
+    entry = rooted_entry(args[1], args[2], collect(zip(cl.cfunction_roots, cl.cfunction_functions)), program_object(c, CFunctionGuard))
     return (entry, args[2:end]...)
 end
 
@@ -522,7 +522,7 @@ function CC.abstract_eval_cfunction(interp::OverridesInterpreter, e::Expr, sstat
 end
 
 # The function of the program that is the target of a `@cfunction`, and the roots that are called
-function define_cfunction_root(mod::Module, root::Runtime.CFunctionRoot, f)
+function define_cfunction_root(mod::Module, root::Runtime.CFunctionRoot, f, guard::CFunctionGuard)
     name = Symbol(Runtime.cfunction_root_name(root.id))
     argnames = [Symbol(:a, i) for i in eachindex(root.args)]
     params = [:($(argnames[i])::$(root.args[i])) for i in eachindex(root.args)]
@@ -532,8 +532,8 @@ function define_cfunction_root(mod::Module, root::Runtime.CFunctionRoot, f)
     # which is what the wrapper of the `@cfunction` is made to call. A function that ignores some, as the callback of
     # HiGHS does, is otherwise compiled without them)
     Core.eval(mod, :(@noinline function $name($(params...))::$(root.ret)
-        $(CFUNCTION_GUARD).calls += 1
-        $(CFUNCTION_GUARD).arguments = $(foldl((acc, a) -> :(xor($acc, $(cfunction_use)($a))), argnames; init = :(UInt(0))))
+        $(guard).calls += 1
+        $(guard).arguments = $(foldl((acc, a) -> :(xor($acc, $(cfunction_use)($a))), argnames; init = :(UInt(0))))
         return $body
     end))
     return name
@@ -541,23 +541,23 @@ end
 
 # `f`, as an entry point that has the same name and types, and calls the targets of the `@cfunction`s of the program
 # where it can't be reached
-function rooted_entry(f::Function, signature, roots::Vector{<:Tuple})
+function rooted_entry(f::Function, signature, roots::Vector{<:Tuple}, guard::CFunctionGuard)
     types = signature isa Tuple ? signature : Tuple(signature.parameters)
     mod = Module(:StaticCFunctionRoots)
     calls = Expr[]
     for (root, g) in roots
-        name = define_cfunction_root(mod, root, g)
-        args = [:(unsafe_load(Ptr{$T}(($(CFUNCTION_GUARD).calls + $i) % UInt))) for (i, T) in enumerate(root.args)]
+        name = define_cfunction_root(mod, root, g, guard)
+        args = [:(unsafe_load(Ptr{$T}(($(guard).calls + $i) % UInt))) for (i, T) in enumerate(root.args)]
         call = :($(name)($(args...)))
         # (the result is stored, where it can't be: if it were not used, the function would not return it, and would not
         # be the one that C calls)
-        root.ret === Nothing ? push!(calls, call) : push!(calls, :(unsafe_store!(Ptr{$(root.ret)}(($(CFUNCTION_GUARD).calls + $(length(root.args) + 1)) % UInt), $call)))
+        root.ret === Nothing ? push!(calls, call) : push!(calls, :(unsafe_store!(Ptr{$(root.ret)}(($(guard).calls + $(length(root.args) + 1)) % UInt), $call)))
     end
     argnames = [Symbol(:a, i) for i in eachindex(types)]
     params = [:($(argnames[i])::$(types[i])) for i in eachindex(types)]
     entry = Symbol(nameof(f))
     Core.eval(mod, :(function $entry($(params...))
-        if $(CFUNCTION_GUARD).calls < 0 # (never: it counts; a test of `==` would give the addresses below a value that the compiler knows, and they would be constants that look like pointers)
+        if $(guard).calls < 0 # (never: it counts; a test of `==` would give the addresses below a value that the compiler knows, and they would be constants that look like pointers)
             $(calls...)
         end
         return $(QuoteNode(f))($(argnames...))

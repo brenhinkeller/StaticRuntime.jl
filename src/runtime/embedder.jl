@@ -424,7 +424,7 @@ function struct_pieces(e::ObjectEmbedder, T::DataType, addr::UInt; n::Int=1)
                 add!(LLVM.ArrayType(LLVM.Int8Type(), sizeof(ft)), g -> LLVM.ConstantDataArray(LLVM.Int8Type(), zeros(UInt8, sizeof(ft))))
                 pos = off + sizeof(ft)
             elseif cut === :emptysvec
-                add!(LLVM.PointerType(), g -> embed_ref!(e, EMPTY_SVEC[]))
+                add!(LLVM.PointerType(), g -> embed_ref!(e, process_cache().empty_svec))
                 pos = off + sizeof(Ptr)
             elseif cut === :egalplan
                 dt = unsafe_pointer_to_objref(Ptr{Cvoid}(addr))::DataType

@@ -7,13 +7,18 @@
 # `Random.seed!` works as usual, since it only goes through `setstate!`.
 module StaticRuntimeRandomExt
 
+using StaticRuntime: StaticRuntime
 using StaticRuntime: @device_override
 using StaticRuntime.StaticTools: @symbolcall
 using Random: Random, TaskLocalRNG
 
 # xoshiro256++ state (s0..s3) and the splitmix state `s4`. All zero means "not seeded yet",
 # which is not a valid xoshiro state.
-const TASKLOCAL_RNG_STATE = Ref{NTuple{5,UInt64}}((0x0000000000000000, 0x0000000000000000, 0x0000000000000000, 0x0000000000000000, 0x0000000000000000))
+mutable struct RandomState
+    words::NTuple{5,UInt64}
+end
+RandomState() = RandomState((0x0000000000000000, 0x0000000000000000, 0x0000000000000000, 0x0000000000000000, 0x0000000000000000))
+random_state() = StaticRuntime.per_program(RandomState)
 
 # four words of entropy from libc. If the system can't provide it that is an error: a generator with a fixed seed would
 # give the same numbers each time that the program runs, which is not what `rand()` is. (`Random.seed!` makes one that
@@ -27,24 +32,25 @@ function entropy_state()
 end
 
 @device_override @inline function Random.getstate(::TaskLocalRNG)
-    s = TASKLOCAL_RNG_STATE[]
+    s = random_state().words
     if (s[1] | s[2] | s[3] | s[4]) == 0x0000000000000000
         s = entropy_state()
-        TASKLOCAL_RNG_STATE[] = s
+        random_state().words = s
     end
     return s
 end
 
 @device_override @inline function Random.setstate!(x::TaskLocalRNG, (s0, s1, s2, s3, s4))
-    old = TASKLOCAL_RNG_STATE[]
+    old = random_state().words
     # `nothing` leaves the splitmix state as it is
-    TASKLOCAL_RNG_STATE[] = (s0, s1, s2, s3, s4 === nothing ? old[5] : s4)
+    random_state().words = (s0, s1, s2, s3, s4 === nothing ? old[5] : s4)
     return x
 end
 
 # `seed!(seed)` also records the seed in `task_local_storage()` (an `IdDict` on the current
-# task), for `@testset` to restore. There are no tasks, so record it in a global.
-const STATIC_TLS_SEED = Random.Xoshiro(0, 0, 0, 0, 0)
-@device_override Random.get_tls_seed() = STATIC_TLS_SEED
+# task), for `@testset` to restore. There are no tasks, so record it in an object of the program.
+struct TlsSeed end
+StaticRuntime.new_program_object(::Type{Random.Xoshiro}, c) = Random.Xoshiro(0, 0, 0, 0, 0)
+@device_override Random.get_tls_seed() = StaticRuntime.per_program(Random.Xoshiro, TlsSeed)
 
 end # module

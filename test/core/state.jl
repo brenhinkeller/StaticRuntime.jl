@@ -124,15 +124,38 @@ end
     @test passes > 0 && known > 0
 end
 
-# The globals that a program has are its own state (they are the initial values of those of the binary): the process that compiles never runs the code that changes them, so each is still as it was made. If one is
-# not, the programs that are compiled after it have what it was changed to.
-@testset "The state of the programs is as it was made" begin
-    S = StaticRuntime
-    @test isempty(S.RUNQUEUE) && S.CURRENT_TASK[] === nothing
-    @test isempty(S.ATEXIT_HOOKS) && !S.ATEXIT_INSTALLED[]
-    @test !S.FINALIZER_NEVER[]
-    @test !S.LOG_SILENT[] && S.MATCH_CONTEXT[] == C_NULL && S.DYNAMIC_SYMBOLS[] == 0
-    @test all(iszero, Base.get_extension(S, :StaticRuntimeRandomExt).TASKLOCAL_RNG_STATE[])
+# A global that can be changed is state that is shared by all that is compiled (and by the programs, which start with what it holds): there are only these, and a new one is added here on purpose. What a program keeps
+# is an object of its own (`per_program`), what a compilation keeps is in the `Compilation`, and what is found out about the process is in `Runtime.ProcessCache`.
+@testset "The globals that can be changed are these" begin
+    allowed = Dict(
+        "StaticRuntime" => [:REGISTRY, :method_table,                                           # what is registered, and Julia's overlay table
+                            :CURRENT_COMPILATION, :LAST_COMPILATION, :COMPILATION_COUNT, :COMPILATION_LOCK, # (the compiler's: to be passed on)
+                            :DISPATCH_STATS, :DISPATCH_STATS_ON, :CRASH_REPORTS, :wrapper_counter, # (diagnostics and the testing helpers)
+                            :CRC32C_TABLE],                                                      # (only read)
+        "StaticRuntime.Runtime" => [:PROCESS])
+    changeable(v) = v isa Union{Base.RefValue,AbstractDict,AbstractSet,Array,Threads.Atomic,Base.Lockable} && !(v isa Base.ImmutableDict) ||
+                    !(v isa Union{String,Symbol,Type,Module,Function,Core.SimpleVector}) && ismutable(v)
+    function globals(m::Module, seen = Set{Module}(), found = Tuple{String,Symbol}[])
+        m in seen && return found
+        push!(seen, m)
+        for name in names(m; all = true)
+            (startswith(string(name), "#") || name in (:eval, :include) || !isdefined(m, name) || Base.binding_module(m, name) !== m) && continue
+            v = getglobal(m, name)
+            if v isa Module
+                parentmodule(v) === m && v !== m && globals(v, seen, found)
+            elseif !isconst(m, name) || changeable(v)
+                push!(found, (string(m), name))
+            end
+        end
+        return found
+    end
+    found = globals(StaticRuntime)
+    @test [(m, n) for (m, n) in found if !(n in get(allowed, m, Symbol[]))] == []
+    # (the extensions that these tests load have none of their own: what their programs keep is `per_program`)
+    for ext in (:StaticRuntimeRandomExt, :StaticRuntimeSparseArraysExt)
+        m = Base.get_extension(StaticRuntime, ext)
+        m === nothing || @test globals(m) == []
+    end
 end
 
 

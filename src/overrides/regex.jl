@@ -9,13 +9,17 @@
 #   code of PCRE in it, which is not an address in the program: it is not copied, see `field_cut` in
 #   `runtime/objects.jl`.)
 
-const MATCH_CONTEXT = Ref{Ptr{Cvoid}}(C_NULL)
+mutable struct MatchContext
+    context::Ptr{Cvoid} # (made when it is first asked for)
+end
+MatchContext() = MatchContext(C_NULL)
+match_context() = per_program(MatchContext)
 
 @device_override function Base.PCRE.get_local_match_context()
-    ctx = MATCH_CONTEXT[]
+    ctx = match_context().context
     if ctx == C_NULL
         ctx = Base.PCRE.create_match_context()
-        MATCH_CONTEXT[] = ctx
+        match_context().context = ctx
     end
     return ctx
 end

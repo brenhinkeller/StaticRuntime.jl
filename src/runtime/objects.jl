@@ -29,7 +29,6 @@ end
 # A word of memory at `addr`, or `nothing` if it is not readable. The kernel checks the
 # address when we ask it to copy the word into a pipe (or, on Windows, to read it from this process:
 # `ReadProcessMemory` says whether it could), so we don't crash on a bad pointer.
-const PIPE_FDS = Cint[-1, -1]
 
 @static if Sys.iswindows()
     function safe_load(addr::UInt)::Union{UInt,Nothing}
@@ -41,11 +40,11 @@ const PIPE_FDS = Cint[-1, -1]
     end
 else
     function safe_load(addr::UInt)::Union{UInt,Nothing}
-        PIPE_FDS[1] < 0 && (ccall(:pipe, Cint, (Ptr{Cint},), PIPE_FDS) == 0 || error("pipe failed"))
-        n = ccall(:write, Cssize_t, (Cint, UInt, Csize_t), PIPE_FDS[2], addr, 8)
+        process_cache().pipe[1] < 0 && (ccall(:pipe, Cint, (Ptr{Cint},), process_cache().pipe) == 0 || error("pipe failed"))
+        n = ccall(:write, Cssize_t, (Cint, UInt, Csize_t), process_cache().pipe[2], addr, 8)
         n == 8 || return nothing
         out = Ref{UInt}(0)
-        ccall(:read, Cssize_t, (Cint, Ptr{UInt}, Csize_t), PIPE_FDS[1], out, 8) == 8 || return nothing
+        ccall(:read, Cssize_t, (Cint, Ptr{UInt}, Csize_t), process_cache().pipe[1], out, 8) == 8 || return nothing
         return out[]
     end
 end
@@ -61,11 +60,8 @@ function check_readable(addr::UInt, n::Integer)
     return
 end
 
-const DATATYPE_TAG = Ref{UInt}(0) # the tag of `DataType` objects
 
-const TYPENAME_TAG = Ref{UInt}(0) # the tag of `TypeName` objects
 
-const SVEC_TAG = Ref{UInt}(0) # the tag of `svec`s
 
 # the type of the Julia object at `addr`, from its type tag, or `nothing` if it doesn't look like an object. The types
 # of the objects that are types (the last is `Union{}`). In Julia 1.14 `Type{T}` is itself an object, of the type
@@ -78,11 +74,11 @@ function object_type(addr::UInt)
     # particular the data of strings and arrays, which is 8 bytes after the start of the object. The
     # exception is symbols, which are 8-byte aligned (see `is_symbol` for checking one).
     addr >= 0x10000 && addr % 8 == 0 || return nothing
-    DATATYPE_TAG[] == 0 && (DATATYPE_TAG[] = unsafe_load(Ptr{UInt}(UInt(pointer_from_objref(typeof(Int))) - 8)) & ~UInt(15))
+    process_cache().datatype_tag == 0 && (process_cache().datatype_tag = unsafe_load(Ptr{UInt}(UInt(pointer_from_objref(typeof(Int))) - 8)) & ~UInt(15))
     word = safe_load(addr - 8)
     word === nothing && return nothing
     tag = word & ~UInt(15)
-    cache = TAG_TYPES[]
+    cache = process_cache().tag_types
     if cache === nothing
         T = type_of_tag(tag)
     else
@@ -124,7 +120,6 @@ end
 # only, and is ten reads of the memory of the type: a tag is checked once, and not for each of the thousands of objects
 # of its type that a program can embed). Set by `embed_constants!` for as long as it runs, when nothing is collected (so
 # that a tag is the type that it was), and empty otherwise: nothing is kept for another program.
-const TAG_TYPES = Ref{Union{Nothing,Dict{UInt,Any}}}(nothing)
 
 # The type that a tag is, if it is one that objects can have, or `nothing`
 function type_of_tag(tag::UInt)
@@ -136,24 +131,24 @@ function type_of_tag(tag::UInt)
     ptr == C_NULL && return nothing
     # the tag must point at a `DataType`
     typetag = safe_load(UInt(ptr) - 8)
-    (typetag === nothing || typetag & ~UInt(15) != DATATYPE_TAG[]) && return nothing
+    (typetag === nothing || typetag & ~UInt(15) != process_cache().datatype_tag) && return nothing
     # (a word before an address that is a type tag is not enough: it may be a field that holds the type `DataType`, with
     # the next field after it, which is not a type. Asking Julia anything about that, as `<:` does, crashes it. So look
     # at what a `DataType` has: its name is a `TypeName`, and its supertype a `DataType`.)
     is_tagged(p, tag) = (w = safe_load(p - 8); w !== nothing && w & ~UInt(15) == tag)
-    TYPENAME_TAG[] == 0 && (TYPENAME_TAG[] = unsafe_load(Ptr{UInt}(UInt(pointer_from_objref(typeof(Int).name)) - 8)) & ~UInt(15))
+    process_cache().typename_tag == 0 && (process_cache().typename_tag = unsafe_load(Ptr{UInt}(UInt(pointer_from_objref(typeof(Int).name)) - 8)) & ~UInt(15))
     name = safe_load(UInt(ptr))
     super = safe_load(UInt(ptr) + 8)
     (name === nothing || super === nothing || name % 16 != 0 || super % 16 != 0) && return nothing
-    is_tagged(name, TYPENAME_TAG[]) && is_tagged(super, DATATYPE_TAG[]) || return nothing
+    is_tagged(name, process_cache().typename_tag) && is_tagged(super, process_cache().datatype_tag) || return nothing
     # (and the lists of its parameters and of the types of its fields are `svec`s: asking Julia for the fields of a
     # type, which `isconcretetype` and what follows do, reads the length of the list that the word is at)
-    SVEC_TAG[] == 0 && (SVEC_TAG[] = unsafe_load(Ptr{UInt}(UInt(ccall(:jl_value_ptr, Ptr{Cvoid}, (Any,), Core.svec(1))) - 8)) & ~UInt(15))
+    process_cache().svec_tag == 0 && (process_cache().svec_tag = unsafe_load(Ptr{UInt}(UInt(ccall(:jl_value_ptr, Ptr{Cvoid}, (Any,), Core.svec(1))) - 8)) & ~UInt(15))
     parameters = safe_load(UInt(ptr) + fieldoffset(DataType, 3))
     types = safe_load(UInt(ptr) + fieldoffset(DataType, 4))
     (parameters === nothing || types === nothing) && return nothing
-    (parameters % 16 == 0 && is_tagged(parameters, SVEC_TAG[])) || return nothing
-    (types == 0 || (types % 16 == 0 && is_tagged(types, SVEC_TAG[]))) || return nothing # (null until the fields of the type are looked up)
+    (parameters % 16 == 0 && is_tagged(parameters, process_cache().svec_tag)) || return nothing
+    (types == 0 || (types % 16 == 0 && is_tagged(types, process_cache().svec_tag))) || return nothing # (null until the fields of the type are looked up)
     T = unsafe_pointer_to_objref(ptr)
     T isa DataType && isconcretetype(T) || return nothing
     # the objects that are types (`typeof(Int)` is `DataType`) are objects as well, those of these kinds (the last is
@@ -188,9 +183,8 @@ function is_symbol(addr::UInt)
     return false
 end
 
-const SYMBOL_TAG = Ref{UInt}(0) # the tag of symbols
 
-symbol_tag() = (SYMBOL_TAG[] == 0 && (SYMBOL_TAG[] = unsafe_load(Ptr{UInt}(UInt(ccall(:jl_value_ptr, Ptr{Cvoid}, (Any,), :a)) - 8)) & ~UInt(15)); SYMBOL_TAG[])
+symbol_tag() = (process_cache().symbol_tag == 0 && (process_cache().symbol_tag = unsafe_load(Ptr{UInt}(UInt(ccall(:jl_value_ptr, Ptr{Cvoid}, (Any,), :a)) - 8)) & ~UInt(15)); process_cache().symbol_tag)
 
 # Tables whose places depend on addresses: a `Dict` (or a `Set`) of keys that `hash` by `objectid`, which for a mutable
 # object is its address, and an `IdDict`, which is made with the addresses of the keys, whatever they are. The copy of
@@ -257,10 +251,9 @@ end
 # these cut, `println(42)` has 4.5 kB of data instead of 12 kB. What the type is called (`nameof`), its parameters, and
 # the tests of types are not affected; but `supertype(T)`, `fieldnames(T)` and `T.name.wrapper` of a type that is only
 # known when the program runs are not available in a program (they were not before: calls like these are dynamic).
-const EMPTY_SVEC = Ref{UInt}(0) # the address of the empty `svec()`
 
 function field_cut(T::Type, name)
-    EMPTY_SVEC[] == 0 && (EMPTY_SVEC[] = UInt(ccall(:jl_value_ptr, Ptr{Cvoid}, (Any,), Core.svec())))
+    process_cache().empty_svec == 0 && (process_cache().empty_svec = UInt(ccall(:jl_value_ptr, Ptr{Cvoid}, (Any,), Core.svec())))
     if T === DataType
         name === :types && return :sizedsvec
         name === :super && return :null # (the chain of supertypes, which a program only has to have if it asks for them)

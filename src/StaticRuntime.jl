@@ -179,7 +179,7 @@ include("cross.jl")                       # programs for another architecture or
 
 # the `Regex`es that are constants of the program: each is given a program (see `overrides/regex_replace.jl`)
 function register_regex_constants!(mod, c)
-    table = program_object(c, RegexTable, RegexTable)
+    table = program_object(c, RegexTable)
     for re in Runtime.regex_constants(mod)
         key = (String(re.pattern), UInt32(re.compile_options))
         haskey(table.index, key) || add_regex!(table, key, build_regex_program(key...)::RegexProgram)

@@ -75,6 +75,22 @@ end
 
 using ..StaticRuntime: System, Windows, WebAssembly, host_system, host_system_symbol, system_symbol
 
+# What this module finds out about the process that it is in, as it is first asked for: the addresses of its objects and the tags of its types, which are different in every process, and the IR of the heap and of
+# the loader, which refers to them. One value, which `forget_process_state!` replaces, so that no part of it can be left behind.
+Base.@kwdef mutable struct ProcessCache
+    pipe::Vector{Cint} = Cint[-1, -1]        # (the pipe that `safe_load` reads through: see objects.jl)
+    datatype_tag::UInt = 0                   # the tag of `DataType` objects
+    typename_tag::UInt = 0                   # the tag of `TypeName` objects
+    svec_tag::UInt = 0                       # the tag of `svec`s
+    symbol_tag::UInt = 0                     # the tag of symbols
+    empty_svec::UInt = 0                     # the address of the empty `svec()`
+    tag_types::Union{Nothing,Dict{UInt,Any}} = nothing # the types of the tags, while the constants of a program are embedded (see constants.jl)
+    heap_ir::Dict{Tuple{Bool,Bool},String} = Dict{Tuple{Bool,Bool},String}() # (see `heap_ir` in heap_link.jl)
+    loader_ir::String = ""                   # (see `loader_ir` in libraries.jl)
+end
+const PROCESS = Ref(ProcessCache())
+process_cache() = PROCESS[]
+
 include("heap.jl")        # the allocator and the collector, in Julia (compiled into the program)
 include("shims.jl")       # the runtime in LLVM IR, and the functions that a program may call
 include("strict.jl")      # what is refused, and what aborts
@@ -87,18 +103,8 @@ include("loader.jl")      # the functions of libraries, found when the program n
 include("libraries.jl")   # the functions of libraries that are called by their library: libm, BLAS, and the others loaded when the program runs
 include("cfunctions_link.jl") # the wrappers of `@cfunction`, that call the functions of the program
 
-# What this module finds out about the process that it is in (the addresses of its objects and the tags of its types,
-# which are different in every process; the IR of the heap and of the loader, which refers to them) is kept for the
-# process, and is found out again when a package that was precompiled is loaded: a package that makes a workload when it
-# is compiled (see `src/precompile.jl`) has what the workload found out in its image, and that is the process that made
-# it.
-function forget_process_state!()
-    PIPE_FDS .= -1 # (the descriptors of a pipe that was made by the process that compiled the package are numbers that mean nothing here, and are not closed: another file may have them)
-    DATATYPE_TAG[] = TYPENAME_TAG[] = SVEC_TAG[] = SYMBOL_TAG[] = EMPTY_SVEC[] = 0
-    empty!(HEAP_IR)
-    LOADER_IR[] = ""
-    return nothing
-end
+# What the process that compiled the package found out is in its image (a package that makes a workload when it is compiled, see `src/precompile.jl`), and means nothing in the process that loads it
+forget_process_state!() = (PROCESS[] = ProcessCache(); nothing)
 
 # Define the runtime functions that `mod` calls but does not define. The module has the addresses of objects of this
 # process in it, and `link_runtime!` copies the objects that they are the addresses of into the binary, reading them as

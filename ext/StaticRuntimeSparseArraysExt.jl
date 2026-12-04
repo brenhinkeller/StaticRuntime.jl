@@ -6,6 +6,7 @@
 # function was for, so the exception says the code instead).
 module StaticRuntimeSparseArraysExt
 
+using StaticRuntime: StaticRuntime
 using StaticRuntime: @device_override
 using SparseArrays: SparseArrays
 using SparseArrays: LibSuiteSparse
@@ -14,8 +15,11 @@ const ishermitian = SparseArrays.LinearAlgebra.ishermitian
 const CHOLMOD = SparseArrays.CHOLMOD
 const Common = Base.RefValue{CHOLMOD.cholmod_common}
 
-const COMMON32 = Ref{Union{Nothing,Common}}(nothing)
-const COMMON64 = Ref{Union{Nothing,Common}}(nothing)
+# the settings of CHOLMOD for the index type `T`, made when first asked for
+mutable struct CommonCache{T}
+    common::Union{Nothing,Common}
+end
+CommonCache{T}() where {T} = CommonCache{T}(nothing)
 
 function static_common(::Type{Int32})
     common = Ref(CHOLMOD.cholmod_common())
@@ -32,16 +36,15 @@ function static_common(::Type{Int64})
     return common
 end
 
-common_cache(::Type{Int32}) = COMMON32
-common_cache(::Type{Int64}) = COMMON64
+common_cache(::Type{T}) where {T} = StaticRuntime.per_program(CommonCache{T})
 
 @device_override function CHOLMOD.getcommon(::Type{T}) where {T<:Union{Int32,Int64}}
     LibSuiteSparse.init_suitesparse()
     cache = common_cache(T)
-    common = cache[]
+    common = cache.common
     if common === nothing
         common = static_common(T)
-        cache[] = common
+        cache.common = common
     end
     return common::Common
 end

@@ -52,7 +52,7 @@ gc_heap_bytes() = Int(heap_command(Runtime.Heap.HEAP_BYTES))
 #
 # How `link_finalizers!` finds the function of a site: `run_finalizer` has a call of `static_finalizer_marker(number)`
 # in it (written in the code that is generated for it), and the call of `run_finalizer` that keeps it in the program is
-# in a branch that is never taken (`FINALIZER_NEVER`).
+# in a branch that is never taken (`finalizer_never`).
 #
 # What is different from Julia: the finalizers run when the collector has finished a collection, at an allocation (as
 # Julia's can), one after another, and not in the middle of another; an error that a finalizer throws is ignored (Julia
@@ -60,7 +60,12 @@ gc_heap_bytes() = Int(heap_command(Runtime.Heap.HEAP_BYTES))
 # program exits with `exit()`, but they do when it ends normally).
 
 # (The number of a site is made by a generated function, `finalizer_site_id`, and is the same for the site in every program. The list of the site is an object of the program: see `per_program`.)
-const FINALIZER_NEVER = Ref(false)
+# (false, in the memory of the program, so that the compiler does not know that it is)
+mutable struct FinalizerNever
+    value::Bool
+end
+FinalizerNever() = FinalizerNever(false)
+finalizer_never() = per_program(FinalizerNever)
 
 @generated function finalizer_site_id(::Type{F}, ::Type{T}) where {F,T}
     # (a number that is made of the types of the site, and not of how many sites there were before: the program is the
@@ -112,7 +117,7 @@ end
     was_on && heap_command(Runtime.Heap.ENABLE, 0)
     heap_command(Runtime.Heap.FINALIZER_SITE, id)
     heap_command(Runtime.Heap.FINALIZER_OBJECT, Int(addr))
-    FINALIZER_NEVER[] && run_finalizer(Val(id), F, T, UInt(0)) # (not taken: it keeps `run_finalizer` for this site in the program)
+    finalizer_never().value && run_finalizer(Val(id), F, T, UInt(0)) # (not taken: it keeps `run_finalizer` for this site in the program)
     return nothing
 end
 

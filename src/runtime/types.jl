@@ -212,12 +212,12 @@ function callee_text_at(addr::UInt)
     tag = word & ~UInt(15)
     # (a type that is called, `Foo(x, y)`: the object is a type, of the type `DataType` or `UnionAll`, which have tags that are not
     # addresses)
-    if tag == DATATYPE_TAG[] || tag == (unsafe_load(Ptr{UInt}(UInt(pointer_from_objref(UnionAll)) - 8)) & ~UInt(15))
+    if tag == process_cache().datatype_tag || tag == (unsafe_load(Ptr{UInt}(UInt(pointer_from_objref(UnionAll)) - 8)) & ~UInt(15))
         return (string(unsafe_pointer_to_objref(Ptr{Cvoid}(addr))), true)
     end
     tag < (64 << 4) && return nothing
     typetag = safe_load(tag - 8)
-    (typetag === nothing || typetag & ~UInt(15) != DATATYPE_TAG[]) && return nothing
+    (typetag === nothing || typetag & ~UInt(15) != process_cache().datatype_tag) && return nothing
     T = unsafe_pointer_to_objref(Ptr{Cvoid}(tag))
     T isa DataType && Base.issingletontype(T) && T <: Function || return nothing
     return (string(nameof(T.instance)), false)

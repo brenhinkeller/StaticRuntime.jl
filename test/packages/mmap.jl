@@ -2,6 +2,7 @@
 # (From an open stream, and anonymous mappings, are not supported: see `ext/StaticRuntimeMmapExt.jl`.)
 
 @testset "Mmap" begin
+    Sys.iswindows() && return (@test_skip "mmap is not supported in programs for Windows"; nothing)
     check_cases([
         "bytes of a file"         => () -> (p = tempname(); write(p, opaque("abcdef")); a = Mmap.mmap(p); Int(a[1]) + length(a) * 1000),
         "a Vector of Int"         => () -> (p = tempname(); write(p, Int[opaque(1), 2, 3, 4]); a = Mmap.mmap(p, Vector{Int}); sum(a) * 10 + length(a)),

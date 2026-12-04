@@ -54,7 +54,23 @@ run_command(exe::AbstractString) = endswith(exe, ".wasm") ? `$(get(ENV, "STATIC_
 # whether the error is of a program that was stopped by a signal (a crash: a segmentation fault, an illegal instruction,
 # an abort), not one that exited with a status, as when it stops with a message of its own (`Dynamic behavior is not
 # supported`, an error that is not caught), which says what it is and which is what some tests expect
-crashed(err) = err isa ProcessFailedException && any(p -> p.termsignal != 0, err.procs)
+# (Windows has no signals: a crash is an exit status that is an `NTSTATUS` of an error, as `0xc0000005`, an access violation)
+crashed(err) = err isa ProcessFailedException && any(p -> p.termsignal != 0 || (Sys.iswindows() && p.exitcode % UInt32 >= 0xc0000000), err.procs)
+
+# where a program for Windows is when it crashes, or when it reaches `breakpoint`, by `gdb` (MinGW-w64's)
+function windows_backtrace(exe; breakpoint = nothing)
+    gdb = Sys.which("gdb")
+    gdb === nothing && return @info "No backtrace: there is no gdb on the PATH"
+    stop = breakpoint === nothing ? `` : `-ex "set breakpoint pending on" -ex "break $breakpoint"`
+    try
+        @info "Backtrace of the program:" exe
+        println(stderr, read(ignorestatus(`$gdb --batch $stop -ex run -ex bt -ex "x/8i \$pc" -ex "info registers" -ex "info sharedlibrary" $exe`), String))
+    catch err
+        rethrow_interrupt(err)
+        @info "The backtrace is not available." err
+    end
+    return
+end
 
 # Run a program that crashed again, 20 times, and say how each run ended (the exit status and the signal: `(0, 0)` is a run that went well), so that a crash that happens only sometimes is known from one that always does;
 # and, on Linux, 20 times with the randomization of addresses off (`setarch -R`), which says whether it depends on where things are.
@@ -110,6 +126,7 @@ function crash_backtrace(exe, err)
             @info "The program could not be run again." err
         end
     end
+    Sys.iswindows() && return windows_backtrace(exe)
     cmd = if Sys.which("lldb") !== nothing
         # (`-k` runs when the program crashes: in batch mode, nothing that is given with `-o` runs after it does)
         `lldb --batch -o run -k bt -k "register read" -k "disassemble --pc --count 40" -k "memory read --force --size 8 --count 16 \$sp" -- $exe`
@@ -233,6 +250,8 @@ function static_status(f; inputs::Union{Nothing,Base.RefValue{Union{Missing,Bool
         crash_backtrace(exe, e) # (what a crash of the program was, in the log of CI, where it can't be run again by hand)
         # (and what the program said before it stopped: a library that it could not open, an error)
         said = isfile(err_path) ? strip(read(err_path, String)) : ""
+        # (the runtime stops with a message and the status 1: where it was is what `exit` was called from)
+        Sys.iswindows() && occursin("fatal: ", said) && windows_backtrace(exe; breakpoint = "exit")
         return :runtime_error, first(sprint(showerror, e) * (isempty(said) ? "" : " | stderr: " * said), detail_limit())
     end
     # after compiling, which snapshots the state of any global data
