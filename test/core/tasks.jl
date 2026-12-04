@@ -6,6 +6,22 @@ using Base.ScopedValues
 const TSV = ScopedValue(1)
 const TCOND = Condition()
 
+function tasks_take_a_lock(l)
+    r = Ref(0)
+    @sync for i in 1:5
+        @async lock(() -> r[] += opaque(i), l)
+    end
+    return r[]
+end
+
+function tasks_take_a_semaphore(s)
+    r = Ref(0)
+    @sync for i in 1:3
+        @async Base.acquire(() -> r[] += opaque(i), s)
+    end
+    return r[]
+end
+
 task_cases() = [
     "@async and fetch"            => () -> fetch(@async opaque(1) + 1),
     "Threads.@spawn and fetch"    => () -> fetch(Threads.@spawn opaque(1) + 2),
@@ -23,6 +39,13 @@ task_cases() = [
     "current_task"                => () -> (current_task() === current_task() && current_task() isa Task ? opaque(1) : 0),
     "task_local_storage"          => () -> (task_local_storage(:k, opaque(3)); a = task_local_storage(:k)::Int; b = fetch(@async (task_local_storage(:k, 5); task_local_storage(:k)::Int)); a * 10 + b),
     "the task of a task"          => () -> (t = @async current_task(); fetch(t) === t ? opaque(1) : 0),
+    "a lock is held and given up" => () -> (l = ReentrantLock(); a = islocked(l); lock(l); lock(l); b = islocked(l); unlock(l); c = islocked(l); unlock(l); d = islocked(l); Int(a) * 1000 + Int(b) * 100 + Int(c) * 10 + Int(d) + opaque(0)),
+    "trylock of a held lock"      => () -> (l = ReentrantLock(); lock(l); r = fetch(@async trylock(l)); s = trylock(l); unlock(l); unlock(l); Int(r) * 10 + Int(s) + opaque(0)),
+    "unlock of a free lock"       => () -> (try; unlock(ReentrantLock()); 0; catch e; e isa ErrorException ? opaque(1) : 2; end),
+    "a lock that tasks take in turn" => () -> tasks_take_a_lock(ReentrantLock()),
+    "a Threads.Condition that is waited for" => () -> (c = Threads.Condition(); r = Ref(0); @async lock(() -> (r[] = opaque(4); notify(c)), c); lock(c); lock(c); wait(c); a = islocked(c.lock); unlock(c); unlock(c); r[] * 10 + Int(a) + 100 * Int(islocked(c.lock))),
+    "an Event"                    => () -> (e = Base.Event(); r = Ref(0); @async (r[] = opaque(6); notify(e)); wait(e); r[]),
+    "a Semaphore"                 => () -> tasks_take_a_semaphore(Base.Semaphore(2)),
     "a ScopedValue"               => () -> TSV[] + opaque(0),
     "with ends"                   => () -> (a = @with(TSV => opaque(2), TSV[]); b = TSV[]; a * 10 + b),
     "with nested"                 => () -> (@with(TSV => opaque(2), (@with(TSV => 3, TSV[]) * 10 + TSV[])) * 10 + TSV[]),
@@ -56,6 +79,27 @@ end
     code, err = run_main_failing(task_deadlock)
     @test code != 0
     @test occursin("deadlock: every task waits for something that no task gives", err)
+end
+
+# a task that yields while it holds a lock: the ones that take it can't wait for it (Julia would), and fail without going into it
+function yield_with_a_lock(step)
+    l = ReentrantLock()
+    r = Ref(0)
+    tasks = [@async(lock(() -> (v = r[]; yield(); r[] = v + step), l)) for i in 1:3]
+    for t in tasks
+        try
+            wait(t)
+        catch
+            println(((t.result)::ErrorException).msg)
+        end
+    end
+    println(r[], " ", islocked(l))
+end
+@eval task_contended_lock(argc::Int, argv::Ptr{Ptr{UInt8}}) = (yield_with_a_lock(argc); 0)
+@testset "A lock that is held by a task that waits is an error" begin
+    lines = split(run_main(task_contended_lock), '\n')
+    @test count(startswith("deadlock: a lock is held"), lines) == 2
+    @test lines[end] == "1 false"
 end
 
 # a package's per-thread scratch (PureBLAS's, for one), and a value that is made once

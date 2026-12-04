@@ -230,6 +230,14 @@ end
         StaticRuntime.define_windows_libc!(m, StaticRuntime.Windows{:msvcrt}()) # (`msvcrt` has it: the program uses that)
         @test LLVM.isdeclaration(LLVM.functions(m)["_setjmp"])
         LLVM.dispose(m)
+        # `try` of a program for Windows is `llvm.eh.sjlj.setjmp`, which returns twice: the code generator is told, so that what a `catch` reads keeps its stack slot
+        m = parse_module("declare i32 @sigsetjmp(ptr, i32) returns_twice\ndefine i32 @f(ptr %b) {\n  %r = call i32 @sigsetjmp(ptr %b, i32 0) returns_twice\n  ret i32 %r\n}\n")
+        StaticRuntime.windows_sjlj!(m)
+        text = string(m)
+        group = match(r"call i32 @llvm\.eh\.sjlj\.setjmp\(ptr %b\) (#\d+)", text)
+        @test group !== nothing && occursin(Regex("attributes $(group[1]) = \\{ returns_twice \\}"), text)
+        LLVM.verify(m)
+        LLVM.dispose(m)
         # BLAS in a program for Windows: the loader of it calls `dlopen` and `dlsym`, which are defined by `LoadLibraryExA` and `GetProcAddress` (what the loader of libraries has too), so none is left that Windows has not
         blas = StaticRuntime.Runtime.blas_loader_ir("C:\\julia\\bin\\libblastrampoline-5.dll", [("C:\\julia\\bin\\libopenblas64_.dll", "64_")], ["dgemm_64_"])
         for system in (StaticRuntime.Windows(), StaticRuntime.Linux())

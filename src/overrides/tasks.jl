@@ -156,12 +156,6 @@ end
 end
 @device_override Base.yieldto(t::Task, @nospecialize(x = nothing)) = (yield(t, x); nothing)
 
-# (what a lock does here is nothing, as `lock` of a `ReentrantLock` does: see `system.jl`; a condition that waits has to
-# give its lock up and take it again)
-@device_override Base.unlockall(::ReentrantLock) = 1
-@device_override Base.relockall(::ReentrantLock, n::Int) = nothing
-@device_override Base.assert_havelock(::ReentrantLock) = nothing
-
 # (nothing watches a task that is not waited for: Julia prints the error of a task that failed, which it does when the
 # task ends)
 @device_override Base.errormonitor(t::Task) = t
@@ -171,7 +165,7 @@ end
 @device_override Base.Threads.threadid(::Task) = 1
 @device_override Base.GC.in_finalizer() = false
 
-# (a spin lock is never contended: it does nothing, as `lock` of a `ReentrantLock` does; Base's disables the finalizers,
+# (a spin lock may not be held across a `yield`, so it is never contended and does nothing; Base's disables the finalizers,
 # with a field of the thread that the tasks here do not have)
 @device_override Base.lock(::Base.Threads.SpinLock) = nothing
 @device_override Base.unlock(::Base.Threads.SpinLock) = nothing
@@ -205,23 +199,33 @@ end
 # taken in the same order, and what a program prints is as it is if the tasks print only where they take or where they
 # put, and not both.
 @device_override function Base.put_buffered(c::Channel, v)
-    Base.check_channel_state(c)
-    Base._increment_n_avail(c, 1) # (the number that `isready` looks at)
-    push!(c.data, v)
-    notify(c.cond_take, nothing, true, false)
-    c.cond_wait === c.cond_take || notify(c.cond_wait, nothing, true, false) # (a channel with no buffer has a condition of its own for `wait(c)`)
+    lock(c)
+    try
+        Base.check_channel_state(c)
+        Base._increment_n_avail(c, 1) # (the number that `isready` looks at)
+        push!(c.data, v)
+        notify(c.cond_take, nothing, true, false)
+        c.cond_wait === c.cond_take || notify(c.cond_wait, nothing, true, false) # (a channel with no buffer has a condition of its own for `wait(c)`)
+    finally
+        unlock(c)
+    end
     return v
 end
 @device_override Base.put_unbuffered(c::Channel, v) = Base.put_buffered(c, v)
 
 @device_override function Base.take_unbuffered(c::Channel{T}) where {T}
-    while isempty(c.data)
-        Base.check_channel_state(c)
-        wait(c.cond_take)
+    lock(c)
+    try
+        while isempty(c.data)
+            Base.check_channel_state(c)
+            wait(c.cond_take)
+        end
+        v = popfirst!(c.data)
+        Base._increment_n_avail(c, -1)
+        return v::T
+    finally
+        unlock(c)
     end
-    v = popfirst!(c.data)
-    Base._increment_n_avail(c, -1)
-    return v::T
 end
 
 # The scope of a task is a `PersistentDict` of the `ScopedValue`s (of different types: the key is an

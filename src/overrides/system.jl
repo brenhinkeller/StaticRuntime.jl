@@ -28,16 +28,52 @@
     return nothing
 end
 
-# Locks. A compiled program has one thread and no tasks, so a lock can never be contended: taking
-# one has no effect. (Without this, `lock` pulls in the whole task scheduler, for the case in
-# which another task holds the lock.) Note that unlocking a lock that is not held is not an error.
-@device_override Base.lock(::ReentrantLock) = nothing
+# Locks. There is one thread, but there are tasks (see `tasks.jl`), and a task that holds a lock can `yield` to one that
+# takes it. A lock keeps which task holds it, and how many times. Taking a lock that another task holds can't wait: the
+# holder is lower on the stack than the task that runs, and is not resumed before that one returns. So it is an error.
+# (Base's `lock` pulls in the whole task scheduler, to wait.)
+@device_override function Base.trylock(l::ReentrantLock)
+    task = current_task()
+    holder = @atomic :monotonic l.locked_by
+    if holder === nothing
+        @atomic :monotonic l.locked_by = task
+        l.reentrancy_cnt = 0x00000001
+    elseif holder === task
+        l.reentrancy_cnt += 0x00000001
+    else
+        return false
+    end
+    return true
+end
 
-@device_override Base.unlock(::ReentrantLock) = nothing
+@device_override function Base.lock(l::ReentrantLock)
+    trylock(l) || error("deadlock: a lock is held by a task that can't go on before the one that takes it returns (the tasks of a program run one at a time, each to its end)")
+    return nothing
+end
 
-@device_override Base.trylock(::ReentrantLock) = true
+@device_override function Base.unlock(l::ReentrantLock)
+    (@atomic :monotonic l.locked_by) === current_task() ||
+        error(l.reentrancy_cnt == 0x00000000 ? "unlock count must match lock count" : "unlock from wrong thread")
+    l.reentrancy_cnt -= 0x00000001
+    l.reentrancy_cnt == 0x00000000 && @atomic :monotonic l.locked_by = nothing
+    return nothing
+end
 
-@device_override Base.islocked(::ReentrantLock) = false
+@device_override Base.islocked(l::ReentrantLock) = (@atomic :monotonic l.locked_by) !== nothing
+
+# (a condition that waits gives its lock up, however many times it is held, and takes it again)
+@device_override function Base.unlockall(l::ReentrantLock)
+    n = l.reentrancy_cnt
+    l.reentrancy_cnt = 0x00000001
+    unlock(l)
+    return n
+end
+
+@device_override function Base.relockall(l::ReentrantLock, n::UInt32)
+    lock(l)
+    l.reentrancy_cnt = n
+    return nothing
+end
 
 # The clocks (`jl_hrtime` and `jl_clock_now` are libjulia's, which is not there): those of StaticTools, which are `clock_gettime` of libc, and the
 # performance counter and the file time of the system on Windows

@@ -57,14 +57,16 @@ run_command(exe::AbstractString) = endswith(exe, ".wasm") ? `$(get(ENV, "STATIC_
 # (Windows has no signals: a crash is an exit status that is an `NTSTATUS` of an error, as `0xc0000005`, an access violation)
 crashed(err) = err isa ProcessFailedException && any(p -> p.termsignal != 0 || (Sys.iswindows() && p.exitcode % UInt32 >= 0xc0000000), err.procs)
 
-# where a program for Windows is when it crashes, or when it reaches `breakpoint`, by `gdb` (MinGW-w64's)
-function windows_backtrace(exe; breakpoint = nothing)
+# where a program for Windows is when it crashes, or when it reaches one of `breakpoints`, by `gdb` (MinGW-w64's). The commands are in a file: the `gdb` of the machines of CI is given an argument that has spaces as several
+function windows_backtrace(exe; breakpoints = ())
     gdb = Sys.which("gdb")
     gdb === nothing && return @info "No backtrace: there is no gdb on the PATH"
-    stop = breakpoint === nothing ? `` : `-ex "set breakpoint pending on" -ex "break $breakpoint"`
+    commands = ["set breakpoint pending on"; ["break $b" for b in breakpoints]; "run"; "bt"; raw"x/8i $pc"; "info registers"; "info sharedlibrary"]
     try
+        script = tempname()
+        write(script, join(commands, '\n'), '\n')
         @info "Backtrace of the program:" exe
-        println(stderr, read(ignorestatus(`$gdb --batch $stop -ex run -ex bt -ex "x/8i \$pc" -ex "info registers" -ex "info sharedlibrary" $exe`), String))
+        println(stderr, read(ignorestatus(`$gdb --batch -x $script $exe`), String))
     catch err
         rethrow_interrupt(err)
         @info "The backtrace is not available." err
@@ -251,7 +253,7 @@ function static_status(f; inputs::Union{Nothing,Base.RefValue{Union{Missing,Bool
         # (and what the program said before it stopped: a library that it could not open, an error)
         said = isfile(err_path) ? strip(read(err_path, String)) : ""
         # (the runtime stops with a message and the status 1: where it was is what `exit` was called from)
-        Sys.iswindows() && occursin("fatal: ", said) && windows_backtrace(exe; breakpoint = "exit")
+        Sys.iswindows() && occursin("fatal: ", said) && windows_backtrace(exe; breakpoints = ("_static_fatal", "exit"))
         return :runtime_error, first(sprint(showerror, e) * (isempty(said) ? "" : " | stderr: " * said), detail_limit())
     end
     # after compiling, which snapshots the state of any global data

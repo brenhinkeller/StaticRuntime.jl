@@ -605,6 +605,8 @@ function windows_sjlj!(mod::LLVM.Module, arch::Symbol = :x86_64)
                     LLVM.alignment!(LLVM.store!(builder, stack, stack_slot), 8)
                     setjmp = intrinsic("llvm.eh.sjlj.setjmp", i32, [ptr])
                     replacement = LLVM.call!(builder, LLVM.function_type(setjmp), setjmp, LLVM.Value[buffer])
+                    # (the intrinsic is not marked as one that returns twice: without the mark the code generator gives the stack slot of a value that the `catch` reads to another value in the `try`)
+                    LLVM.API.LLVMAddCallSiteAttribute(replacement, reinterpret(LLVM.API.LLVMAttributeIndex, LLVM.API.LLVMAttributeFunctionIndex), LLVM.EnumAttribute("returns_twice"))
                     LLVM.replace_uses!(call, replacement)
                 else
                     longjmp = intrinsic("llvm.eh.sjlj.longjmp", LLVM.VoidType(), [ptr])

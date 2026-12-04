@@ -61,6 +61,7 @@ LibraryPlan() = LibraryPlan(String[], Vector{Int}[], Tuple{Int,String}[], Bool[]
 # Julia that tells it where they are)
 function links_blastrampoline(path::String)
     try
+        Sys.iswindows() && return any(n -> startswith(lowercase(n), "libblastrampoline"), pe_imports(path))
         out = Sys.isapple() ? read(`otool -L $path`, String) : Sys.islinux() ? read(`ldd $path`, String) : ""
         return occursin("libblastrampoline", out)
     catch e

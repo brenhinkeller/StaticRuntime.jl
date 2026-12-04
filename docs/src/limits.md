@@ -42,7 +42,7 @@ Does not work:
 **Tasks and threads**
 
 * **Tasks run to their end** (see [Tasks](@ref)): `@async`, `Threads.@spawn`, `Task`, `schedule`, `wait`, `fetch`, `yield`, `@sync`, `Condition` and `Channel` work, on the one thread, and a task runs when something waits.
-* **Locks do nothing** (there is one thread), and `islocked` is `false`.
+* **A lock can't be waited for.** `lock` of a `ReentrantLock` that another task holds (a task that yielded or waited while holding it) stops with a "deadlock" error, where Julia would wait. `Threads.SpinLock`s do nothing. Finalizers are not held back while a lock is held.
 * **The heap is not thread-safe.** A program, or a library from `compile_shlib`, allocates from one thread at a time. A library that is called on a stack that is not that of the thread (a task of Julia running on another thread) **frees nothing** in that call (see [Memory and the garbage collector](@ref)).
 
 **Limited support for dynamism**
