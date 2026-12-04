@@ -136,6 +136,28 @@ result.exitCode; result.readFile('/out.csv');       // what the program wrote (b
 
 The program runs to its end where `run` is called, so in a page it belongs in a Web Worker (`new Worker(url, { type: 'module' })`). `/tmp` is there for `tempname` and `mktempdir`; `env` and `cwd` are options. The browser needs `memory64` (Firefox 134 or later, Chrome 133 or later; not Safari yet), WebAssembly exceptions with `exnref` and SIMD. The 18 programs that `test/cross/programs.jl` had when this was last checked do what the native ones do in headless Firefox 162: `BROWSER=/Applications/Firefox.app/Contents/MacOS/firefox node test/cross/check_browser.mjs <outdir>` (without `BROWSER`, the same host runs in Node.js, which checks its logic). The layers of the host are `src/runtime/wasm_host_core.js` (the C library and the system, for all platforms), `wasm_host_node.mjs` (Node's `fs`, the clock and the streams) and `wasm_host_browser.mjs` (the in-memory file system, `run`); `cross_link` joins the core to each shell.
 
+### A library for a page
+
+A page that calls Julia more than once, with data of its own, needs a library and not a program. `compile_shlib` makes one for WebAssembly:
+
+```julia
+total(x::Ptr{Float64}, n::Int) = (s = 0.0; for i in 1:n; s += unsafe_load(x, i); end; s)
+compile_shlib([(total, (Ptr{Float64}, Int))], "build", "stats"; target = "wasm64-unknown-unknown")
+```
+
+```js
+import { load } from './stats.browser.mjs';            // (`stats.mjs` for Node.js, with `await load()`)
+const stats = await load('stats.wasm', { stdout: (text) => log.append(text) });
+stats.total(new Float64Array([1, 2, 3.5]), 3);          // 6.5
+```
+
+* **Names** are those that the symbols of a native library would have: that of the Julia function (`sorted!` is `sorted_`), or, with `demangle = false` or `:itanium`, one that also says the types of the arguments, so that a function can be there for several types.
+* **Types.** A function takes `Bool`, integers up to 64 bits, `Float32`, `Float64` and pointers, and returns one of those or `nothing`. For a pointer to numbers, give a typed array of the same element type: it is copied into the library for the call and copied back after it, which is also how a function returns an array. A string can be given for a `Ptr{UInt8}`. The length of an array is not passed or checked: it is an argument of its own. A 64-bit result is a `BigInt` only where a `number` can't hold it.
+* **State** stays between calls (global constants, the heap), and what a function prints goes to `stdout` or `stderr`: a way to report progress.
+* **Errors.** An error that nothing catches stops the library, as it stops a program: the call throws, and so does every later one, until the library is loaded again. Catch what bad input can cause.
+* **A call blocks** the thread that makes it: for a calculation that takes long, load the library in a Web Worker.
+* **Not yet:** calls from Julia into JavaScript, other than printing.
+
 ## What works
 
 | host | target | state |

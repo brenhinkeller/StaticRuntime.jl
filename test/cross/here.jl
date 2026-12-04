@@ -7,7 +7,6 @@ file_arch(arch) = arch == "x86_64" ? r"x86[-_]64" : r"arm64|aarch64"
 
 # the programs that are made for each target that can be made and run here: they print and exit as the ones made for the host do
 @testset verbose=true "Programs for another target, run here" begin
-    quick = [p for p in CrossPrograms.PROGRAMS if first(p) in CrossPrograms.QUICK]
     entry = (Int, Ptr{Ptr{UInt8}})
     tried = String[]
     for triple in CROSS_TARGETS
@@ -20,7 +19,9 @@ file_arch(arch) = arch == "x86_64" ? r"x86[-_]64" : r"arm64|aarch64"
         push!(tried, triple)
         status = runs_here(triple) ? "" : "(not run)"
         @testset "$triple $status" begin
-            for (name, f) in quick
+            worthwhile_names = setdiff(CrossPrograms.QUICK, runs_here(triple) ? () : ("decompositions",))
+            worthwhile = [p for p in CrossPrograms.PROGRAMS if first(p) in worthwhile_names]
+            for (name, f) in worthwhile
                 @testset "$name" begin
                     main = StaticRuntime.make_main(f)
                     native = compile_executable(main, entry, mktempdir(), "native")

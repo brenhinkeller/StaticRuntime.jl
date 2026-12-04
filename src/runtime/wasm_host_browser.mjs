@@ -156,7 +156,8 @@ class MemoryFS {
   list(path = '/') { return this.readdirSync(path); }
 }
 
-export async function run(source, { args = [], env = {}, files = {}, stdin = '', stdout = (text) => console.log(text.replace(/\n$/, '')), stderr = (text) => console.error(text.replace(/\n$/, '')), cwd = '/' } = {}) {
+// the platform of a host in a browser, with its files, which are in memory, and the module's bytes
+async function browserPlatform(source, { env = {}, files = {}, stdin = '', stdout = (text) => console.log(text.replace(/\n$/, '')), stderr = (text) => console.error(text.replace(/\n$/, '')), cwd = '/' }) {
   const bytes = source instanceof Uint8Array ? source : source instanceof ArrayBuffer ? new Uint8Array(source) : new Uint8Array(await (await (source instanceof Response ? source : fetch(source))).arrayBuffer());
   const decoders = { 1: new TextDecoder(), 2: new TextDecoder() }, sinks = { 1: stdout, 2: stderr };
   const memory = new MemoryFS((fd, chunk) => { const text = decoders[fd].decode(chunk, { stream: true }); if (text) sinks[fd](text); }, typeof stdin === 'string' ? new TextEncoder().encode(stdin) : stdin);
@@ -169,8 +170,7 @@ export async function run(source, { args = [], env = {}, files = {}, stdin = '',
     process: { env: { ...env }, pid: 1, cwd: () => memory.cwdPath, chdir: (d) => { const n = memory.existing(d); if (n.type !== 'dir') throw fail('ENOTDIR', d); memory.cwdPath = '/' + memory.lookup(d).parts.join('/'); }, hrtime: { bigint: () => BigInt(Math.round((performance.now() - start) * 1e6)) + 1000000000n }, onExit: (f) => exits.push(f) },
     sleep: (ms) => { const end = performance.now() + ms; while (performance.now() < end); },
   };
-  const exitCode = runProgram(platform, bytes, ['program', ...args]);
-  for (const f of exits) f();
-  [1, 2].forEach((fd) => { const t = decoders[fd].decode(); if (t) sinks[fd](t); });
-  return { exitCode, readFile: (path) => memory.readFile(path), list: (path) => memory.list(path), fs: memory };
+  const finish = () => { for (const f of exits) f(); [1, 2].forEach((fd) => { const t = decoders[fd].decode(); if (t) sinks[fd](t); }); };
+  const results = { readFile: (path) => memory.readFile(path), list: (path) => memory.list(path), fs: memory };
+  return { bytes, platform, finish, results };
 }

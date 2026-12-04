@@ -3,7 +3,8 @@
 // The functions are those of `WASM_HOST_FUNCTIONS` in src/cross.jl (the others are refused when the program is made). Not here: files, processes, threads.
 // Not a module of its own: `write_wasm_hosts` puts this function after a shell for the platform (`wasm_host_node.mjs`, `wasm_host_browser.mjs`), which gives it what the platform has: `P.fs` (the functions of
 // Node's `fs` that are used here), `P.process` (`env`, `pid`, `cwd`, `chdir`, `hrtime.bigint`, `onExit`), `P.os` (`hostname`, `totalmem`, `freemem`) and `P.sleep(milliseconds)`.
-function runProgram(P, wasmBytes, args) {
+// `instantiate` makes the instance of a module with the functions that it imports; `runProgram` runs the `main` of a program, and a library is called with `wrapLibrary` (`wasm_host_library.js`)
+function instantiate(P, wasmBytes) {
 const { fs, os, process } = P;
 const module = new WebAssembly.Module(wasmBytes);
 let memory, instance;
@@ -365,12 +366,18 @@ memory = instance.exports.memory;
 top = limit = BigInt(memory.buffer.byteLength);
 errnoPtr = allocate(16n);                    // (the program's own data and stack are all of that: blocks come after it)
 
+return { instance, allocate, release, flush: flushStdout, bytes: u8, view: dv, Exit };
+}
+
+function runProgram(P, wasmBytes, args) {
+const { fs } = P;
+const { instance, allocate, flush, bytes, view, Exit } = instantiate(P, wasmBytes);
 // the arguments of the command line, as `argc` and `argv` of a C program (each string, and the array of pointers, in memory)
 const argv = allocate(BigInt(8 * (args.length + 1)));
 if (argv === 0n) { fs.writeSync(2, 'Out of memory error\n'); return 1; }
-args.forEach((a, i) => { const b = Buffer.from(a + '\0'); const p = allocate(BigInt(b.length)); u8().set(b, Number(p)); dv().setBigInt64(Number(argv) + 8 * i, p, true); });
+args.forEach((a, i) => { const b = Buffer.from(a + '\0'); const p = allocate(BigInt(b.length)); bytes().set(b, Number(p)); view().setBigInt64(Number(argv) + 8 * i, p, true); });
 let code;
-try { code = instance.exports.main(args.length, argv); } catch (e) { if (e instanceof Exit) code = e.code; else { flushStdout(); throw e; } }
-flushStdout();
+try { code = instance.exports.main(args.length, argv); } catch (e) { if (e instanceof Exit) code = e.code; else { flush(); throw e; } }
+flush();
 return Number(code);
 }

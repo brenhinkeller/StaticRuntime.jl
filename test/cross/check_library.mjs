@@ -1,0 +1,23 @@
+// `node check_library.mjs path/to/library.mjs`: calls the functions of `library.jl`, and exits with a status of 1 where one does not do what it should
+import { pathToFileURL } from 'node:url';
+const { load } = await import(pathToFileURL(process.argv[2]));
+const lib = await load();
+let failed = false;
+const check = (what, got, want) => { if (String(got) !== String(want)) { failed = true; console.log(`FAILED ${what}: got ${got}, want ${want}`); } };
+const throws = (what, f) => { try { f(); check(what, 'no error', 'an error'); } catch (e) { return e.message; } return ''; };
+check('a typed array', lib.total(new Float64Array([1, 2, 3.5]), 3), 6.5);
+const x = new Float64Array([3, 1, 2]);
+check('no result', lib.sorted_(x, 3), undefined);
+check('a result in an array', x, '1,2,3');
+check('a string', lib.shout('héllo'), 5);
+check('a Bool', [lib.even(4), lib.even(-3)], 'true,false');
+for (let k = 1; k <= 30; k++) lib.remember(k);
+check('state between calls', lib.remember(1000), [...Array(30).keys()].reduce((s, i) => s + 3 * String(i + 1).length, 12));
+check('a function', lib.checked(16), 4);
+throws('the wrong type', () => lib.total([1, 2], 2));
+check('a call after an argument of the wrong type', lib.checked(9), 3);
+throws('an error', () => lib.checked(-1));
+check('a call after an error', throws('stopped', () => lib.checked(1)).includes('load it again'), true);
+check('loading again', (await load()).checked(25), 5);
+console.log(failed ? 'failed' : 'ok');
+process.exitCode = failed ? 1 : 0;

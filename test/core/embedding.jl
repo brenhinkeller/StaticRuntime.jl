@@ -107,6 +107,95 @@ end
     end
 end
 
+# The functions of a library are made as one module, with one runtime: more than one of them can allocate and throw, and the heap, the collector and the exceptions are of the library
+lib_words(n::Int) = (words = [string("w", i) for i in 1:n]; length(join(words)))
+lib_checked(x::Float64) = x < 0 ? throw(ArgumentError("negative")) : sqrt(x)
+lib_caught(x::Float64) = try lib_checked(x) catch; -1.0 end
+const LIB_SEEN = Dict{Int,String}()
+lib_remember(k::Int) = (for i in 1:2000; join(string.(1:20)); end; LIB_SEEN[k] = string(k)^3; sum(length, values(LIB_SEEN); init = 0))
+lib_ignores(a::Int, b::Float64, c::Int) = c
+lib_nothing(p::Ptr{Int}) = (unsafe_store!(p, 7); nothing)
+
+@testset "A library of functions that allocate and throw: gc = $gc" for gc in (:auto, 3)
+    funcs = [(lib_words, (Int,)), (lib_checked, (Float64,)), (lib_caught, (Float64,)), (lib_remember, (Int,)), (lib_ignores, (Int, Float64, Int)), (lib_nothing, (Ptr{Int},))]
+    lib = compile_shlib(funcs, mktempdir(), "several"; gc)
+    handle = dlopen(lib)
+    try
+        f(name) = dlsym(handle, name)
+        @test ccall(f(:lib_words), Int, (Int,), 12) == lib_words(12)
+        @test ccall(f(:lib_checked), Float64, (Float64,), 16.0) == 4.0
+        @test ccall(f(:lib_caught), Float64, (Float64,), -1.0) == -1.0
+        total = 0
+        for k in 1:20
+            total = ccall(f(:lib_remember), Int, (Int,), k)
+        end
+        @test total == sum(k -> 3 * ndigits(k), 1:20)
+        @test ccall(f(:lib_ignores), Int, (Int, Float64, Int), 1, 2.0, 3) == 3
+        out = Ref(0)
+        ccall(f(:lib_nothing), Cvoid, (Ptr{Int},), out)
+        @test out[] == 7
+        @test dlsym(handle, :static_library_call; throw_error = false) === nothing
+    finally
+        dlclose(handle)
+    end
+end
+
+lib_twice(x::Int) = 2x
+lib_twice(x::Float64) = 2x
+@testset "The names of a library of several functions: demangle = $demangle" for demangle in (true, false, :itanium)
+    # (the names are those that StaticCompiler gives, which tell the methods of one function apart where they say the types)
+    funcs = demangle === true ? [(lib_twice, (Int,)), (lib_checked, (Float64,))] : [(lib_twice, (Int,)), (lib_twice, (Float64,))]
+    # (for the host: `long` is 32 bits on Windows, where the name of an `Int` in `:itanium` is that of `long long`)
+    names = StaticRuntime.StaticCompiler.compiled_names(funcs; demangle, target = StaticRuntime.StaticCompiler.StaticTarget())
+    @test allunique(names)
+    handle = dlopen(compile_shlib(funcs, mktempdir(), "named"; demangle))
+    try
+        @test ccall(dlsym(handle, Symbol(names[1])), Int, (Int,), 21) == 42
+        second = dlsym(handle, Symbol(names[2]))
+        @test demangle === true ? ccall(second, Float64, (Float64,), 4.0) == 2.0 : ccall(second, Float64, (Float64,), 4.0) == 8.0
+    finally
+        dlclose(handle)
+    end
+end
+@testset "Functions of a library that would have one name" begin
+    @test_throws ArgumentError compile_shlib([(lib_twice, (Int,)), (lib_twice, (Float64,))], mktempdir(), "same")
+end
+
+# What a function returns and does with its arguments is all there, whatever the others in the library need of it; and values that are narrower than a register
+lib_constant(n::Int) = 42
+lib_store_zero(p::Ptr{Int}) = (unsafe_store!(p, 5); 0)
+lib_narrow(a::Int8, b::UInt16, c::Bool, x::Float32) = c ? Int16(a) : (b % Int16)
+lib_negate(a::Int32) = -a
+struct LibraryPair
+    a::Int
+    b::Int
+end
+lib_pair(n::Int) = LibraryPair(n, 2n)
+@testset "The results and arguments of the functions of a library" begin
+    handle = dlopen(compile_shlib([(lib_constant, (Int,)), (lib_store_zero, (Ptr{Int},)), (lib_narrow, (Int8, UInt16, Bool, Float32)), (lib_negate, (Int32,))], mktempdir(), "results"))
+    try
+        f(name) = dlsym(handle, name)
+        @test ccall(f(:lib_constant), Int, (Int,), 1) == 42
+        out = Ref(11)
+        @test ccall(f(:lib_store_zero), Int, (Ptr{Int},), out) == 0 && out[] == 5
+        @test ccall(f(:lib_narrow), Int16, (Int8, UInt16, Bool, Float32), -3, 7, true, 1f0) == -3
+        @test ccall(f(:lib_narrow), Int16, (Int8, UInt16, Bool, Float32), -3, 7, false, 1f0) == 7
+        @test ccall(f(:lib_negate), Int32, (Int32,), 5) == -5
+        @test dlsym(handle, :static_library_call; throw_error = false) === nothing
+    finally
+        dlclose(handle)
+    end
+    # (structs are not passed in slots: such a library is made as StaticCompiler makes it)
+    handle = dlopen(compile_shlib([(lib_pair, (Int,)), (lib_constant, (Int,))], mktempdir(), "structs"))
+    try
+        # (a struct is not returned as C returns it, which is why StaticCompiler warns of one: `lib_pair` is not called, since a call that is wrong about where the result goes writes to memory that is anything)
+        @test dlsym(handle, :lib_pair; throw_error = false) !== nothing
+        @test ccall(dlsym(handle, :lib_constant), Int, (Int,), 1) == 42
+    finally
+        dlclose(handle)
+    end
+end
+
 # The type objects that a program has are there to be told apart (the tag of an object, the type of an `isa`), and to be named: the
 # supertypes, the wrappers and the names of the fields of them are not copied, which is most of the objects of a small program
 @testset "Types are not copied with their supertypes" begin

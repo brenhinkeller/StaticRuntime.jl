@@ -12,4 +12,5 @@ include("check.jl") # (`run_program`: what a program prints and its exit status)
 @testset verbose=true "Cross-compilation" begin
     include_timed("here.jl")
     include_timed("other.jl")
+    include_timed("library_tests.jl")
 end

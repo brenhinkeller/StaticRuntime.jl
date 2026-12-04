@@ -349,12 +349,21 @@ end
 Compile `f(types...)` (or each of several functions, `[(f, types), ...]`) to a shared library, and give the path of it. Each function is a symbol of the library that C can call, under its name, and `path` and `name` are as for [`compile_executable`](@ref).
 `types` is a tuple of types (or the type of a tuple), as `(Float64, Int)`.
 
-The keywords are those of [`compile_executable`](@ref), except that a library is made for the host's own system and architecture, and that it has no `output`. The one that differs in what it does is `gc`: a library can be called any number of times, so only what is allocated to stop with an error is
+The keywords are those of [`compile_executable`](@ref), except that a library is made for the host's own system and architecture or for WebAssembly (see [A library for a page](@ref)), and that it has no `output`. The one that differs in what it does is `gc`: a library can be called any number of times, so only what is allocated to stop with an error is
 not counted when `gc = :auto` decides whether it needs the collector, so a library that allocates anywhere else has one (see [Memory and the garbage collector](@ref)).
 """
-function compile_shlib(args...; kwargs...)
-    return run_front_end(:compile_shlib, args...; program = true, kwargs...) do entry_args, job, kw
-        target = with_default_sysroot(job.target)
+function compile_shlib(args...; target = default_target(), kwargs...)
+    # (a library for a page is one function that calls the others: see cross.jl)
+    resolve_target(target) isa Target{WebAssembly} && return compile_wasm_library(args...; target, kwargs...)
+    # (several functions are made as one: see library.jl)
+    !isempty(args) && !(args[1] isa Function) && length(args[1]) > 1 && return compile_library_of(args...; target, kwargs...)
+    return compile_library_as_given(args...; target, kwargs...)
+end
+
+# a native library of the functions as they are, with the module that StaticCompiler makes for each
+function compile_library_as_given(args...; kwargs...)
+    return run_front_end(:compile_shlib, args...; program = true, foreign = true, kwargs...) do entry_args, job, kw
+        target = library_target(job.target)
         StaticCompiler.compile_shlib(entry_args...; job.method_table, job.params, target = static_target(target), job.llvm_postprocess, job.strip,
                                      merge(library_hooks(target), (; cflags = link_flags(target, job.small; shared = true)), kw)...)
     end
@@ -450,6 +459,7 @@ export static_result, static_status, static_status_batch, undefined_symbols, all
 export gc_live_bytes, gc_collections, gc_heap_bytes
 
 include("script.jl")
+include("library.jl")                     # `compile_shlib` of several functions, which are made as one
 
 # Precompilation: what every compilation runs is compiled with the package (`PrecompileTools`)
 include("precompile.jl")

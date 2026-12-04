@@ -696,15 +696,82 @@ cross_toolchain(::WebAssembly, triple, cc, cflags, sysroot) = StaticCompiler.LLD
 small_flags(::Target{WebAssembly}) = `--strip-all`
 
 # what follows the link of a program for WebAssembly: the hosts that run it (`node name.mjs`, and `import { run } from "./name.browser.mjs"` for a browser) are written next to the module
-function write_wasm_hosts(wasm::AbstractString)
+function write_wasm_hosts(wasm::AbstractString; signatures = nothing)
     base = endswith(wasm, ".wasm") ? wasm[1:end-5] : wasm
-    write(base * ".mjs", wasm_host_source("node"))
-    write(base * ".browser.mjs", wasm_host_source("browser"))
+    write(base * ".mjs", wasm_host_source("node"; signatures))
+    write(base * ".browser.mjs", wasm_host_source("browser"; signatures))
     return
 end
 
 # The host of a program for WebAssembly: the function that has the C library and the system (`wasm_host_core.js`), after the shell of the platform that gives it files, the clock and the streams.
-wasm_host_source(platform::AbstractString) = read(joinpath(@__DIR__, "runtime", "wasm_host_$platform.mjs"), String) * "\n" * read(joinpath(@__DIR__, "runtime", "wasm_host_core.js"), String)
+# For a library (`signatures`: see `wasm_signature`), the functions that load it follow, in place of those that run a program.
+function wasm_host_source(platform::AbstractString; signatures = nothing)
+    part(name) = read(joinpath(@__DIR__, "runtime", name), String)
+    parts = [part("wasm_host_$platform.mjs"), part("wasm_host_core.js")]
+    if signatures === nothing
+        push!(parts, part("wasm_run_$platform.mjs"))
+    else
+        entries = join(("  $(repr(name)): { args: [$(join(map(repr, args), ", "))], ret: $(repr(ret)) }," for (name, args, ret) in signatures), "\n")
+        push!(parts, part("wasm_host_library.js"), "const SIGNATURES = {\n$entries\n};\n", part("wasm_load_$platform.mjs"))
+    end
+    return join(parts, "\n")
+end
+
+# The name in Julia of a type that a function of a library can take or return, which is what the host converts values by. Others are refused: JavaScript would have to know how they are laid out
+function wasm_type_name(@nospecialize(T), what::AbstractString)
+    T in SLOT_TYPES && return string(nameof(T))
+    T === Nothing && what == "return" && return "Nothing"
+    is_slot_type(T) && return eltype(T) in SLOT_TYPES ? "Ptr{$(nameof(eltype(T)))}" : "Ptr{Cvoid}"
+    throw(ArgumentError("a function of a library for WebAssembly can not $(what == "return" ? "return" : "take") a `$T`: only $(join(SLOT_TYPES, ", ")), pointers, and `nothing` as a result (pass arrays as a pointer and a length)"))
+end
+
+# The function that the host calls once when it has loaded a library: what `main` of a program does first
+function add_library_initializer!(mod::LLVM.Module)
+    LLVM.context!(LLVM.context(mod)) do
+        f = LLVM.Function(mod, "__static_init", LLVM.FunctionType(LLVM.VoidType(), LLVM.LLVMType[]))
+        LLVM.@dispose builder = LLVM.IRBuilder() begin
+            LLVM.position!(builder, LLVM.at_end(LLVM.BasicBlock(f, "entry")))
+            wasm_stack_top_prologue(builder, mod)
+            LLVM.ret!(builder)
+        end
+    end
+    return mod
+end
+
+# `compile_shlib` for WebAssembly. StaticCompiler has no shared libraries for it: `lld` links a module that has no `main`, and the hosts that load it are written next to it
+function compile_wasm_library(args...; target, demangle = true, kwargs...)
+    funcs, rest = args[1] isa Function ? ([(args[1], args[2])], args[3:end]) : (collect(args[1]), args[2:end])
+    path = length(rest) >= 1 ? String(rest[1]) : pwd()
+    name = length(rest) >= 2 ? String(rest[2]) : StaticCompiler.fix_name(first(first(funcs)))
+    # (what JavaScript calls them: the names that the symbols of a native library would be, as `demangle` says)
+    names = String.(Base.invokelatest(StaticCompiler.compiled_names, funcs; demangle, target = static_target(resolve_target(target))))
+    types = library_signatures(funcs; method_table = get(kwargs, :method_table, method_table))
+    signatures = [(n, [wasm_type_name(T, "argument") for T in args], wasm_type_name(ret, "return")) for (n, (args, ret)) in zip(names, types)]
+    entry = [(library_dispatcher(funcs, types), DISPATCHER_TYPES)]
+    return run_front_end(:compile_shlib, entry, path, name; program = true, foreign = true, target, kwargs...) do entry_args, job, kw
+        make_wasm_library(entry_args...; signatures, job..., kw...)
+    end
+end
+
+function make_wasm_library(funcs, path, name; signatures, target::Target{WebAssembly}, small::Bool = false, cflags = ``, kwargs...)
+    target = with_llc(target)
+    before_link(target)
+    mkpath(path)
+    hooks = target_hooks(target)
+    finalize = mod -> (hooks.llvm_finalize(mod); add_library_initializer!(mod))
+    objects = extra_objects(target, path, name)
+    try
+        StaticCompiler.generate_obj(funcs, path, name; target = target.static, demangle = true, kwargs..., llvm_finalize = finalize)
+        object = joinpath(path, "$name.o")
+        wasm = joinpath(abspath(path), "$name.wasm")
+        exports = ["--export=__static_init", "--export=static_library_call"]
+        run(`$(StaticCompiler.lld()) -flavor wasm -mwasm64 --no-entry $exports --export-memory --allow-undefined -o $wasm $object $objects $(target.static.toolchain.flags) $(link_flags(target, small)) $cflags`)
+        write_wasm_hosts(wasm; signatures)
+        return wasm
+    finally
+        foreach(o -> rm(o; force = true), objects)
+    end
+end
 
 function after_renaming!(mod, ::Target{WebAssembly}; prepare)
     wasm_sjlj!(mod)
