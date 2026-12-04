@@ -49,9 +49,13 @@ const RX_HOLDER = RxHolder(r"\d+")
 
     @testset "What is not supported is said" begin
         for (pattern, what) in (("a\\bb", "anchor"), ("(?=a)b", "lookahead"), ("a*?b", "lazy"), ("(a)\\1", "backreference"), ("a++", "possessive"), ("(?>a)", "atomic"), ("a|^b", "anchor"))
-            err = try; SR.register_regex!(pattern, Base.DEFAULT_COMPILER_OPTS); nothing; catch e; e; end
+            err = try; SR.build_regex_program(String(pattern), UInt32(Base.DEFAULT_COMPILER_OPTS)); nothing; catch e; e; end
             @test err isa ArgumentError && occursin("libraries = :replace", err.msg) && occursin(what, err.msg)
         end
+        # (a pattern that is registered is in the programs that are compiled after it, for a Regex that they make when they run)
+        SR.register_regex!("q+r")
+        g = () -> (m = match(Regex(s("q+r")), s("aqqr")); m === nothing ? 0 : m.offset)
+        @test static_status(g; libraries = :replace) == (:ok, "")
         # (a Regex that is made when the program runs says so, and does not crash)
         f = () -> (m = match(Regex(s("x+y")), s("axxy")); m === nothing ? 0 : m.offset)
         status, detail = static_status(f; libraries = :replace)
@@ -62,8 +66,7 @@ const RX_HOLDER = RxHolder(r"\d+")
     @testset "The matcher stays in its match data" begin
         for (pattern, subject) in (("b+", "aabbb"), ("(\\d+)-(\\d+)", "tel 555-1234 x"), ("(a)(b)?(c)?", "ab"), ("x*", "axxb"), ("(?<k>[a-z]+)=(?<v>\\d+)", "key=42"), ("((a)|(b))+", "abab"), ("z", "a"))
             re = Regex(pattern); Base.compile(re)
-            idx = SR.register_regex!(re.pattern, re.compile_options)
-            program = SR.REGEX_PROGRAMS[idx]
+            program = SR.build_regex_program(String(re.pattern), UInt32(re.compile_options))
             pairs = program.ngroups + 1
             canary = typemax(UInt) - 12345
             block = fill(UInt(canary), 1 + 4 * pairs + 3) # (the words of the match data, and three that are not)
@@ -79,9 +82,9 @@ const RX_HOLDER = RxHolder(r"\d+")
 
     # The matcher and PCRE2, for patterns that are the same by the rule of the first match and by the rule of the longest, and for any pattern by the place where the match starts and that it is at least as long
     @testset "The matcher is PCRE2's" begin
-        function exec(idx, subject, offset, options)
-            md = SR.replaced_pcre_create_match_data(Ptr{Cvoid}(UInt(idx)))
-            ok = SR.replaced_pcre_exec(Ptr{Cvoid}(UInt(idx)), subject, offset, UInt32(options), md)
+        function exec(program, subject, offset, options)
+            md = SR.create_match_data(program)
+            ok = SR.exec_program(program, subject, offset, UInt32(options), md)
             p = SR.replaced_pcre_ovec_ptr(md)
             n = SR.replaced_pcre_ovec_length(md) ÷ 2
             spans = ok ? [unsafe_load(p, 2i + 1) == Base.PCRE.UNSET ? nothing : (Int(unsafe_load(p, 2i + 1)), Int(unsafe_load(p, 2i + 2))) for i in 0:n-1] : nothing
@@ -103,11 +106,11 @@ const RX_HOLDER = RxHolder(r"\d+")
         for (pattern, flags) in patterns
             re = Regex(pattern, flags)
             Base.compile(re)
-            idx = SR.register_regex!(re.pattern, re.compile_options)
+            program = SR.build_regex_program(String(re.pattern), UInt32(re.compile_options))
             bad = 0
             for subject in subjects, offset in 0:ncodeunits(subject), options in (0, Base.PCRE.ANCHORED, Base.PCRE.NOTEMPTY_ATSTART, Base.PCRE.ANCHORED | Base.PCRE.NOTEMPTY_ATSTART)
                 offset < ncodeunits(subject) && !isvalid(subject, offset + 1) && continue
-                exec(idx, subject, offset, options) == pcre(re, subject, offset, options) || (bad += 1)
+                exec(program, subject, offset, options) == pcre(re, subject, offset, options) || (bad += 1)
             end
             @test bad == 0
         end
@@ -128,12 +131,12 @@ const RX_HOLDER = RxHolder(r"\d+")
             pattern = random_pattern()
             re = Regex(pattern)
             Base.compile(re)
-            idx = try; SR.register_regex!(re.pattern, re.compile_options); catch e; e isa ArgumentError || rethrow(); 0; end
-            idx == 0 && (skipped += 1; continue)
+            program = try; SR.build_regex_program(String(re.pattern), UInt32(re.compile_options)); catch e; e isa ArgumentError || rethrow(); nothing; end
+            program === nothing && (skipped += 1; continue)
             made += 1
             for _ in 1:8
                 subject = String(rand(rng, alphabet, rand(rng, 0:7)))
-                got, want = exec(idx, subject, 0, 0), pcre(re, subject, 0, 0)
+                got, want = exec(program, subject, 0, 0), pcre(re, subject, 0, 0)
                 if (got === nothing) != (want === nothing) || (got !== nothing && (got[1][1] != want[1][1] || got[1][2] < want[1][2]))
                     bad += 1
                     bad <= 3 && @info "A random pattern differs" pattern subject got want

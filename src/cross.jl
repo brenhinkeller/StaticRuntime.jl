@@ -57,57 +57,8 @@ function mingw_sysroot(triple::AbstractString)
     return StaticCompiler.mingw_sysroot(String(triple))
 end
 
-## Targets
-
-# A target is what a program is made for, with what that takes: the system and the architecture it has (as type and field, which the methods below choose by, so that nothing parses a triple again), how the
-# machine code is made, and how the program is linked. It wraps StaticCompiler's `StaticTarget` (`static`: the machine, the toolchain and the `llc`), which is what StaticCompiler is given. `HostTarget` is
-# the host's own system and architecture, made for as StaticCompiler does; `CrossTarget` is made for by retargeting (see `cross_target`), whether or not it is the host's own system and architecture: it is
-# then what the program finds where it runs that the host does not know (the libraries that BLAS is in).
-abstract type System end
-struct MacOS         <: System end
-struct Linux         <: System end
-struct Windows{CRT}  <: System end
-struct WebAssembly   <: System end
-struct UnknownSystem <: System end
-Windows() = Windows{:unknown}()
-
-system_symbol(::MacOS) = :macos
-system_symbol(::Linux) = :linux
-system_symbol(::Windows) = :windows
-system_symbol(::WebAssembly) = :wasm
-system_symbol(::UnknownSystem) = :unknown
-
-system_of(triple::AbstractString) = occursin("apple", triple) ? MacOS() : occursin("linux", triple) ? Linux() : startswith(triple, "wasm") ? WebAssembly() :
-                                    occursin("windows", triple) || occursin("mingw", triple) ? Windows() : UnknownSystem()
-canonical_arch(a::AbstractString) = a in ("arm64", "aarch64") ? "aarch64" : a in ("x86_64", "amd64", "x64") ? "x86_64" : String(a)
-triple_arch(triple::AbstractString) = canonical_arch(first(split(triple, '-')))
-host_arch() = canonical_arch(string(Sys.ARCH))
-system_from_symbol(s::Symbol) = s === :macos ? MacOS() : s === :linux ? Linux() : s === :windows ? Windows() : s === :wasm ? WebAssembly() : UnknownSystem()
-host_system() = system_from_symbol(Runtime.HOST_SYSTEM)
-# whether the triple is of the host's own system and architecture
-is_host(triple::AbstractString) = triple_arch(triple) == host_arch() && system_of(triple) == host_system()
-
 # the features of the CPU of a target, if none are given
 default_features(::System) = ""
-
-abstract type Target{S<:System} end
-
-struct HostTarget{S<:System} <: Target{S}
-    static::StaticCompiler.StaticTarget
-    triple::String
-    arch::Symbol
-end
-
-struct CrossTarget{S<:System} <: Target{S}
-    static::StaticCompiler.StaticTarget
-    triple::String
-    arch::Symbol
-    foreign::Bool # another system or architecture than the host's
-end
-
-system_of(::Target{S}) where S = S()
-static_target(target::Target) = target.static
-Base.show(io::IO, t::Target) = print(io, typeof(t).name.name, "(", repr(t.triple), ")")
 
 # the target of a `StaticTarget`: a `CrossTarget` if it is retargeted, and else the host's (a target that is not retargeted and not the host's is made for by retargeting first: see `resolve_target`)
 function Target(static::StaticCompiler.StaticTarget)
@@ -126,14 +77,6 @@ resolve_system(::Windows, static::StaticCompiler.StaticTarget) = Windows{windows
 
 # the same target, with another `StaticTarget` in it (a toolchain, an `llc`): it is made again from it, so that what it says is what the target is
 with_static(::Target, static::StaticCompiler.StaticTarget) = Target(static)
-
-# whether the target is made for by retargeting (the code is the host's, with its own CPU left out: see `cross_target`), which a target that is not the host's is
-is_cross(::HostTarget) = false
-is_cross(::CrossTarget) = true
-
-# whether the target is another system or architecture than the host's: what the host has is not what the program finds where it runs (the libraries that BLAS is in, the names that the packages chose their code by)
-is_foreign(::HostTarget) = false
-is_foreign(t::CrossTarget) = t.foreign
 
 # whether a program for the target can load the libraries that are on this machine (`Libdl.dlopen`, and the libraries that BLAS, `BigInt` and the JLLs call): only one for the host's own system and architecture
 # that is not made for the generic CPU of the host. For the others `libraries` is `:replace` unless it is given (the functions of libraries that have a replacement in Julia are
@@ -163,14 +106,6 @@ function host_own_target(target::Target)
     toolchain isa StaticCompiler.LLDToolchain || return target # (a triple that has no toolchain: it is as it is)
     return with_static(target, StaticCompiler.StaticTarget(target.static; toolchain))
 end
-
-# For a program for Windows, whether its C library is the universal one (see `windows_crt`)
-uses_ucrt(::Target) = false
-uses_ucrt(::Target{Windows{:ucrt}}) = true
-
-# run `f` for the target: the system and the architecture of it are what the code of the runtime and of the overrides that differs between systems chooses by (runtime/runtime.jl)
-# (the C library of a program for Windows: what StaticTools has for its streams and `printf` is that of the C library that the program is linked with)
-with_target_of(f, target::Target) = with_target(f, system_symbol(system_of(target)), target.arch; cross = is_cross(target), ucrt = uses_ucrt(target))
 
 ## The code generator and the linker (for any target)
 
@@ -292,6 +227,13 @@ function make_object(f::Function, types, path::String, filenamebase::String; tar
     generate = output === :llvmir ? StaticCompiler.generate_ir : StaticCompiler.generate_obj
     return generate(funcs, path, "$filenamebase.$(target.triple)"; target = target.static, demangle, main_wrapper, main_prologue, llvm_postprocess, llvm_finalize, kwargs...)
 end
+
+# `lld` links objects and not LLVM IR, so a program that is made through IR (`llvm_to_clang = true`) on a Windows host is linked by the C compiler, with the builtins of the program in it (see `host_own_target`)
+function ir_target(target::HostTarget{<:Windows})
+    target.static.toolchain isa StaticCompiler.LLDToolchain || return target
+    return with_static(target, StaticCompiler.StaticTarget(target.static; toolchain = StaticCompiler.CCToolchain(StaticCompiler.clang(); builtins = true)))
+end
+ir_target(target::Target) = target
 
 # A toolchain of `lld` that has no sysroot gets that of the artifact that the extensions of StaticCompiler fetch (`Glibc_jll`, `Mingw_jll`), when the program is linked and not when the target is made
 function with_default_sysroot(target::Target)

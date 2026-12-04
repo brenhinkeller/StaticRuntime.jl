@@ -18,7 +18,6 @@ const SLOT_PASS_LIMIT = 8
 # the program stops if the value is of another type, as it would be if a store were missed. It is on when the
 # compilation is `strict` (the default), and `STATIC_RUNTIME_CHECK_TYPES=0` turns it off (`1` turns it on for `strict =
 # false`); it costs nothing that could be measured in the benchmarks of `bench/dispatch.jl` (see `Settings`)
-const SLOT_LIMIT = Ref(64) # the most types that a slot holds before it is given up
 # the number of the types of the universe that a compilation adds (the types of a program that is compiled: more are not
 # added, so that what is found settles)
 const UNIVERSE_LIMIT = 512
@@ -322,8 +321,8 @@ end
 # on `Any` are made over it too: only for slots that are open at the end of the pass (`add_stored_types!`), since a slot
 # with types gives reads those, and all the types that all slots store are many. (Types of the type system, which Base
 # keeps in `Vector{Any}`s while it works with types, are not values of programs.)
-const REFLECTION_TYPES = Any[TypeVar, Core.TypeofVararg, Core.TypeName, Module, Method, Core.MethodInstance, Core.CodeInstance, Core.SimpleVector,
-                              Core.GlobalRef, Core.Binding, Core.BindingPartition]
+const REFLECTION_TYPES = (TypeVar, Core.TypeofVararg, Core.TypeName, Module, Method, Core.MethodInstance, Core.CodeInstance, Core.SimpleVector,
+                              Core.GlobalRef, Core.Binding, Core.BindingPartition,)
 function note_stored_type!(c::Compilation, key::SlotKey, @nospecialize(T))
     c.settings.universe || return
     (T isa DataType && isconcretetype(T) && !(T <: Function) && !(T <: Type)) || return

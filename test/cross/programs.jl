@@ -36,8 +36,8 @@ const PROGRAMS = [
     "directory"   => () -> (d = mktempdir(); write(joinpath(d, "b"), "1"); write(joinpath(d, "a"), "2"); println(readdir(d)); rm(d; recursive = true); 0),
     "environment" => () -> (println(get(ENV, "STATIC_RUNTIME_CROSS_NO_SUCH_VARIABLE", "unset")); 0),
     # (`echo`, `true` and `false` are not programs on Windows: `cmd /c` is, and writes a carriage return as well, which `strip` takes away)
-    "process"     => () -> (say = StaticRuntime.target_windows() ? `cmd /c echo from a process` : `echo from a process`; run(pipeline(say; stdout = devnull)); println(strip(read(say, String)));
-                            println(success(StaticRuntime.target_windows() ? `cmd /c exit 0` : `true`), success(StaticRuntime.target_windows() ? `cmd /c exit 1` : `false`)); 0),
+    "process"     => () -> (say = StaticRuntime.program_system() isa StaticRuntime.Windows ? `cmd /c echo from a process` : `echo from a process`; run(pipeline(say; stdout = devnull)); println(strip(read(say, String)));
+                            println(success(StaticRuntime.program_system() isa StaticRuntime.Windows ? `cmd /c exit 0` : `true`), success(StaticRuntime.program_system() isa StaticRuntime.Windows ? `cmd /c exit 1` : `false`)); 0),
 ]
 
 # the ones that the tests make: a program of each kind, which takes a few seconds for each target
@@ -85,10 +85,59 @@ function build_programs(target, outdir::AbstractString; programs = PROGRAMS, rec
             out, err = joinpath(dir, "stdout"), joinpath(dir, "stderr")
             p = run(ignorestatus(pipeline(`$native`; stdout = out, stderr = err)))
             write(joinpath(dir, "status"), string(p.exitcode))
+            # (on Windows the native `half` has been wrong on some CPUs: say what it depends on, in the log)
+            name == "half" && Sys.iswindows() && try; half_diagnostics(f); catch e; println("HALFDIAG failed: ", sprint(showerror, e)); end
         end
         push!(built, name)
     end
     return built, refused
+end
+
+"""
+    half_diagnostics(f)
+
+What decides the answers of the `half` program (conversions to and from `Float16`) on a host: the CPU that the code is made for. Makes it for the host's own target with the CPU of the host, with the generic CPU, with the
+features of the host without `f16c` (so that the conversions are calls that the program defines), and without the `avx512` ones, and prints what each prints, next to what Julia itself prints.
+"""
+function half_diagnostics(f)
+    SC = StaticRuntime.StaticCompiler
+    LLVM = StaticRuntime.LLVM
+    main = StaticRuntime.make_main(f)
+    entry = (Int, Ptr{Ptr{UInt8}})
+    triple = SC.target_triple(SC.StaticTarget())
+    cpu = LLVM.host_cpu_name()
+    features = LLVM.host_cpu_features()
+    without(fs, pattern) = join((occursin(pattern, x) ? string("-", lstrip(x, ['+', '-'])) : x for x in split(fs, ',') if !isempty(x)), ',')
+    println("HALFDIAG host: ", triple, " cpu ", cpu, "\nHALFDIAG features: ", features)
+    t = StaticRuntime.default_target()
+    println("HALFDIAG default_target(): ", typeof(t), " toolchain ", typeof(SC.toolchain(t.static)), " retargeted ", SC.is_retargeted(t.static), " is_cross ", StaticRuntime.is_cross(t),
+            "\nHALFDIAG resolve_target(host triple): ", typeof(StaticRuntime.resolve_target(triple)), "; StaticTarget() toolchain field: ", typeof(SC.StaticTarget().toolchain))
+    # (what Julia itself prints: the function run here)
+    reference = mktemp() do path, io
+        redirect_stdout(io) do
+            f()
+        end
+        flush(io)
+        first(readlines(path))
+    end
+    println("HALFDIAG ", rpad("Julia itself", 26), reference)
+    variants = [
+        "the host's own target"    => nothing,
+        "generic CPU"              => SC.StaticTarget(triple, "generic", ""),
+        "host features, no f16c"   => SC.StaticTarget(triple, cpu, without(features, r"f16c|avx512fp16")),
+        "host features, no avx512" => SC.StaticTarget(triple, cpu, without(features, r"avx512")),
+    ]
+    for (name, target) in variants
+        dir = mktempdir()
+        out = try
+            target === nothing ? compile_executable(main, entry, dir, "p") : compile_executable(main, entry, dir, "p"; target)
+            exe = joinpath(dir, Sys.iswindows() ? "p.exe" : "p")
+            first(readlines(ignorestatus(`$exe`)))
+        catch e
+            string("error: ", first(split(sprint(showerror, e), '\n')))
+        end
+        println("HALFDIAG ", rpad(name, 26), out, out == reference ? "" : "   <- DIFFERENT")
+    end
 end
 
 end # module

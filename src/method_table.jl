@@ -30,6 +30,11 @@ OverridesParams() = OverridesParams(Compilation())                 # (of a compi
 
 Base.Experimental.@MethodTable(method_table)
 
+# An object of the program that is being compiled, one for each `key`: what the code of the program keeps something in, and what the compiler may put something in before the program is made. It belongs to the
+# compilation (`Compilation.program_objects`), and is a constant of the code that asks for it (see `inference/dispatch.jl`); no other program has it. It is only there in a program.
+@noinline per_program(::Type{T}, ::Type{key}) where {T,key} = Base.inferencebarrier(error("per_program is only for the code of a program"))::T
+new_program_object(::Type{Vector{E}}, c) where {E} = E[]
+
 @doc """
     StaticRuntime.method_table
 

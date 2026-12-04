@@ -91,8 +91,8 @@ end
 # an operand of arithmetic (`add`, `shl`, `xor`, ...), what a function returns, and an argument in the `...` of a
 # function with a variable number of them (`printf("%ld", n)`); what is compared (`icmp`) or stored, as the type tags
 # are, is not.
-const ARITHMETIC_OPCODES = Set([LLVM.API.LLVMAdd, LLVM.API.LLVMSub, LLVM.API.LLVMMul, LLVM.API.LLVMUDiv, LLVM.API.LLVMSDiv, LLVM.API.LLVMURem,
-                                LLVM.API.LLVMSRem, LLVM.API.LLVMShl, LLVM.API.LLVMLShr, LLVM.API.LLVMAShr, LLVM.API.LLVMAnd, LLVM.API.LLVMOr, LLVM.API.LLVMXor])
+const ARITHMETIC_OPCODES = (LLVM.API.LLVMAdd, LLVM.API.LLVMSub, LLVM.API.LLVMMul, LLVM.API.LLVMUDiv, LLVM.API.LLVMSDiv, LLVM.API.LLVMURem,
+                                LLVM.API.LLVMSRem, LLVM.API.LLVMShl, LLVM.API.LLVMLShr, LLVM.API.LLVMAShr, LLVM.API.LLVMAnd, LLVM.API.LLVMOr, LLVM.API.LLVMXor,)
 
 function integer_operand_is_data(inst::LLVM.Instruction, i::Int)
     opcode = LLVM.API.LLVMGetInstructionOpcode(inst)

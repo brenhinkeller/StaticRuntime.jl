@@ -21,11 +21,15 @@ const CC = Base.Compiler # (the compiler's own functions, which inference is ext
 
 ## Settings
 
+# the limits that a compilation has unless it is given others (the keywords `split_limit`, `dispatch_limit` and `slot_limit` of `compile_executable` and the other entry points)
+const DEFAULT_SPLIT_LIMIT = 64    # the most calls that one call on abstract types is split into (see dispatch.jl)
+const DEFAULT_DISPATCH_LIMIT = 16 # the most subtypes of an abstract type that a call is made over without being asked
+const DEFAULT_SLOT_LIMIT = 64     # the most types that a slot holds before it is given up
+
 """
     Settings
 
-What the environment (`STATIC_RUNTIME_...`, for debugging and the tests) and the limits (`SPLIT_LIMIT`, `DISPATCH_LIMIT`,
-`SLOT_LIMIT`) say when a compilation starts.
+What the keywords of the compilation and the environment (`STATIC_RUNTIME_...`, for debugging and the tests) say when it starts.
 """
 struct Settings
     strict::Bool
@@ -43,9 +47,10 @@ struct Settings
     share_cache::Bool               # `STATIC_RUNTIME_CACHE=1`: compilations share an inference cache (faster, but not independent)
     objects::Bool                   # constant objects are known one by one (objects.jl; `STATIC_RUNTIME_OBJECTS=0`: not)
     reuse::Bool                     # passes reuse what is still right (passes.jl; `STATIC_RUNTIME_REUSE=0`: not)
+    replace_libs::Bool              # `libraries = :replace`: the functions of libraries that have a replacement in Julia are replaced by it
 end
 
-function Settings(; strict::Bool = true)
+function Settings(; strict::Bool = true, replace_libs::Bool = false, split_limit::Int = DEFAULT_SPLIT_LIMIT, dispatch_limit::Int = DEFAULT_DISPATCH_LIMIT, slot_limit::Int = DEFAULT_SLOT_LIMIT)
     mode = get(ENV, "STATIC_RUNTIME_SLOTS", "on")
     check = get(ENV, "STATIC_RUNTIME_CHECK_TYPES", "")
     return Settings(strict,
@@ -57,10 +62,11 @@ function Settings(; strict::Bool = true)
                     get(ENV, "STATIC_RUNTIME_NOSPECIALIZEINFER", "1") != "0",
                     haskey(ENV, "STATIC_RUNTIME_SLOTS_WHY"),
                     String[s for s in split(get(ENV, "STATIC_RUNTIME_SLOTS_BLIND", ""), ',') if !isempty(s)],
-                    SPLIT_LIMIT[], DISPATCH_LIMIT[], SLOT_LIMIT[],
+                    split_limit, dispatch_limit, slot_limit,
                     get(ENV, "STATIC_RUNTIME_CACHE", "0") == "1",
                     get(ENV, "STATIC_RUNTIME_OBJECTS", "1") != "0",
-                    get(ENV, "STATIC_RUNTIME_REUSE", "1") != "0")
+                    get(ENV, "STATIC_RUNTIME_REUSE", "1") != "0",
+                    replace_libs)
 end
 
 # (`hash` of a struct that has a `Vector` is not that of what is in it)
@@ -273,6 +279,7 @@ begin_pass!(d::DispatchState) = (d.registered_used = false; empty!(d.unions); em
 
 Base.@kwdef mutable struct Compilation
     settings::Settings = Settings()
+    target::Target = default_target()                                 # what the program is made for
     registered::Registered = Registered()                             # a copy of what is registered (registry.jl)
     trace::Trace = Trace()                                            # what `STATIC_RUNTIME_TRACE` says, read when the compilation starts
     id::Int = new_compilation_id(settings)                            # the name of this compilation's inference cache (see `purge_inferred!`)
@@ -282,13 +289,14 @@ Base.@kwdef mutable struct Compilation
     slots::SlotState = SlotState(settings.slots)
     dispatch::DispatchState = DispatchState()
     objects::ObjectState = ObjectState()
-    key::Int = inference_key(settings, registered, closures, boxes, slots, objects) # of this pass
+    key::Int = inference_key(target, settings, registered, closures, boxes, slots, objects) # of this pass
     # what passes take from the passes before (passes.jl)
     inferred::Vector{Tuple{Core.MethodInstance,Any}} = Tuple{Core.MethodInstance,Any}[] # the method instances inferred, with their owners
     answers::Any = nothing                                            # `PassAnswers` of this pass
     deps_lost::Bool = false                                           # a question was asked outside of any method
     orphan_deps::IdDict{Any,Dict{Any,Any}} = IdDict{Any,Dict{Any,Any}}() # questions of constant frames that have no caller
     # caches and side effects of the compilation
+    program_objects::IdDict{Any,Any} = IdDict{Any,Any}()              # the objects that are the program's own (see `per_program`), by (type, key)
     nospecializeinfer::Vector{Method} = Method[]                      # methods whose `@nospecializeinfer` is cleared (see `restore_nospecializeinfer!`)
     libraries::Base.RefValue{Runtime.LibraryPlan} = Ref(Runtime.LibraryPlan()) # the libraries that the program calls, once linked
     closed_subtypes::Dict{Tuple{Any,UInt,Int},Any} = Dict{Tuple{Any,UInt,Int},Any}() # (see `listed_union`)
@@ -297,7 +305,7 @@ Base.@kwdef mutable struct Compilation
     warnings::Vector{Pair{Any,String}} = Pair{Any,String}[]           # said when the compilation ends (see `compile_warning!`)
 end
 
-Compilation(settings::Settings, registered::Registered = Registered()) = Compilation(; settings, registered)
+Compilation(settings::Settings, registered::Registered = Registered(); target::Target = default_target()) = Compilation(; settings, registered, target)
 
 # The name of a compilation's inference cache: unique (time, process and count, so that code instances made by the
 # precompile workload, in another process, are never found), or `0`, shared by all, with `STATIC_RUNTIME_CACHE=1`.
@@ -324,6 +332,8 @@ const CURRENT_COMPILATION = Ref{Union{Nothing,Compilation}}(nothing)
 const COMPILATION_LOCK = ReentrantLock()
 const LAST_COMPILATION = Ref{Union{Nothing,Compilation}}(nothing) # (only for looking at what the last compilation found: `slots_report`)
 
+program_object(c::Compilation, ::Type{T}, key) where {T} = get!(() -> new_program_object(T, c), c.program_objects, (T, key))::T
+
 """
     compilation() -> Compilation
 
@@ -337,11 +347,11 @@ function compilation()
 end
 
 "Run `f(c)` with the compilation `c` that is made for it, and put back what was changed in the methods of Julia (`@nospecializeinfer`) and the compilation that was made before (if there was one), when it ends, however it does."
-function with_compilation(f; strict::Bool = true)
+function with_compilation(f; target::Target = default_target(), kwargs...)
     lock(COMPILATION_LOCK) do
         # (a compilation is made of what it is given and of what was registered, and of nothing that another compilation
         # left: what it finds is in the compilation, and what inference made is not found by another)
-        c = Compilation(Settings(; strict))
+        c = Compilation(Settings(; kwargs...); target)
         previous = CURRENT_COMPILATION[]
         CURRENT_COMPILATION[] = c
         LAST_COMPILATION[] = c
@@ -413,10 +423,11 @@ The number that the inference of this pass of the compilation is kept apart by (
 `OverridesParams`): a hash of all that it is made with. Each state that inference reads is in it, by what it *is*, and
 in a way that is the same in every process (`type_hash`).
 """
-inference_key(c::Compilation) = inference_key(c.settings, c.registered, c.closures, c.boxes, c.slots, c.objects)
-function inference_key(settings::Settings, registered::Registered, closures::ClosureState, boxes::BoxState, slots::SlotState, objects::ObjectState)
+inference_key(c::Compilation) = inference_key(c.target, c.settings, c.registered, c.closures, c.boxes, c.slots, c.objects)
+function inference_key(target::Target, settings::Settings, registered::Registered, closures::ClosureState, boxes::BoxState, slots::SlotState, objects::ObjectState)
     h = hash(settings)
-    h = hash((TARGET_SYSTEM[], TARGET_ARCH[], TARGET_CROSS[], TARGET_UCRT[], REPLACE_LIBRARIES[]), h) # (what a program is made for decides which code inference reads: the replacements of the registry (`replace_on_target!`), `target_system()`)
+    # (what a program is made for decides which code inference reads: the replacements of the registry (`replace_on_target!`), `program_system()`)
+    h = hash((system_symbol(system_of(target)), target.arch, is_cross(target), uses_ucrt(target)), h)
     h = hash(registered.version, h)
     h = hash(closures_hash(closures), h)
     h = hash(boxes_hash(boxes), h)

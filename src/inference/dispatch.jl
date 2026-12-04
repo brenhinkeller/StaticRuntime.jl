@@ -43,7 +43,7 @@ end
 Add concrete types that a call is made over only when the argument is of a type that they are instances of, and not for `Any`. These are the
 instances of a parametric type that is declared with parameters that the compiler can't list (`Dates.DatePart{'y'}`, `Dates.DatePart{'m'}`, ...
 for an argument of type `Dates.DatePart`): they are not types that a value of `Any` is likely to have, and a call with two arguments of `Any`
-is split over the pairs of the types, which there is a limit to (`SPLIT_LIMIT`), so they are not added with [`add_dispatch_candidates!`](@ref),
+is split over the pairs of the types, which there is a limit to (`split_limit`), so they are not added with [`add_dispatch_candidates!`](@ref),
 which adds to those. As with it, call it before compiling, and not from a package for its own types.
 
 !!! warning "Experimental"
@@ -107,11 +107,11 @@ end
 reads_universe(c::Compilation, @nospecialize(T), show::Bool) = c.settings.universe && T isa Type && !(T <: Type) && (T === Any || isabstracttype(Base.unwrap_unionall(T)) || T isa UnionAll)
 
 # the exceptions of Base that a program is likely to catch and show (when it throws them: see `note_thrown!`)
-const COMMON_EXCEPTIONS = Set{Any}([ErrorException, ArgumentError, OverflowError, AssertionError, EOFError, DivideError, StringIndexError])
+const COMMON_EXCEPTIONS = (ErrorException, ArgumentError, OverflowError, AssertionError, EOFError, DivideError, StringIndexError,)
 
 # the functions that a caught exception is given to to say what it is, or to look at it (`e.msg` is `getproperty(e, :msg)`), and not those that keep it, as the
 # constructor of an exception that has it in a field, or `rethrow`, which a call over the types that it can be would only make more of
-const EXCEPTION_SHOWERS = Any[Base.showerror, Base.show, Base.print, Base.println, Base.string, Base.repr, Base.sprint, Base.getproperty]
+const EXCEPTION_SHOWERS = (Base.showerror, Base.show, Base.print, Base.println, Base.string, Base.repr, Base.sprint, Base.getproperty,)
 function shows_exception(arginfo::CC.ArgInfo)
     f = CC.singleton_type(arginfo.argtypes[1])
     f === nothing && return false
@@ -608,33 +608,52 @@ end
 ## Calls that are other calls on a target
 
 # What a target does not have is replaced by what is written in Julia (`replace_on_target!`, registry.jl): the table that a program for the target is given, from what the compilation took of the registry when it started.
-# Whether the program is made with `libraries = :replace`: the functions of libraries that have a replacement in Julia (`:replace`: the functions of `Base.PCRE`, in `overrides/regex_replace.jl`, those of BLAS and LAPACK, in `ext/StaticRuntimeLinearAlgebraExt.jl`)
-const REPLACE_LIBRARIES = Base.ScopedValues.ScopedValue{Bool}(false)
 kwcall_with(g, keywords, args...) = Core.kwcall(keywords, g, args...)
 function target_replacement(@nospecialize(f))
     c = CURRENT_COMPILATION[]
-    replacements = c === nothing ? REGISTRY.replacements : c.registered.replacements
+    c === nothing && return target_replacement(REGISTRY.replacements, default_target(), false, f)
+    return target_replacement(c.registered.replacements, c.target, c.settings.replace_libs, f)
+end
+function target_replacement(replacements, target::Target, replace_libs::Bool, @nospecialize(f))
     isempty(replacements) && return nothing
-    table = get(replacements, TARGET_SYSTEM[], nothing)
+    table = get(replacements, system_symbol(system_of(target)), nothing)
     table === nothing || (g = get(table, f, nothing)) === nothing || return g
-    # (`libraries = :replace`: what is written in Julia for a function of a library)
-    table = REPLACE_LIBRARIES[] ? get(replacements, :replace, nothing) : nothing
+    # (`libraries = :replace`: what is written in Julia for a function of a library: the functions of `Base.PCRE`, in `overrides/regex_replace.jl`, those of BLAS and LAPACK, in `ext/StaticRuntimeLinearAlgebraExt.jl`)
+    table = replace_libs ? get(replacements, :replace, nothing) : nothing
     table === nothing || (g = get(table, f, nothing)) === nothing || return g
     # (`:cross`: for every program that is made for another target than the host's: what a function of a library is, where there is no library to call)
-    table = TARGET_CROSS[] ? get(replacements, :cross, nothing) : nothing
+    table = is_cross(target) ? get(replacements, :cross, nothing) : nothing
     return table === nothing ? nothing : get(table, f, nothing)
 end
 
 ## The target of the program, a constant
 
-# `target_system()` and `target_arch()` (see runtime/runtime.jl): what the program is made for, which is the host's unless `target` says another. A constant, so that
-# the code of the other systems is not looked at.
-for (f, scoped) in ((:target_system, :TARGET_SYSTEM), (:target_arch, :TARGET_ARCH), (:target_ucrt, :TARGET_UCRT))
-    @eval function CC.abstract_call_known(interp::OverridesInterpreter, f::typeof($f), arginfo::CC.ArgInfo, si::CC.StmtInfo,
-                                          vtypes::VTypes, sv::CC.AbsIntState, max_methods::Int = CC.get_max_methods(interp, f, sv))
-        length(arginfo.argtypes) == 1 && return CC.Future(CC.CallMeta(CC.Const($scoped[]), Union{}, CC.EFFECTS_TOTAL, CC.NoCallInfo()))
-        return julia_call(interp, f, arginfo, si, vtypes, sv, max_methods)
+# `program_system()` and `program_arch()` (see targets.jl): those of the target of the compilation, as constants. They are not `:consistent`: a function that calls them must not be run by the compiler to find its value,
+# as what it would find is the host's.
+const TARGET_EFFECTS = CC.Effects(CC.EFFECTS_TOTAL; consistent = CC.ALWAYS_FALSE)
+program_constant(::typeof(program_system), target::Target) = system_of(target)
+program_constant(::typeof(program_arch), target::Target) = target.arch
+function CC.abstract_call_known(interp::OverridesInterpreter, f::Union{typeof(program_system),typeof(program_arch)}, arginfo::CC.ArgInfo, si::CC.StmtInfo,
+                                vtypes::VTypes, sv::CC.AbsIntState, max_methods::Int = CC.get_max_methods(interp, f, sv))
+    if length(arginfo.argtypes) == 1
+        c = CURRENT_COMPILATION[]
+        value = program_constant(f, c === nothing ? default_target() : c.target)
+        return CC.Future(CC.CallMeta(CC.Const(value), Union{}, TARGET_EFFECTS, CC.NoCallInfo()))
     end
+    return julia_call(interp, f, arginfo, si, vtypes, sv, max_methods)
+end
+
+## The objects of the program
+
+# `per_program(T, key)` (see method_table.jl): the object of the compilation, as a constant (`const_call`, object_calls.jl: not `:consistent`, as it belongs to the compilation)
+function CC.abstract_call_known(interp::OverridesInterpreter, f::typeof(per_program), arginfo::CC.ArgInfo, si::CC.StmtInfo,
+                                vtypes::VTypes, sv::CC.AbsIntState, max_methods::Int = CC.get_max_methods(interp, f, sv))
+    if length(arginfo.argtypes) == 3
+        T, key = CC.instanceof_tfunc(arginfo.argtypes[2])[1], CC.instanceof_tfunc(arginfo.argtypes[3])[1]
+        c = CURRENT_COMPILATION[]
+        c !== nothing && isconcretetype(T) && return const_call(program_object(c, T, key))
+    end
+    return julia_call(interp, f, arginfo, si, vtypes, sv, max_methods)
 end
 
 ## `pkgversion` of a module, made when compiling

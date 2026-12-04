@@ -18,15 +18,14 @@ const ABORTING_RUNTIME_FUNCTIONS = (
 # a standalone binary can't provide. Code that calls them is rejected (`UnsupportedCodeError`)
 # unless compiled with `strict = false`; they are then defined to abort if one is reached, which is
 # often fine, as they typically sit on the way to an error, e.g. building its message.
-const DYNAMIC_RUNTIME_FUNCTIONS = [
+const DYNAMIC_RUNTIME_FUNCTIONS = Tuple(
     name => "Dynamic behavior is not supported in standalone binaries ($name)" for name in (
         "ijl_apply_generic", "jl_apply_generic", "jl_f__apply_iterate", "jl_f_apply_type",
         "ijl_get_nth_field_checked", "jl_f_fieldtype", "jl_f_tuple", "ijl_new_structv",
         "jl_f__task", "jl_f__svec_ref", "ijl_subtype",
         "ijl_object_id_", "jl_object_id_", "ijl_object_id", "jl_object_id", "jl_get_abi_converter", "ijl_load_and_lookup", "ijl_lazy_load_and_lookup", "jl_f_getfield",
         "jl_f_typeassert", "ijl_new_task",
-    )
-]
+    ))
 
 # Give the body `static_errputs(msg); exit(1)` to the declaration `fn`
 function define_aborting!(mod::LLVM.Module, fn::LLVM.Function, msg::AbstractString)
@@ -672,13 +671,12 @@ function define_dynamic_stubs!(mod::LLVM.Module)
 end
 
 # Runtime functions that are given pointers to objects (types, exceptions) which they don't look into
-const POINTER_ARGUMENTS_NOT_USED = Set([
+const POINTER_ARGUMENTS_NOT_USED = (
     "jl_alloc_genericmemory_unchecked", "ijl_alloc_genericmemory_unchecked", "ijl_type_error",
     "ijl_undefined_var_error", "ijl_bounds_error_int", "ijl_bounds_error_unboxed_int", "ijl_bounds_error",
     "ijl_throw", "ijl_rethrow_other", "jl_argument_error", "gpu_unsupported_allocation",
     "julia.gc_alloc_bytes", "jl_f_throw_methoderror", "ijl_enter_handler", "ijl_pop_handler",
-    "ijl_pop_handler_noexcept", "ijl_excstack_state", "ijl_restore_excstack",
-])
+    "ijl_pop_handler_noexcept", "ijl_excstack_state", "ijl_restore_excstack",)
 
 # The places where code reads, writes or calls through a pointer to a Julia object that is not
 # in the binary (an address from this process): these are certain to crash. Comparing such a

@@ -419,15 +419,15 @@ define linkonce_odr hidden i32 @_NSGetExecutablePath(ptr %buffer, ptr %size) {
 """
 
 # `dlopen` and `dlsym` of the program for Windows: what the loaders of libraries and of BLAS call (defined `linkonce_odr`, so that it is defined once, whichever of them links it)
-link_windows_loader!(mod::LLVM.Module) = (target_windows() && link_ir!(mod, WINDOWS_LOADER_IR); mod)
+link_windows_loader!(mod::LLVM.Module, system::System) = (system isa Windows && link_ir!(mod, WINDOWS_LOADER_IR); mod)
 
-function link_libraries!(mod::LLVM.Module, plan::LibraryPlan; libraries::Symbol = :system)
+function link_libraries!(mod::LLVM.Module, plan::LibraryPlan; libraries::Symbol = :system, system::System = host_system())
     isempty(plan.symbols) && return false
     @debug "Functions of libraries, looked up when the program runs" plan.paths plan.symbols libraries
     for ir in (library_table_ir(plan, libraries), loader_ir())
         link_ir!(mod, ir)
     end
-    link_windows_loader!(mod)
+    link_windows_loader!(mod, system)
     return true
 end
 
@@ -599,12 +599,12 @@ nosymbol:
 end
 
 # define `static_blas_symbol` in `mod`, for the functions `names` that `resolve_blas_lookups!` found
-function link_blas!(mod::LLVM.Module, names::Vector{String})
+function link_blas!(mod::LLVM.Module, names::Vector{String}, system::System)
     isempty(names) && return false
     lbt, libs = blas_setup(linear_algebra())
     @debug "BLAS through libblastrampoline" lbt libs names
     link_ir!(mod, blas_loader_ir(lbt, libs, names))
-    link_windows_loader!(mod) # (it calls `dlopen` and `dlsym`, which Windows has not)
+    link_windows_loader!(mod, system) # (it calls `dlopen` and `dlsym`, which Windows has not)
     return true
 end
 

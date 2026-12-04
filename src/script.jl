@@ -23,7 +23,7 @@
 
 # the functions of Base that a variable can be made from when compiling: they have no effects, and give what they are given
 # whenever they are called. Only where the name is that of Base's function (a script that defines its own `sort` has not).
-const SCRIPT_PURE_FUNCTIONS = Set{Symbol}([
+const SCRIPT_PURE_FUNCTIONS = (
     :+, :-, :*, :/, :^, :%, :÷, :&, :|, :⊻, :!, :~, :(==), :(!=), :<, :<=, :>, :>=, :(===), :isequal, :isless, :min, :max, :minmax, :abs, :abs2, :sign,
     :sqrt, :cbrt, :exp, :exp2, :log, :log2, :log10, :sin, :cos, :tan, :asin, :acos, :atan, :sinh, :cosh, :tanh, :floor, :ceil, :round, :trunc, :div, :rem,
     :mod, :fld, :cld, :gcd, :lcm, :hypot, :muladd, :clamp, :length, :size, :ndims, :axes, :eltype, :sum, :prod, :minimum, :maximum, :extrema, :reverse,
@@ -33,8 +33,7 @@ const SCRIPT_PURE_FUNCTIONS = Set{Symbol}([
     :filter, :reduce, :foldl, :foldr, :cumsum, :cumprod, :in, :isempty, :count, :any, :all, :ncodeunits, :reshape, :vec, :copy, :identity, :push!, :pop!,
     :getindex, :setindex!, :Ref, :tuple, :vcat, :hcat, :cat, :mapreduce, :findfirst, :findlast, :findall, :isodd, :iseven, :isnan, :isinf, :parse, :tryparse,
     :startswith, :endswith, :occursin, :chomp, :chop, :lstrip, :rstrip, :reverse!, :sort!, :empty!, :append!, :union, :intersect, :setdiff, :diff, :dot,
-    :lpad, :rpad, :titlecase, :uppercasefirst, :lowercasefirst, :isdigit, :isletter, :isspace, :isuppercase, :islowercase, :stride, :numerator, :denominator,
-])
+    :lpad, :rpad, :titlecase, :uppercasefirst, :lowercasefirst, :isdigit, :isletter, :isspace, :isuppercase, :islowercase, :stride, :numerator, :denominator,)
 # (the ones of these that change what they are given: a variable that is made of them is made by working on what the script made)
 
 macro_name(x::Symbol) = x

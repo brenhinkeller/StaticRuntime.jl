@@ -97,7 +97,7 @@ roundtrip(x) = (io = IOBuffer(); serialize(io, x); seekstart(io); deserialize(io
         here = read(compile_main(Main.zero_cost_program))
         there = mktemp() do path, io
             close(io)
-            code = "using StaticRuntime, Libdl, LLVM; include(joinpath(\"$(joinpath(@__DIR__, ".."))\", \"helpers.jl\")); $program; write(\"$path\", read(compile_main(zero_cost_program)))"
+            code = "using StaticRuntime, Libdl, LLVM; include($(repr(joinpath(@__DIR__, "..", "helpers.jl")))); $program; write($(repr(path)), read(compile_main(zero_cost_program)))"
             run(`$(Base.julia_cmd()) --project=$(Base.active_project()) -e $code`)
             read(path)
         end

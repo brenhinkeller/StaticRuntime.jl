@@ -8,13 +8,7 @@
 # and behaves the same; `OverridesInterpreter` is the interpreter with it, and every hook in `src/inference` is a method
 # for that type.
 
-# The most concrete subtypes of an abstract type that are listed and dispatched over.
-const DISPATCH_LIMIT = Ref(16)
 
-# The most cases that a call is split in, over listed subtypes or registered types. (Julia limits splitting by the
-# number of cases: `x + y` of two arguments of 23 types is not split with a limit of 32, and is with 64.) `0` turns off
-# the use of the registered types.
-const SPLIT_LIMIT = Ref(64)
 
 # Julia's inference splits a union of at most 4 types by default; ours, as many as we dispatch over.
 function GPUCompiler.inference_params(job::GPUCompiler.CompilerJob{<:StaticCompiler.StaticCompilerTarget, OverridesParams})

@@ -39,9 +39,12 @@ function include_package_test(name::AbstractString)
     return nothing
 end
 
-for name in ALL
-    any(s -> occursin(s, name) || occursin(name, s), selected) || continue
-    include_package_test(name)
+# (in one testset, so that a file that fails does not keep those after it from running)
+@testset verbose=true "Packages" begin
+    for name in ALL
+        any(s -> occursin(s, name) || occursin(name, s), selected) || continue
+        include_package_test(name)
+    end
 end
 
 # End of Package tests

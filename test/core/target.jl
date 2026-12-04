@@ -3,6 +3,9 @@
 using Glibc_jll, Pkg # (the extension of StaticCompiler that fetches the glibc of a Linux target, for any host: `sysroot = :glibc`)
 
 # `output = :llvmir` and `:object` are for any target, the host's own too (and none: the default), where there is no other system to be made for
+# the replacement of `f` that a program for the triple is given
+replacement(f, triple; replace_libs = false) = StaticRuntime.target_replacement(StaticRuntime.REGISTRY.replacements, StaticRuntime.cross_target(triple), replace_libs, f)
+
 @testset "Output for the host's own target" begin
     # (what is made for a target that is not the host's has no vectors that only the host's CPU has, as the scalable ones of SVE)
     generic = StaticRuntime.generic_host_target()
@@ -37,11 +40,11 @@ end
         @test StaticRuntime.target_replacement(f) === nothing # (the host's own program)
         StaticRuntime.replace_on_target!(:cross, f, g)
         @test StaticRuntime.target_replacement(f) === nothing # (still: only for a program that is made for another target)
-        @test StaticRuntime.Runtime.with_target(() -> StaticRuntime.target_replacement(f), :linux, :aarch64; cross = true) === g
+        @test replacement(f, "aarch64-unknown-linux-gnu") === g
         StaticRuntime.remove_replacement!(:cross, f)
-        @test StaticRuntime.Runtime.with_target(() -> StaticRuntime.target_replacement(f), :wasm, :wasm64) === g
-        @test StaticRuntime.Runtime.with_target(() -> StaticRuntime.target_replacement(f), :linux, :aarch64) === nothing
-        @test StaticRuntime.Runtime.with_target(() -> StaticRuntime.inference_key(StaticRuntime.Compilation(StaticRuntime.Settings())), :wasm, :wasm64) !=
+        @test replacement(f, "wasm64-unknown-unknown") === g
+        @test replacement(f, "aarch64-unknown-linux-gnu") === nothing
+        @test StaticRuntime.inference_key(StaticRuntime.Compilation(StaticRuntime.Settings(); target = StaticRuntime.cross_target("wasm64-unknown-unknown"))) !=
               StaticRuntime.inference_key(StaticRuntime.Compilation(StaticRuntime.Settings()))
     finally
         StaticRuntime.remove_replacement!(:wasm, f); StaticRuntime.remove_replacement!(:cross, f)
@@ -59,10 +62,9 @@ end
     StaticRuntime.replace_on_target!(:cross, f, stub)
     StaticRuntime.replace_on_target!(:replace, f, real)
     try
-        cross(g) = StaticRuntime.Runtime.with_target(g, :wasm, :wasm64; cross = true)
-        @test cross(() -> StaticRuntime.target_replacement(f)) === stub
-        @test cross(() -> Base.ScopedValues.with(() -> StaticRuntime.target_replacement(f), StaticRuntime.REPLACE_LIBRARIES => true)) === real
-        @test Base.ScopedValues.with(() -> StaticRuntime.target_replacement(f), StaticRuntime.REPLACE_LIBRARIES => true) === real # (also for a program of the host's: `libraries = :replace`)
+        @test replacement(f, "wasm64-unknown-unknown") === stub
+        @test replacement(f, "wasm64-unknown-unknown"; replace_libs = true) === real
+        @test StaticRuntime.target_replacement(StaticRuntime.REGISTRY.replacements, StaticRuntime.default_target(), true, f) === real # (also for a program of the host's: `libraries = :replace`)
     finally
         StaticRuntime.remove_replacement!(:cross, f); StaticRuntime.remove_replacement!(:replace, f)
     end
@@ -87,6 +89,12 @@ end
     @test finalized[] == 0 && isempty(StaticRuntime.target_hooks(StaticRuntime.default_target())) == !Sys.iswindows()
 end
 
+@testset "The host is the host" begin
+    system = Sys.isapple() ? StaticRuntime.MacOS : Sys.islinux() ? StaticRuntime.Linux : StaticRuntime.Windows
+    @test StaticRuntime.host_system() isa system
+    @test StaticRuntime.is_host(StaticRuntime.StaticCompiler.target_triple(StaticRuntime.StaticCompiler.StaticTarget()))
+end
+
 # the module of the program is made for the target by LLVM operations (`finalize_module!`), which these check without a tool or a target: the names of the C library of the system, the setjmp of WebAssembly,
 # the standard streams and the top of the stack
 # `cross_target` is a `CrossTarget`, which has StaticCompiler's `StaticTarget` (`.static`): made for by retargeting (the triple, the CPU and the features of the target), with the toolchain that links it
@@ -96,13 +104,11 @@ end
     @test linux isa StaticRuntime.CrossTarget{StaticRuntime.Linux} && SC.is_retargeted(linux.static) && linux.triple == "aarch64-unknown-linux-gnu" && linux.arch === :aarch64
     # a target that is made for by retargeting is a cross one for what the program finds where it runs, whichever machine: the host's own triple too (the libraries of BLAS are not where the host had them, on another machine of that system)
     host_triple = SC.target_triple(SC.StaticTarget())
-    @test StaticRuntime.with_target_of(() -> StaticRuntime.Runtime.TARGET_CROSS[], StaticRuntime.cross_target(host_triple)) &&
-          !StaticRuntime.with_target_of(() -> StaticRuntime.Runtime.TARGET_CROSS[], StaticRuntime.default_target())
+    @test StaticRuntime.is_cross(StaticRuntime.cross_target(host_triple)) && !StaticRuntime.is_cross(StaticRuntime.default_target())
     # which C library a program for Windows has, for what StaticTools has for its streams and `printf`: `msvcrt` for what `lld` links with MinGW-w64's, the UCRT where a toolchain gives it, and neither for the other systems
     mingw = StaticRuntime.Target(SC.StaticTarget("x86_64-w64-mingw32"; toolchain = SC.LLDToolchain(:mingw)))
     ucrt = StaticRuntime.Target(SC.StaticTarget("x86_64-w64-mingw32"; toolchain = SC.LLDToolchain(:mingw; libs = ["mingw32", "mingwex", "ucrt", "kernel32"])))
-    ucrt_of(t) = StaticRuntime.with_target_of(() -> StaticRuntime.Runtime.target_ucrt(), t)
-    @test !ucrt_of(mingw) && ucrt_of(ucrt) && !ucrt_of(StaticRuntime.cross_target("x86_64-unknown-linux-gnu"))
+    @test !StaticRuntime.uses_ucrt(mingw) && StaticRuntime.uses_ucrt(ucrt) && !StaticRuntime.uses_ucrt(StaticRuntime.cross_target("x86_64-unknown-linux-gnu"))
     # (and the host's own target links with its own C compiler, with the builtins of the program where that one's are not right: Windows)
     own = StaticRuntime.resolve_target(host_triple)
     @test SC.uses_builtins(SC.toolchain(own.static)) == Sys.iswindows()
@@ -226,17 +232,15 @@ end
         LLVM.dispose(m)
         # BLAS in a program for Windows: the loader of it calls `dlopen` and `dlsym`, which are defined by `LoadLibraryExA` and `GetProcAddress` (what the loader of libraries has too), so none is left that Windows has not
         blas = StaticRuntime.Runtime.blas_loader_ir("C:\\julia\\bin\\libblastrampoline-5.dll", [("C:\\julia\\bin\\libopenblas64_.dll", "64_")], ["dgemm_64_"])
-        for system in (:windows, :linux)
-            StaticRuntime.Runtime.with_target(system, :x86_64) do
-                m = parse_module(blas)
-                StaticRuntime.Runtime.link_windows_loader!(m)
-                fns = LLVM.functions(m)
-                defined = !LLVM.isdeclaration(fns["dlopen"]) && !LLVM.isdeclaration(fns["dlsym"])
-                @test defined == (system === :windows)
-                @test occursin("@LoadLibraryExA", string(m)) == (system === :windows)
-                LLVM.verify(m)
-                LLVM.dispose(m)
-            end
+        for system in (StaticRuntime.Windows(), StaticRuntime.Linux())
+            m = parse_module(blas)
+            StaticRuntime.Runtime.link_windows_loader!(m, system)
+            fns = LLVM.functions(m)
+            defined = !LLVM.isdeclaration(fns["dlopen"]) && !LLVM.isdeclaration(fns["dlsym"])
+            @test defined == (system isa StaticRuntime.Windows)
+            @test occursin("@LoadLibraryExA", string(m)) == (system isa StaticRuntime.Windows)
+            LLVM.verify(m)
+            LLVM.dispose(m)
         end
         m = parse_module("declare i32 @ijl_setjmp(ptr) returns_twice\ndefine i32 @f(ptr %b) {\n  %r = call i32 @ijl_setjmp(ptr %b) returns_twice\n  ret i32 %r\n}\n")
         StaticRuntime.Runtime.rename_julia_setjmp!(m)

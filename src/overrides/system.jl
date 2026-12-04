@@ -11,7 +11,7 @@
     nanos = round(Int64, (min(Float64(sec), 1e15) - whole) * 1e9)
     whole_s = Int64(whole)
     nanos >= 1_000_000_000 && (whole_s += 1; nanos -= 1_000_000_000)
-    if target_windows() # (`Sleep` takes milliseconds, 32 bits of them: a longer time is some of them; what is left over a millisecond is slept)
+    if program_system() isa Windows # (`Sleep` takes milliseconds, 32 bits of them: a longer time is some of them; what is left over a millisecond is slept)
         milliseconds = whole_s * 1000 + (nanos + 999_999) ÷ 1_000_000
         while milliseconds > 0
             step = min(milliseconds, Int64(0x7fffffff))
@@ -64,7 +64,7 @@ end
 # The time of day: `jl_gettimeofday` is a function of libjulia; `gettimeofday` is that of the C library (so
 # `Dates.now()` and `today()` work: the zone is that of the machine that runs the program, from `localtime_r`)
 @device_override function Base.Libc.TimeVal()
-    if target_windows() # (its `struct timeval` has 32-bit fields: what `gettimeofday` writes is not a `TimeVal`)
+    if program_system() isa Windows # (its `struct timeval` has 32-bit fields: what `gettimeofday` writes is not a `TimeVal`)
         ns = StaticTools.realtime_ns()
         return Base.Libc.TimeVal(Int64(ns ÷ UInt64(1_000_000_000)), Int64(ns % UInt64(1_000_000_000) ÷ UInt64(1000)))
     end
@@ -167,7 +167,7 @@ end
 # Not kept: `DL_LOAD_PATH`, `@executable_path/` in a name. The library is tried as it is and then with the extension.
 function dl_flags(flags::UInt32)
     f = Cint(0)
-    if target_macos()
+    if program_system() isa MacOS
         flags & Runtime.Libdl.RTLD_LAZY != 0 && (f |= 0x1)
         flags & Runtime.Libdl.RTLD_NOW != 0 && (f |= 0x2)
         flags & Runtime.Libdl.RTLD_LOCAL != 0 && (f |= 0x4)
@@ -187,7 +187,7 @@ function dl_flags(flags::UInt32)
 end
 
 @device_override function Runtime.Libdl.dlopen(s::AbstractString, flags::Integer = Runtime.Libdl.default_rtld_flags; throw_error::Bool = true)
-    target_windows() && return windows_dlopen(s, throw_error)
+    program_system() isa Windows && return windows_dlopen(s, throw_error)
     f = dl_flags(UInt32(flags))
     h = ccall(:dlopen, Ptr{Cvoid}, (Cstring, Cint), s, f)
     ext = string(".", Runtime.Libdl.dlext)
@@ -202,7 +202,7 @@ end
 
 @device_override function Runtime.Libdl.dlsym(hnd::Ptr, s::Union{Symbol,AbstractString}; throw_error::Bool = true)
     hnd == C_NULL && throw(ArgumentError("NULL library handle"))
-    target_windows() && return windows_dlsym(hnd, s, throw_error)
+    program_system() isa Windows && return windows_dlsym(hnd, s, throw_error)
     p = ccall(:dlsym, Ptr{Cvoid}, (Ptr{Cvoid}, Cstring), hnd, s)
     if p == C_NULL
         throw_error || return nothing
@@ -211,7 +211,7 @@ end
     return p
 end
 
-@device_override Runtime.Libdl.dlclose(p::Ptr) = target_windows() ? windows_dlclose(p) : 0 == ccall(:dlclose, Cint, (Ptr{Cvoid},), p)
+@device_override Runtime.Libdl.dlclose(p::Ptr) = program_system() isa Windows ? windows_dlclose(p) : 0 == ccall(:dlclose, Cint, (Ptr{Cvoid},), p)
 
 # the path of a `LazyLibrary`, as the compiler has it (see `host_dlpath` in `runtime/libraries.jl`)
 @device_override Runtime.Libdl.dlpath(lib::Runtime.Libdl.LazyLibrary) = Runtime.host_dlpath(lib)
@@ -249,7 +249,7 @@ end
 # `MemAvailable` of `/proc/meminfo` (Linux). The limit of a control group (`uv_get_constrained_memory`, Linux) is not
 # read: the total is the physical memory.
 function physical_memory()
-    if target_macos()
+    if program_system() isa MacOS
         v = Ref{UInt64}(0)
         n = Ref{Csize_t}(sizeof(UInt64))
         ok = ccall(:sysctlbyname, Cint, (Cstring, Ptr{UInt64}, Ptr{Csize_t}, Ptr{Cvoid}, Csize_t), "hw.memsize", v, n, C_NULL, 0) == 0
@@ -259,7 +259,7 @@ function physical_memory()
     end
 end
 function free_memory_bytes()
-    if target_macos()
+    if program_system() isa MacOS
         info = zeros(UInt32, 40) # (a `vm_statistics_data_t`: the number of free pages is its first field)
         count = Ref{UInt32}(15)  # (`HOST_VM_INFO_COUNT`)
         host = ccall(:mach_host_self, UInt32, ())

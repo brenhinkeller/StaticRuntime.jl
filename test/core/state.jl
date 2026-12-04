@@ -130,7 +130,7 @@ end
     S = StaticRuntime
     @test isempty(S.RUNQUEUE) && S.CURRENT_TASK[] === nothing
     @test isempty(S.ATEXIT_HOOKS) && !S.ATEXIT_INSTALLED[]
-    @test all(isempty, values(S.FINALIZER_REGISTRIES)) && !S.FINALIZER_NEVER[] # (the sites are the process's: see overrides/gc.jl)
+    @test !S.FINALIZER_NEVER[]
     @test !S.LOG_SILENT[] && S.MATCH_CONTEXT[] == C_NULL && S.DYNAMIC_SYMBOLS[] == 0
     @test all(iszero, Base.get_extension(S, :StaticRuntimeRandomExt).TASKLOCAL_RNG_STATE[])
 end
@@ -163,4 +163,43 @@ end
     finally
         S.remove_replacement!(:cross, f)
     end
+end
+
+# A second definition of a name replaces the first without an error (for a `const`, since Julia 1.12; a Windows host was taken for another system for this reason), so no module has two. Methods are not looked at:
+# overwriting one is an error when the package is precompiled.
+@testset "No name is defined twice in a module" begin
+    # the definitions that the statement `ex` at the top level of `mod` makes, as `(mod, name) => file`; the branches of an `if` are alternatives, so a name that is in several of them counts once
+    function definitions(ex, mod, file)
+        none = Pair{Tuple{String,Symbol},String}[]
+        ex isa Expr || return none
+        each(args, mod = mod) = reduce(vcat, (definitions(a, mod, file) for a in args); init = none)
+        ex.head === :module && return each(ex.args[end].args, string(mod, '.', ex.args[end-1]))
+        ex.head in (:toplevel, :block, :const, :global) && return each(ex.args)
+        ex.head === :macrocall && return each(ex.args[2:end]) # (a documented definition)
+        ex.head in (:if, :elseif) && return unique(first, each(ex.args[2:end]))
+        if ex.head === :(=)
+            lhs = ex.args[1]
+            lhs isa Expr && lhs.head === :(::) && (lhs = lhs.args[1])
+            names = lhs isa Symbol ? [lhs] : lhs isa Expr && lhs.head === :tuple ? filter(n -> n isa Symbol, lhs.args) : []
+            return [(mod, n) => basename(file) for n in names]
+        end
+        ex.head === :call && ex.args[1] === :include && ex.args[end] isa String && return scan(joinpath(dirname(file), ex.args[end]), mod)
+        return none
+    end
+    scan(file, mod) = definitions(Meta.parseall(read(file, String); filename = file), mod, file)
+    found = scan(joinpath(pkgdir(StaticRuntime), "src", "StaticRuntime.jl"), "")
+    @test length(found) > 100
+    files = Dict{Tuple{String,Symbol},Vector{String}}()
+    foreach(((key, file),) -> push!(get!(Vector{String}, files, key), file), found)
+    @test [key => fs for (key, fs) in files if length(fs) > 1] == []
+end
+
+@testset "The objects of a program are its compilation's own" begin
+    S = StaticRuntime
+    a, b = S.Compilation(), S.Compilation()
+    T = Vector{Tuple{UInt,Int}}
+    @test S.program_object(a, T, :site) === S.program_object(a, T, :site)
+    @test S.program_object(a, T, :site) !== S.program_object(b, T, :site)
+    # (the table of the programs of the patterns has what is registered when the compilation starts)
+    @test S.program_object(a, S.RegexTable, S.RegexTable) !== S.program_object(b, S.RegexTable, S.RegexTable)
 end

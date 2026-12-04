@@ -761,7 +761,7 @@ const RUNTIME_SHIM_FUNCTIONS = (
 
 # Functions of the C library and of the math library, which every executable links to: a `ccall` to
 # these is a call to the function.
-const LIBC_FUNCTIONS = Set([
+const LIBC_FUNCTIONS = (
     "strlen", "strnlen", "memcpy", "memmove", "memset", "memcmp", "memchr", "strcmp", "strncmp",
     "strchr", "strrchr", "strstr", "malloc", "calloc", "realloc", "free", "abort", "exit", "getenv",
     "atoi", "atol", "atoll", "atof", "strtol", "strtoul", "strtoll", "strtoull", "strtod", "strtof", "qsort", "bsearch",
@@ -803,21 +803,21 @@ const LIBC_FUNCTIONS = Set([
                        "fabs", "floor", "ceil", "trunc", "round", "rint", "nearbyint", "fmod", "remainder", "ldexp", "frexp", "modf", "copysign",
                        "erf", "erfc", "tgamma", "lgamma", "fma", "fmin", "fmax", "fdim", "ilogb", "logb", "lrint", "llrint", "lround", "llround",
                        "nextafter", "remquo", "scalbn", "scalbln", "nan"))...,
-])
+)
 
 # Variables of the C library (`cglobal(:environ)`): the lookup is the address of the variable
-const LIBC_DATA = Set(["environ"])
+const LIBC_DATA = ("environ",)
 
 # Functions of libjulia that are the C library's (SuiteSparse is given them as its allocators): they are those, here
-const LIBJULIA_ALIASES = Dict("jl_malloc" => "malloc", "ijl_malloc" => "malloc", "jl_calloc" => "calloc", "ijl_calloc" => "calloc",
+const LIBJULIA_ALIASES = Base.ImmutableDict("jl_malloc" => "malloc", "ijl_malloc" => "malloc", "jl_calloc" => "calloc", "ijl_calloc" => "calloc",
                               "jl_realloc" => "realloc", "ijl_realloc" => "realloc", "jl_free" => "free", "ijl_free" => "free",
                               # (libjulia's `strtod` and `strtof` that do not depend on the locale: a program does not set one, so it is the C locale, which these are the same in)
                               "jl_strtod_c" => "strtod", "ijl_strtod_c" => "strtod", "jl_strtof_c" => "strtof", "ijl_strtof_c" => "strtof")
 
 # whether the lookup `call` of the function `name` is of a bare name (no library), that the linker is to resolve
-function link_by_name(call::LLVM.CallInst, name)
+function link_by_name(call::LLVM.CallInst, name, system::System)
     name === nothing && return false
-    target_wasm() && return false
+    system isa WebAssembly && return false
     (isempty(name) || startswith(name, r"i?jl_|julia\.")) && return false
     all(c -> isascii(c) && (isletter(c) || isdigit(c) || c in "_\$"), name) || return false
     lib = LLVM.operands(call)[1]
@@ -826,7 +826,7 @@ end
 
 # Julia binds `ccall`s lazily, through `ijl_load_and_lookup(lib, name, handle)`. For the symbols the
 # runtime shim implements, and those of the C library, resolve the lookup statically instead.
-function resolve_lazy_lookups!(mod::LLVM.Module)
+function resolve_lazy_lookups!(mod::LLVM.Module, system::System)
     fns = LLVM.functions(mod)
     haskey(fns, "ijl_load_and_lookup") || return false
     changed = false
@@ -848,7 +848,7 @@ function resolve_lazy_lookups!(mod::LLVM.Module)
         # target, or a library that the program is linked with), and an error that it gives where there is none. Not for WebAssembly, whose
         # host has the functions that it has by name, and not for the functions of libjulia (the check for what needs the runtime says which)
         listed = name in RUNTIME_SHIM_FUNCTIONS || name in LIBC_FUNCTIONS
-        listed || link_by_name(call, name) || continue
+        listed || link_by_name(call, name, system) || continue
         target = haskey(fns, name) ? fns[name] :
                  LLVM.Function(mod, name, LLVM.FunctionType(LLVM.VoidType()))
         LLVM.replace_uses!(call, target)

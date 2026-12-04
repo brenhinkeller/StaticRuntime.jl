@@ -48,12 +48,12 @@ end
 # What StaticTools asks for the system that the code is made for (the streams, `printf`, `dlopen`, `usleep`): the system of the target, a constant of the compilation that is folded
 # (StaticTools answers with the host's otherwise: a package version that has these functions)
 @static if isdefined(StaticTools, :target_iswindows)
-    @device_override StaticTools.target_iswindows() = target_windows()
-    @device_override StaticTools.target_isapple() = target_macos()
-    @device_override StaticTools.target_isbsd() = target_macos()
+    @device_override StaticTools.target_iswindows() = program_system() isa Windows
+    @device_override StaticTools.target_isapple() = program_system() isa MacOS
+    @device_override StaticTools.target_isbsd() = program_system() isa MacOS
 end
 @static if isdefined(StaticTools, :target_isucrt)
-    @device_override StaticTools.target_isucrt() = target_ucrt()
+    @device_override StaticTools.target_isucrt() = program_system() isa Windows{:ucrt}
 end
 @device_override StaticTools.printf_raw(fmt::Ptr{UInt8}, args::Vararg{StaticTools.CArgument, N}) where {N} = c_printf(fmt, args...)
 @device_override StaticTools.fprintf_raw(fp::Ptr{StaticTools.FILE}, fmt::Ptr{UInt8}, args::Vararg{StaticTools.CArgument, N}) where {N} = c_fprintf(fp, fmt, args...)
@@ -597,6 +597,7 @@ end
 # have 256 colors.)
 @device_override function Base.get_have_truecolor()
     get(ENV, "COLORTERM", "") in ("truecolor", "24bit") && return true
+    program_system() isa Windows && return true # (the console of Windows has it from version 10.0.14931 on, which Base asks: an older one is not looked for)
     something(tryparse(Int, get(ENV, "VTE_VERSION", "")), 0) >= 3600 && return true
     (haskey(ENV, "XTERM_VERSION") || haskey(ENV, "KONSOLE_PROFILE_NAME") || haskey(ENV, "KONSOLE_DBUS_SESSION")) && return true
     get(ENV, "TERMINAL_PROGRAM", "") == "iTerm.app" && return true

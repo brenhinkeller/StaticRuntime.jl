@@ -170,7 +170,7 @@ function types_of_constant_tuple(argtypes)
     # each tuple that is asked about)
     v = t.val
     n = nfields(v)
-    n <= SLOT_LIMIT[] || return nothing
+    n <= compilation().settings.slot_limit || return nothing
     types = Any[]
     has_type = false
     for k in 1:n

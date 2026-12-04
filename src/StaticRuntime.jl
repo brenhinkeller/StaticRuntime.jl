@@ -17,9 +17,13 @@ using Pkg: Pkg
 # a copy of
 include("registry.jl")
 
+# What a program is made for: the systems and the targets, as types
+include("targets.jl")
+public System, MacOS, Linux, Windows, WebAssembly, Posix, program_system, program_arch
+
 # The runtime that is linked into programs (a module of its own), our method table, and our LLVM passes
 include("runtime/runtime.jl")
-using .Runtime: attempt, rethrow_interrupt, link_runtime!, UnsupportedCodeError, LibraryCallError, target_system, target_arch, target_macos, target_windows, target_wasm, target_ucrt, target_choice, target_value, with_target, TARGET_SYSTEM, TARGET_ARCH, TARGET_CROSS, TARGET_UCRT
+using .Runtime: attempt, rethrow_interrupt, link_runtime!, UnsupportedCodeError, LibraryCallError
 include("method_table.jl")   # our method table, `@device_override`, and the parameters of our compilations
 include("llvm.jl")           # the type tags of the objects that a program allocates, and the LLVM pipeline of our compilations: vectorizers, tags
 
@@ -173,12 +177,15 @@ end
 
 include("cross.jl")                       # programs for another architecture or system: `target = "x86_64-apple-macosx11.0.0"`
 
-# What a compilation is made inside of: the target, and whether the libraries are replaced (`libraries = :replace`)
-with_libraries(f, replace_libs::Bool, target) = Base.ScopedValues.with(REPLACE_LIBRARIES => replace_libs) do
-    with_target_of(f, target)
-end
 # the `Regex`es that are constants of the program: each is given a program (see `overrides/regex_replace.jl`)
-register_regex_constants!(mod) = (for re in Runtime.regex_constants(mod); register_regex!(re.pattern, re.compile_options); end; nothing)
+function register_regex_constants!(mod, c)
+    table = program_object(c, RegexTable, RegexTable)
+    for re in Runtime.regex_constants(mod)
+        key = (String(re.pattern), UInt32(re.compile_options))
+        haskey(table.index, key) || add_regex!(table, key, build_regex_program(key...)::RegexProgram)
+    end
+    return nothing
+end
 
 # The entry points (`compile_executable`, `compile_shlib`, `static_code_typed`, `static_llvm_module`) each say what they make of the code of the program, in their own body, and
 # `front_end` does what they share. What it does, in order:
@@ -222,9 +229,9 @@ function link_step(; bounded, strict, stub_errors, allow, gc, libraries, optimiz
         comp = compilation()
         report_registered_dispatch(comp)
         inspect_llvm === nothing || inspect_llvm(mod)
-        replace_libs && register_regex_constants!(mod)
+        replace_libs && register_regex_constants!(mod, comp)
         started = time()
-        linked = link_runtime!(mod; strict, stub_errors, allow, gc, libraries, optimize, strip, bounded,
+        linked = link_runtime!(mod; system = system_of(comp.target), strict, stub_errors, allow, gc, libraries, optimize, strip, bounded,
                                cfunctions = comp.closures.cfunction_roots, libraries_used = comp.libraries,
                                known_objects = vcat(comp.objects.keyed_objects, collect(Any, keys(comp.slots.scan_cache))))
         trace_on() && trace("linking the runtime (and embedding the constants): ", round(time() - started; digits = 1), " s")
@@ -235,22 +242,23 @@ end
 # `make(entry_args, job, kw)` makes the code of the entry point: `job` is what StaticCompiler is asked with (`method_table`, `params`, `target` (a `Target`: see cross.jl), `llvm_postprocess`, `strip`, `small`), and `kw` the other keywords.
 function front_end(make, name::Symbol, args...; program::Bool = false, foreign::Bool = false, bounded::Bool = false, product::Symbol = :executable,
                    method_table = method_table, params = nothing, strict::Bool = true, stub_errors::Bool = true, allow = (), gc = default_gc(), target = default_target(),
-                   libraries::Union{Symbol,Nothing} = nothing, small::Bool = false, optimize::Bool = default_optimize(), strip::Bool = true, llvm_postprocess = nothing, inspect_llvm = nothing, kwargs...)
+                   libraries::Union{Symbol,Nothing} = nothing, small::Bool = false, optimize::Bool = default_optimize(), strip::Bool = true, llvm_postprocess = nothing, inspect_llvm = nothing,
+                   split_limit::Int = DEFAULT_SPLIT_LIMIT, dispatch_limit::Int = DEFAULT_DISPATCH_LIMIT, slot_limit::Int = DEFAULT_SLOT_LIMIT, kwargs...)
+    # (before the target is looked at: what the toolchain is says which C library a program for Windows has)
+    get(kwargs, :llvm_to_clang, false) === true && target isa Target && (target = ir_target(target))
     (; target, made_for, libraries, replace_libs) = check_options(name, foreign, target, libraries, gc, product)
     register_custom_deepcopy!() # (this can change the registry, which the compilation takes a copy of when it starts)
     # With a postprocess of the caller's, the code is given to it as `strip` says.
     ours = llvm_postprocess === nothing
     postprocess = ours ? link_step(; bounded, strict, stub_errors, allow, gc, libraries, optimize, strip, replace_libs, inspect_llvm) : llvm_postprocess
     kw = NamedTuple(kwargs)
-    result, c = with_libraries(replace_libs, made_for) do
-        compile_passes(; strict) do c
-            job_params = params === nothing ? OverridesParams(c) : params
-            entry_args = rooted_arguments(c, args)
-            # (in the latest world once more: `rooted_arguments` defines the functions that the `@cfunction`s of the program call, which are what the code of this pass is made of)
-            Base.invokelatest(c, entry_args, job_params) do c, entry_args, job_params
-                program && length(args) >= 2 && args[1] isa Function && is_signature(args[2]) && early_entry_check(c, args, entry_args; method_table, params = job_params, target)
-                make(entry_args, (; method_table, params = job_params, target = made_for, llvm_postprocess = postprocess, strip = !ours && strip, small), kw)
-            end
+    result, c = compile_passes(; target = made_for, strict, replace_libs, split_limit, dispatch_limit, slot_limit) do c
+        job_params = params === nothing ? OverridesParams(c) : params
+        entry_args = rooted_arguments(c, args)
+        # (in the latest world once more: `rooted_arguments` defines the functions that the `@cfunction`s of the program call, which are what the code of this pass is made of)
+        Base.invokelatest(c, entry_args, job_params) do c, entry_args, job_params
+            program && length(args) >= 2 && args[1] isa Function && is_signature(args[2]) && early_entry_check(c, args, entry_args; method_table, params = job_params, target)
+            make(entry_args, (; method_table, params = job_params, target = made_for, llvm_postprocess = postprocess, strip = !ours && strip, small), kw)
         end
     end
     program && libraries === :bundle && result isa AbstractString && Runtime.bundle_libraries(result, c.libraries[])
@@ -346,7 +354,7 @@ not counted when `gc = :auto` decides whether it needs the collector, so a libra
 """
 function compile_shlib(args...; kwargs...)
     return run_front_end(:compile_shlib, args...; program = true, kwargs...) do entry_args, job, kw
-        target = job.target
+        target = with_default_sysroot(job.target)
         StaticCompiler.compile_shlib(entry_args...; job.method_table, job.params, target = static_target(target), job.llvm_postprocess, job.strip,
                                      merge(library_hooks(target), (; cflags = link_flags(target, job.small; shared = true)), kw)...)
     end

@@ -10,9 +10,15 @@
 # can not be started (not found, not executable) throws a `SystemError`, where Base's is an `IOError`. On Windows the same is done with `_wspawnvp` of the C library (see `windows_spawn_and_wait`).
 
 # the flags of `open`, as the system has them
-@inline spawn_o_creat() = target_choice(0x200, 0x40)
-@inline spawn_o_trunc() = target_choice(0x400, 0x200)
-@inline spawn_o_append() = target_choice(0x8, 0x400)
+@inline spawn_o_creat() = spawn_o_creat(program_system())
+@inline spawn_o_creat(::MacOS) = 0x200
+@inline spawn_o_creat(::Union{Linux,WebAssembly}) = 0x40
+@inline spawn_o_trunc() = spawn_o_trunc(program_system())
+@inline spawn_o_trunc(::MacOS) = 0x400
+@inline spawn_o_trunc(::Union{Linux,WebAssembly}) = 0x200
+@inline spawn_o_append() = spawn_o_append(program_system())
+@inline spawn_o_append(::MacOS) = 0x8
+@inline spawn_o_append(::Union{Linux,WebAssembly}) = 0x400
 const SPAWN_O_RDONLY, SPAWN_O_WRONLY = 0x0, 0x1
 
 # (`posix_spawn_file_actions_t` is a pointer on macOS and 80 bytes on glibc: a buffer that is larger than both)
@@ -20,7 +26,7 @@ const SPAWN_ACTIONS_BYTES = 256
 
 # the environment of the program, as `execve` has it
 function spawn_environ()
-    if target_macos()
+    if program_system() isa MacOS
         return unsafe_load(ccall(:_NSGetEnviron, Ptr{Ptr{Ptr{UInt8}}}, ()))
     else
         return unsafe_load(cglobal(:environ, Ptr{Ptr{UInt8}}))
@@ -83,7 +89,7 @@ end
 # as Base's `read` has it), and is the second value. The first is the `Process` that Base has for a command that has ended (the
 # status is in `exitcode` and `termsignal`), which is what `ProcessFailedException` holds.
 function spawn_and_wait(cmds::Base.AbstractCmd, capture::Bool)
-    target_windows() && return windows_spawn_and_wait(cmds, capture)
+    program_system() isa Windows && return windows_spawn_and_wait(cmds, capture)
     cmd, redirect_fds, redirect_handles = spawn_parts(cmds)
     isempty(cmd.exec) && throw(ArgumentError("cannot spawn an empty command"))
     # (what the program has written is out before what the other writes)

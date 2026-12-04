@@ -1,7 +1,7 @@
 # Libdl: libraries opened when the program runs (`dlopen`, `dlsym`, `dlclose`), the ones that are missing (with and without `throw_error`), and a function that is called through the pointer.
 
-# (the math library of the system: on Linux its name has the version of the library, `libm.so.6`; `dlopen("libm")` finds nothing there, in Julia either)
-const LIBDL_MATH = Sys.islinux() ? "libm.so.6" : "libm"
+# (the math library of the system: on Linux its name has the version of the library, `libm.so.6`; `dlopen("libm")` finds nothing there, in Julia either. Windows has no library of that name: the functions are in its C library)
+const LIBDL_MATH = Sys.islinux() ? "libm.so.6" : Sys.iswindows() ? "msvcrt" : "libm"
 
 @testset "Libdl" begin
     check_cases([

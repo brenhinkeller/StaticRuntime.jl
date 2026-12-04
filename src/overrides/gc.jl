@@ -59,11 +59,7 @@ gc_heap_bytes() = Int(heap_command(Runtime.Heap.HEAP_BYTES))
 # prints it); the finalizers of objects that are alive when the program ends do not run (they do not in Julia, if the
 # program exits with `exit()`, but they do when it ends normally).
 
-# (The number and the list of a site are made by generated functions, `finalizer_site_id` and `finalizer_registry`,
-# whose code Julia keeps for the process: they can only be tables of the process, by the types of the site, and a number
-# is the same for a site in every program. The lists are the programs' own: they are empty here, as nothing but a
-# program that runs puts a finalizer in one.)
-const FINALIZER_REGISTRIES = Dict{Tuple{DataType,DataType},Any}()
+# (The number of a site is made by a generated function, `finalizer_site_id`, and is the same for the site in every program. The list of the site is an object of the program: see `per_program`.)
 const FINALIZER_NEVER = Ref(false)
 
 @generated function finalizer_site_id(::Type{F}, ::Type{T}) where {F,T}
@@ -73,16 +69,10 @@ const FINALIZER_NEVER = Ref(false)
     return :($id)
 end
 
-# The list of the finalizers of the site: (address of the object, function), as a constant of the program (a list that
-# the program changes). The address is kept complemented (`~addr`): the list is memory that has references (when the
+# The list of the finalizers of the site: (address of the object, function), an object of the program that it changes. The address is kept complemented (`~addr`): the list is memory that has references (when the
 # function holds one, a closure that captured an array), which the collector looks through, taking any word that could
 # be the address of an object to be one: the address, as it was, kept the object, and its finalizer never ran.
-@generated function finalizer_registry(::Type{F}, ::Type{T}) where {F,T}
-    registry = get!(FINALIZER_REGISTRIES, (F, T)) do
-        Tuple{UInt,F}[]
-    end
-    return :($registry)
-end
+finalizer_registry(::Type{F}, ::Type{T}) where {F,T} = per_program(Vector{Tuple{UInt,F}}, Tuple{F,T})
 
 @generated function finalizer_marker(::Val{ID}) where {ID}
     ir = "declare void @static_finalizer_marker(i64)\ndefine void @marker() alwaysinline {\n  call void @static_finalizer_marker(i64 $ID)\n  ret void\n}"

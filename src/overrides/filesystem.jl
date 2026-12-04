@@ -9,12 +9,21 @@
 # others that Base has.
 
 # `errno`, as libc has it (a function that gives where it is: its name is not the same on the systems)
-@inline errno_pointer() = target_macos() ? ccall(:__error, Ptr{Cint}, ()) : target_windows() ? windows_errno_pointer() : ccall(:__errno_location, Ptr{Cint}, ())
+@inline errno_pointer() = errno_pointer(program_system())
+@inline errno_pointer(::MacOS) = ccall(:__error, Ptr{Cint}, ())
+@inline errno_pointer(::Union{Linux,WebAssembly}) = ccall(:__errno_location, Ptr{Cint}, ())
+@inline errno_pointer(::Windows) = windows_errno_pointer()
 
 # the numbers of `errno` that the code looks at: the same on the three systems for the first ones, and not for the others
 const E_NOENT, E_ACCES, E_EXIST, E_XDEV, E_NOTDIR, E_ISDIR, E_INVAL = 2, 13, 17, 18, 20, 21, 22
-@inline errno_enotempty() = target_value(66, 39, 41)
-@inline errno_eloop() = target_value(62, 40, 114)
+@inline errno_enotempty() = errno_enotempty(program_system())
+@inline errno_enotempty(::MacOS) = 66
+@inline errno_enotempty(::Union{Linux,WebAssembly}) = 39
+@inline errno_enotempty(::Windows) = 41
+@inline errno_eloop() = errno_eloop(program_system())
+@inline errno_eloop(::MacOS) = 62
+@inline errno_eloop(::Union{Linux,WebAssembly}) = 40
+@inline errno_eloop(::Windows) = 114
 @device_override Base.Libc.errno() = unsafe_load(errno_pointer())
 @device_override Base.Libc.errno(e::Integer) = (unsafe_store!(errno_pointer(), Cint(e)); nothing)
 @device_override Base.Libc.getpid() = ccall(:getpid, Int32, ())
@@ -22,18 +31,38 @@ const E_NOENT, E_ACCES, E_EXIST, E_XDEV, E_NOTDIR, E_ISDIR, E_INVAL = 2, 13, 17,
 @device_override Base.Libc.strerror() = unsafe_string(ccall(:strerror, Cstring, (Cint,), unsafe_load(errno_pointer())))
 
 ## the calls of the system, one for each: what the C library has on macOS and Linux, and on Windows the wide function of it or of Windows (`windows.jl`). Where a function is different on a system than on the others, the difference
-## is here, so that the code that uses them is the same. (`target_windows()` is a constant while a program is compiled: the call for the other systems is not in a program for Windows, and the call for Windows is not in the others.)
+## is here, so that the code that uses them is the same. (`program_system() isa Windows` is a constant while a program is compiled: the call for the other systems is not in a program for Windows, and the call for Windows is not in the others.)
 
-sys_access(path::String, mode::Integer) = target_windows() ? win_access(path, mode == 1 ? 0 : mode) : ccall(:access, Cint, (Cstring, Cint), path, mode) # (`R_OK` 4, `W_OK` 2, `X_OK` 1: Windows has no mode for executing, and a file that is there is one, as libuv has it)
-sys_mkdir(path::String, mode::Integer) = target_windows() ? win_mkdir(path) : ccall(:mkdir, Cint, (Cstring, UInt16), path, UInt16(mode))
-sys_unlink(path::String) = target_windows() ? win_unlink(path) : ccall(:unlink, Cint, (Cstring,), path)
-sys_rmdir(path::String) = target_windows() ? win_rmdir(path) : ccall(:rmdir, Cint, (Cstring,), path)
-sys_rename(old::String, new::String) = target_windows() ? win_rename(old, new) : ccall(:rename, Cint, (Cstring, Cstring), old, new)
-sys_chmod(path::String, mode::Integer) = target_windows() ? win_chmod(path, mode) : ccall(:chmod, Cint, (Cstring, UInt32), path, UInt32(mode))
-sys_chdir(path::String) = target_windows() ? win_chdir(path) : ccall(:chdir, Cint, (Cstring,), path)
-sys_touch(path::String) = target_windows() ? win_touch(path) : GC.@preserve path ccall(:utimes, Cint, (Cstring, Ptr{Cvoid}), path, C_NULL) # (the times of the file are now)
-sys_setenv(name::String, value::String) = target_windows() ? windows_setenv(name, value) : ccall(:setenv, Cint, (Cstring, Cstring, Cint), name, value, 1)
-sys_unsetenv(name::String) = target_windows() ? windows_setenv(name, "") : ccall(:unsetenv, Cint, (Cstring,), name) # (on Windows a variable that is set to nothing is removed)
+sys_access(path::String, mode::Integer) = sys_access(program_system(), path, mode) # (`R_OK` 4, `W_OK` 2, `X_OK` 1: Windows has no mode for executing, and a file that is there is one, as libuv has it)
+sys_access(::Posix, path::String, mode::Integer) = ccall(:access, Cint, (Cstring, Cint), path, mode)
+sys_access(::Windows, path::String, mode::Integer) = win_access(path, mode == 1 ? 0 : mode)
+sys_mkdir(path::String, mode::Integer) = sys_mkdir(program_system(), path, mode)
+sys_mkdir(::Posix, path::String, mode::Integer) = ccall(:mkdir, Cint, (Cstring, UInt16), path, UInt16(mode))
+sys_mkdir(::Windows, path::String, mode::Integer) = win_mkdir(path)
+sys_unlink(path::String) = sys_unlink(program_system(), path)
+sys_unlink(::Posix, path::String) = ccall(:unlink, Cint, (Cstring,), path)
+sys_unlink(::Windows, path::String) = win_unlink(path)
+sys_rmdir(path::String) = sys_rmdir(program_system(), path)
+sys_rmdir(::Posix, path::String) = ccall(:rmdir, Cint, (Cstring,), path)
+sys_rmdir(::Windows, path::String) = win_rmdir(path)
+sys_rename(old::String, new::String) = sys_rename(program_system(), old, new)
+sys_rename(::Posix, old::String, new::String) = ccall(:rename, Cint, (Cstring, Cstring), old, new)
+sys_rename(::Windows, old::String, new::String) = win_rename(old, new)
+sys_chmod(path::String, mode::Integer) = sys_chmod(program_system(), path, mode)
+sys_chmod(::Posix, path::String, mode::Integer) = ccall(:chmod, Cint, (Cstring, UInt32), path, UInt32(mode))
+sys_chmod(::Windows, path::String, mode::Integer) = win_chmod(path, mode)
+sys_chdir(path::String) = sys_chdir(program_system(), path)
+sys_chdir(::Posix, path::String) = ccall(:chdir, Cint, (Cstring,), path)
+sys_chdir(::Windows, path::String) = win_chdir(path)
+sys_touch(path::String) = sys_touch(program_system(), path) # (the times of the file are now)
+sys_touch(::Posix, path::String) = GC.@preserve path ccall(:utimes, Cint, (Cstring, Ptr{Cvoid}), path, C_NULL)
+sys_touch(::Windows, path::String) = win_touch(path)
+sys_setenv(name::String, value::String) = sys_setenv(program_system(), name, value)
+sys_setenv(::Posix, name::String, value::String) = ccall(:setenv, Cint, (Cstring, Cstring, Cint), name, value, 1)
+sys_setenv(::Windows, name::String, value::String) = windows_setenv(name, value)
+sys_unsetenv(name::String) = sys_unsetenv(program_system(), name) # (on Windows a variable that is set to nothing is removed)
+sys_unsetenv(::Posix, name::String) = ccall(:unsetenv, Cint, (Cstring,), name)
+sys_unsetenv(::Windows, name::String) = windows_setenv(name, "")
 
 fs_error(what::AbstractString, path::AbstractString, code::Integer = unsafe_load(errno_pointer())) = throw(SystemError(string(what, "(", repr(path), ")"), Int(code)))
 
@@ -45,26 +74,26 @@ fs_error(what::AbstractString, path::AbstractString, code::Integer = unsafe_load
 @eval lstat_inode64(path, buf) = ccall($(QuoteNode(Symbol("lstat\$INODE64"))), Cint, (Cstring, Ptr{UInt8}), path, buf)
 stat_plain(path, buf) = ccall(:stat, Cint, (Cstring, Ptr{UInt8}), path, buf)
 lstat_plain(path, buf) = ccall(:lstat, Cint, (Cstring, Ptr{UInt8}), path, buf)
-@inline stat_call(path, buf) = target_macos() && target_arch() === :x86_64 ? stat_inode64(path, buf) : stat_plain(path, buf)
-@inline lstat_call(path, buf) = target_macos() && target_arch() === :x86_64 ? lstat_inode64(path, buf) : lstat_plain(path, buf)
+@inline stat_call(path, buf) = program_system() isa MacOS && program_arch() === :x86_64 ? stat_inode64(path, buf) : stat_plain(path, buf)
+@inline lstat_call(path, buf) = program_system() isa MacOS && program_arch() === :x86_64 ? lstat_inode64(path, buf) : lstat_plain(path, buf)
 
 @inline load_at(::Type{T}, buf::Vector{UInt8}, offset::Int) where {T} = GC.@preserve buf unsafe_load(Ptr{T}(pointer(buf) + offset))
 @inline time_at(buf::Vector{UInt8}, offset::Int) = Float64(load_at(Int64, buf, offset)) + 1e-9 * Float64(load_at(Int64, buf, offset + 8))
 
 function stat_struct(path::AbstractString, call)
     path = String(path)
-    target_windows() && return windows_stat_struct(path)
+    program_system() isa Windows && return windows_stat_struct(path)
     buf = zeros(UInt8, 256)
     r = GC.@preserve buf call(path, pointer(buf))
     if r != 0
         # (the code is the one of libuv, which is the negative of the number of the system)
         return Base.Filesystem.StatStruct(path, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0.0, 0.0, Int32(-unsafe_load(errno_pointer())))
     end
-    if target_macos()
+    if program_system() isa MacOS
         return Base.Filesystem.StatStruct(path, UInt(load_at(Int32, buf, 0) % UInt32), UInt(load_at(UInt64, buf, 8)), UInt(load_at(UInt16, buf, 4)), Int(load_at(UInt16, buf, 6)),
             UInt(load_at(UInt32, buf, 16)), UInt(load_at(UInt32, buf, 20)), UInt(load_at(Int32, buf, 24) % UInt32), load_at(Int64, buf, 96), Int64(load_at(Int32, buf, 112)),
             load_at(Int64, buf, 104), time_at(buf, 48), time_at(buf, 64), Int32(0))
-    elseif target_arch() === :aarch64
+    elseif program_arch() === :aarch64
         return Base.Filesystem.StatStruct(path, UInt(load_at(UInt64, buf, 0)), UInt(load_at(UInt64, buf, 8)), UInt(load_at(UInt32, buf, 16)), Int(load_at(UInt32, buf, 20)),
             UInt(load_at(UInt32, buf, 24)), UInt(load_at(UInt32, buf, 28)), UInt(load_at(UInt64, buf, 32)), load_at(Int64, buf, 48), Int64(load_at(Int32, buf, 56)),
             load_at(Int64, buf, 64), time_at(buf, 88), time_at(buf, 104), Int32(0))
@@ -110,17 +139,19 @@ end
 end
 
 # the names in a directory, sorted (not "." and ".."): `d_name` is at 21 on macOS, and at 19 on Linux
-@inline dirent_name_offset() = target_choice(21, 19)
+@inline dirent_name_offset() = dirent_name_offset(program_system())
+@inline dirent_name_offset(::MacOS) = 21
+@inline dirent_name_offset(::Union{Linux,WebAssembly}) = 19
 # (macOS on x86-64 has the functions that make the entries with 64-bit inode numbers, which the offset above is of, under other names, as it has `stat`)
 @eval opendir_inode64(dir) = ccall($(QuoteNode(Symbol("opendir\$INODE64"))), Ptr{Cvoid}, (Cstring,), dir)
 @eval readdir_inode64(handle) = ccall($(QuoteNode(Symbol("readdir\$INODE64"))), Ptr{UInt8}, (Ptr{Cvoid},), handle)
 opendir_plain(dir) = ccall(:opendir, Ptr{Cvoid}, (Cstring,), dir)
 readdir_plain(handle) = ccall(:readdir, Ptr{UInt8}, (Ptr{Cvoid},), handle)
-@inline opendir_call(dir) = target_macos() && target_arch() === :x86_64 ? opendir_inode64(dir) : opendir_plain(dir)
-@inline readdir_call(handle) = target_macos() && target_arch() === :x86_64 ? readdir_inode64(handle) : readdir_plain(handle)
+@inline opendir_call(dir) = program_system() isa MacOS && program_arch() === :x86_64 ? opendir_inode64(dir) : opendir_plain(dir)
+@inline readdir_call(handle) = program_system() isa MacOS && program_arch() === :x86_64 ? readdir_inode64(handle) : readdir_plain(handle)
 @device_override function Base.readdir(dir::AbstractString; join::Bool = false, sort::Bool = true)
     dir = String(dir)
-    if target_windows()
+    if program_system() isa Windows
         names = windows_readdir_names(dir)
         entries = join ? String[joinpath(dir, name) for name in names] : names
         sort && sort!(entries)
@@ -248,7 +279,7 @@ end
 end
 
 @device_override function Base.pwd()
-    target_windows() && return windows_pwd()
+    program_system() isa Windows && return windows_pwd()
     buffer = zeros(UInt8, 4096)
     p = GC.@preserve buffer ccall(:getcwd, Ptr{UInt8}, (Ptr{UInt8}, Csize_t), pointer(buffer), 4096)
     p == C_NULL && fs_error("pwd", "")
@@ -272,7 +303,7 @@ end
 
 # the name of the computer
 @device_override function Base.gethostname()
-    target_windows() && return windows_hostname()
+    program_system() isa Windows && return windows_hostname()
     buffer = zeros(UInt8, 256)
     status = GC.@preserve buffer ccall(:gethostname, Cint, (Ptr{UInt8}, Csize_t), pointer(buffer), 255)
     status == 0 || fs_error("gethostname", "")
@@ -281,7 +312,7 @@ end
 
 @device_override function Base.realpath(path::AbstractString)
     path = String(path)
-    target_windows() && return windows_realpath(path)
+    program_system() isa Windows && return windows_realpath(path)
     p = ccall(:realpath, Ptr{UInt8}, (Cstring, Ptr{UInt8}), path, C_NULL)
     p == C_NULL && fs_error("realpath", path)
     s = unsafe_string(p)
@@ -291,12 +322,12 @@ end
 
 ## where things are, and temporary files
 
-@device_override Base.homedir() = target_windows() ? (h = get(ENV, "USERPROFILE", ""); isempty(h) ? "C:\\" : h) : (h = get(ENV, "HOME", ""); isempty(h) ? "/" : h)
-@device_override Base.tempdir() = target_windows() ? windows_tempdir() : (t = get(ENV, "TMPDIR", ""); isempty(t) ? "/tmp" : (endswith(t, "/") && length(t) > 1 ? t[1:end-1] : t))
+@device_override Base.homedir() = program_system() isa Windows ? (h = get(ENV, "USERPROFILE", ""); isempty(h) ? "C:\\" : h) : (h = get(ENV, "HOME", ""); isempty(h) ? "/" : h)
+@device_override Base.tempdir() = program_system() isa Windows ? windows_tempdir() : (t = get(ENV, "TMPDIR", ""); isempty(t) ? "/tmp" : (endswith(t, "/") && length(t) > 1 ? t[1:end-1] : t))
 
 # (a name that does not exist, made as `mkstemp` makes one)
 @device_override function Base.tempname(parent::AbstractString = tempdir(); max_tries::Int = 100, cleanup::Bool = true)
-    target_windows() && return windows_tempname(String(parent))
+    program_system() isa Windows && return windows_tempname(String(parent))
     template = string(joinpath(String(parent), "jl_"), "XXXXXX")
     fd = GC.@preserve template ccall(:mkstemp, Cint, (Ptr{UInt8},), pointer(template))
     fd < 0 && fs_error("tempname", template)
@@ -305,7 +336,7 @@ end
     return template
 end
 @device_override function Base.mktemp(parent::AbstractString = tempdir(); cleanup::Bool = true)
-    target_windows() && return windows_mktemp(String(parent))
+    program_system() isa Windows && return windows_mktemp(String(parent))
     template = Vector{UInt8}(string(joinpath(String(parent), "jl_"), "XXXXXX\0"))
     fd = GC.@preserve template ccall(:mkstemp, Cint, (Ptr{UInt8},), pointer(template))
     fd < 0 && fs_error("mktemp", String(copy(template)))
@@ -323,7 +354,7 @@ end
     end
 end
 @device_override function Base.mktempdir(parent::AbstractString = tempdir(); prefix::AbstractString = "jl_", cleanup::Bool = true)
-    target_windows() && return windows_mktempdir(String(parent), String(prefix))
+    program_system() isa Windows && return windows_mktempdir(String(parent), String(prefix))
     template = Vector{UInt8}(string(joinpath(String(parent), String(prefix)), "XXXXXX\0"))
     p = GC.@preserve template ccall(:mkdtemp, Ptr{UInt8}, (Ptr{UInt8},), pointer(template))
     p == C_NULL && fs_error("mktempdir", String(copy(template)))
@@ -352,24 +383,24 @@ end
 
 # Reading: Base has these (`getindex`, `get`, `haskey` of `ENV` are made of them) for the host's system when it is compiled, and on a Windows host they call functions of Windows by the names that the program does not have
 @device_override function Base.access_env(onError::Function, var::AbstractString)
-    if target_windows()
+    if program_system() isa Windows
         value = windows_getenv(var)
         return value === nothing ? onError(var) : value
     end
     val = ccall(:getenv, Cstring, (Cstring,), var)
     return val == C_NULL ? onError(var) : unsafe_string(val)
 end
-@device_override Base._hasenv(s::AbstractString) = target_windows() ? windows_getenv(s) !== nothing : ccall(:getenv, Cstring, (Cstring,), s) != C_NULL
+@device_override Base._hasenv(s::AbstractString) = program_system() isa Windows ? windows_getenv(s) !== nothing : ccall(:getenv, Cstring, (Cstring,), s) != C_NULL
 
 # Going through the environment: the entries are `NAME=value`, in the array that the C library keeps (on Windows a block that Windows keeps, and the names are in upper case, as Julia has them there). Base has this for the host's system
 # when it is compiled, and what it calls is not what the target has.
 function environ_entries()
-    target_macos() && return unsafe_load(ccall(:_NSGetEnviron, Ptr{Ptr{Ptr{UInt8}}}, ()))
-    target_wasm() && return Ptr{Ptr{UInt8}}(1)
+    program_system() isa MacOS && return unsafe_load(ccall(:_NSGetEnviron, Ptr{Ptr{Ptr{UInt8}}}, ()))
+    program_system() isa WebAssembly && return Ptr{Ptr{UInt8}}(1)
     return unsafe_load(cglobal(:environ, Ptr{Ptr{UInt8}}))
 end
 @device_override function Base.iterate(::Base.EnvDict, i = 0)
-    if target_windows()
+    if program_system() isa Windows
         # (`i` is where the next entry is in the block; the name of a hidden variable, `=C:=...`, starts with `=`)
         while true
             found = windows_environ_entry(i)
@@ -381,10 +412,10 @@ end
         end
     end
     # (a module for WebAssembly asks the host for the entries, one at a time)
-    entries = target_wasm() ? Ptr{Ptr{UInt8}}(1) : environ_entries()
+    entries = program_system() isa WebAssembly ? Ptr{Ptr{UInt8}}(1) : environ_entries()
     entries == C_NULL && error("Failed to resolve `environ`.")
     while true
-        entry = target_wasm() ? (@symbolcall environ_at(i::Int64)::Ptr{UInt8}) : unsafe_load(entries, i + 1)
+        entry = program_system() isa WebAssembly ? (@symbolcall environ_at(i::Int64)::Ptr{UInt8}) : unsafe_load(entries, i + 1)
         entry == C_NULL && return nothing
         text = unsafe_string(Ptr{UInt8}(entry))
         i += 1

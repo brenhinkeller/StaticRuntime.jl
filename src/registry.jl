@@ -1,5 +1,5 @@
 # What is registered: the one place that the packages that are compiled say things to the compiler in, with
-# `add_dispatch_candidates!`, `@assume` and `@assume_field`.
+# `add_dispatch_candidates!`, `@assume`, `@assume_field` and `register_regex!`.
 #
 # The registrations of a process are one value, `REGISTRY`, and they only grow: a type that is registered stays, and a
 # statement of a type that is made again replaces the one before it. The `version` of the registry is a hash of what is
@@ -28,10 +28,11 @@ mutable struct Registry
     embedded::Set{SlotKey}              # `@assume_field_embedded`: the slots that hold only what the objects that are embedded hold
     replacements::Dict{Symbol,Dict{Any,Any}} # the functions that a target does not have, and what a program for it calls in their place (`replace_on_target!`): by where, a system (`:wasm`), `:cross` (any other target than the host's) or `:replace` (`libraries = :replace`)
     replacement_hash::UInt              # the sum of the hashes of the replacements, kept as they are added and taken away (the registry has hundreds, registered one at a time: its version is not made of all of them each time)
+    regexes::Dict{Tuple{String,UInt32},Any} # `register_regex!`: (pattern, options) => the program of it (`RegexProgram`, in overrides/regex_replace.jl)
     noted::Dict{Any,Vector{Type}}       # the types that the program is said to have, by kind: `add_callback!` (the kind is the type of the value that is called with, the types those of the functions, see closures.jl) and `add_noted_types!` (a kind that is a `Symbol`, see noted.jl)
     version::Int                        # a hash of all of the above: see `registry_version`
 end
-Registry() = Registry(Type[], Type[], Any[], Tuple{Any,Any}[], Dict{SlotKey,Any}(), Set{SlotKey}(), Dict{Symbol,Dict{Any,Any}}(), UInt(0), Dict{Any,Vector{Type}}(), 0)
+Registry() = Registry(Type[], Type[], Any[], Tuple{Any,Any}[], Dict{SlotKey,Any}(), Set{SlotKey}(), Dict{Symbol,Dict{Any,Any}}(), UInt(0), Dict{Tuple{String,UInt32},Any}(), Dict{Any,Vector{Type}}(), 0)
 
 const REGISTRY = Registry()
 
@@ -46,8 +47,9 @@ function registry_version(r::Registry)
     for ((kind, S, name), T) in r.fields; h += hash(type_hash(T), hash(type_hash(S), hash(name, hash(kind, UInt(5))))); end
     for (kind, S, name) in r.embedded; h += hash(type_hash(S), hash(name, hash(kind, UInt(6)))); end
     for (kind, types) in r.noted, T in types; h += hash(type_hash(T), hash(kind_hash(kind), UInt(7))); end
+    for (pattern, options) in keys(r.regexes); h += hash(pattern, hash(options, UInt(9))); end # (the program of a pattern is made of it)
     h += r.replacement_hash
-    return hash(length(r.show) + length(r.family) + length(r.deepcopy) + length(r.returns) + length(r.fields) + length(r.embedded) + sum(length, values(r.noted); init = 0) + sum(length, values(r.replacements); init = 0), h) % Int
+    return hash(length(r.show) + length(r.family) + length(r.deepcopy) + length(r.returns) + length(r.fields) + length(r.embedded) + sum(length, values(r.noted); init = 0) + sum(length, values(r.replacements); init = 0) + length(r.regexes), h) % Int
 end
 
 # (adds `x` to the list, if it is not there: and says whether it was added)
@@ -126,6 +128,12 @@ function register_noted!(@nospecialize(kind), T::Type)
 end
 register_callback!(V::Type, F::Type) = register_noted!(V, F)
 
+function register_regex_program!(key::Tuple{String,UInt32}, program)
+    REGISTRY.regexes[key] = program
+    REGISTRY.version = registry_version(REGISTRY)
+    return nothing
+end
+
 function register_embedded!(key::SlotKey)
     key in REGISTRY.embedded && return false
     push!(REGISTRY.embedded, key)
@@ -149,6 +157,7 @@ struct Registered
     embedded::Set{SlotKey}
     replacements::Dict{Symbol,Dict{Any,Any}}
     noted::Dict{Any,Vector{Type}}
+    regexes::Dict{Tuple{String,UInt32},Any}
 end
 
 function Registered(r::Registry = REGISTRY)
@@ -157,7 +166,8 @@ function Registered(r::Registry = REGISTRY)
         unique!(copy(r.show)),
         copy(r.family), copy(r.returns), copy(r.fields), copy(r.embedded),
         Dict{Symbol,Dict{Any,Any}}(k => copy(v) for (k, v) in r.replacements),
-        Dict{Any,Vector{Type}}(k => copy(v) for (k, v) in r.noted)
+        Dict{Any,Vector{Type}}(k => copy(v) for (k, v) in r.noted),
+        copy(r.regexes)
     )
 end
 

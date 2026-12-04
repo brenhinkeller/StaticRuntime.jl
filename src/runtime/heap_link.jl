@@ -259,13 +259,11 @@ function stack_functions_ir(system::Symbol)
         }"""
 end
 
-# (the systems that the heap has the code for when it is compiled: for any other, a Windows host too, the functions of the system are those of the target, which replace the host's, see below)
-const HOST_SYSTEM = Sys.isapple() ? :macos : Sys.islinux() ? :linux : :other
-
 # a program for another system than the host's: the functions of the heap that ask the system for the stack are the ones of that system
-function replace_stack_functions!(heap::LLVM.Module)
-    system = target_system()
-    system === HOST_SYSTEM && return
+function replace_stack_functions!(heap::LLVM.Module, target::System)
+    system = system_symbol(target)
+    # (the heap has the code of the system that it is compiled on for macOS and Linux; for any other target, and on a Windows host, the functions are those of `stack_functions_ir`)
+    system === host_system_symbol() && system in (:macos, :linux) && return
     link_ir!(heap, stack_functions_ir(system))
     fns = LLVM.functions(heap)
     for (prefix, new) in (("julia_stack_base_", "static_stack_base"), ("julia_stack_size_", "static_stack_size"))
@@ -348,12 +346,12 @@ function define_gc_stress!(mod::LLVM.Module, interval::Integer)
 end
 
 # Define `static_alloc` (the allocation of the shim), if the code needs it; whether it did
-function link_heap!(mod::LLVM.Module; gc = false, finalizers = true)
+function link_heap!(mod::LLVM.Module; gc = false, finalizers = true, system::System = host_system())
     fns = LLVM.functions(mod)
     haskey(fns, "static_alloc") && LLVM.isdeclaration(fns["static_alloc"]) || return false
     collect_garbage = gc !== false
     if collect_garbage
-        target_system() in (:macos, :linux, :windows, :wasm) || throw(ArgumentError("the garbage collector is not available on this system (use `gc = false`)"))
+        system_symbol(system) in (:macos, :linux, :windows, :wasm) || throw(ArgumentError("the garbage collector is not available on this system (use `gc = false`)"))
         run!(GlobalDCEPass(), mod) # (the roots refer to the objects, which would keep those that the code does not use)
         define_gc_roots!(mod)
         define_gc_stress!(mod, !(gc isa Bool) && gc isa Integer && gc > 0 ? gc : 0) # (`true` is an `Integer` too)
@@ -367,7 +365,7 @@ function link_heap!(mod::LLVM.Module; gc = false, finalizers = true)
             end
         end
     end
-    link_ir!(mod, heap_ir(collect_garbage, finalizers); adjust! = heap -> collect_garbage && replace_stack_functions!(heap))
+    link_ir!(mod, heap_ir(collect_garbage, finalizers); adjust! = heap -> collect_garbage && replace_stack_functions!(heap, system))
     return true
 end
 

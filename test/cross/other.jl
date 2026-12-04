@@ -102,15 +102,9 @@ end
     # the errors of Windows, as `errno`: the numbers of the C library of Windows (`ENOTEMPTY` is 41, and the numbers of the other systems are not)
     @test SR.windows_errno(UInt32(2)) == 2 && SR.windows_errno(UInt32(3)) == 2 && SR.windows_errno(UInt32(5)) == 13 && SR.windows_errno(UInt32(183)) == 17 && SR.windows_errno(UInt32(80)) == 17
     @test SR.windows_errno(UInt32(17)) == 18 && SR.windows_errno(UInt32(267)) == 20 && SR.windows_errno(UInt32(123)) == 22 && SR.windows_errno(UInt32(112)) == 28 && SR.windows_errno(UInt32(99999)) == 5
-    SR.Runtime.with_target(:windows, :x86_64) do
-        @test SR.windows_errno(UInt32(145)) == 41 && SR.errno_enotempty() == 41 && SR.errno_eloop() == 114
-    end
-    SR.Runtime.with_target(:linux, :x86_64) do
-        @test SR.errno_enotempty() == 39 && SR.errno_eloop() == 40
-    end
-    SR.Runtime.with_target(:macos, :aarch64) do
-        @test SR.errno_enotempty() == 66 && SR.errno_eloop() == 62
-    end
+    @test SR.windows_errno(UInt32(145)) == SR.errno_enotempty(SR.Windows()) == 41 && SR.errno_eloop(SR.Windows()) == 114
+    @test SR.errno_enotempty(SR.Linux()) == 39 && SR.errno_eloop(SR.Linux()) == 40
+    @test SR.errno_enotempty(SR.MacOS()) == 66 && SR.errno_eloop(SR.MacOS()) == 62
     # `struct _stat64`, as the C library of Windows has it (the offsets are those of its header)
     buf = zeros(UInt8, 64)
     put(T, offset, x) = GC.@preserve buf unsafe_store!(Ptr{T}(pointer(buf) + offset), x)
@@ -168,7 +162,7 @@ end
     end
 end
 
-# What is for Windows is not in a program for another system: `target_windows()` is a constant while a program is compiled, so the code for Windows is not looked at for the others (and what it calls is not declared). The programs
+# What is for Windows is not in a program for another system: `program_system()` is a constant while a program is compiled, so the code for Windows is not looked at for the others (and what it calls is not declared). The programs
 # that use files, directories, the environment, time and the system (the functions that have code for Windows) are made for each of the other systems, and the IR has no name of Windows: its functions, the wide functions of its C library,
 # and the code of `src/overrides/windows.jl`.
 @testset "Nothing of Windows in a program for another system" begin

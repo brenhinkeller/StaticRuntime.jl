@@ -115,11 +115,11 @@ function CC.abstract_call_known(interp::OverridesInterpreter, f::typeof(known_ob
     return julia_call(interp, f, arginfo, si, vtypes, sv, max_methods)
 end
 
-# (in the code before it is optimized: the constant that a call of `object_for` or `known_object_keys` gives, which the
+# (in the code before it is optimized: the constant that a call of `object_for`, `known_object_keys` or `per_program` gives, which the
 # statement is, or `nothing`. The calls of `setindex!` and `notify` that are made for an object are replaced as the
 # others that are: see redirect.jl)
 function keyed_replacement(c::Compilation, @nospecialize(called), call::Expr, @nospecialize(info), @nospecialize(t))
-    (called === object_for || called === known_object_keys) || return nothing
+    (called === object_for || called === known_object_keys || called === per_program) || return nothing
     return t isa CC.Const ? QuoteNode(t.val) : nothing
 end
 

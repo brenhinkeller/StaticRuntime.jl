@@ -1,5 +1,5 @@
 # What a program for Windows does differently from one for macOS or Linux, for files, directories, the environment and the small calls of the system: the functions that the overrides of `filesystem.jl`, `io.jl` and
-# `system.jl` call when the program is made for Windows (`if target_windows()`, a constant when the program is compiled, so the other branch is not in the program).
+# `system.jl` call when the program is made for Windows (`if program_system() isa Windows`, a constant when the program is compiled, so the other branch is not in the program).
 #
 # * Paths are UTF-8 in Julia, and what the C library of Windows takes by default is the code page of the system, so the functions of it that take a path are the wide ones (`_wfopen`, `_wopen`, `_wstat64`, `_wmkdir`, ...), given
 #   UTF-16 (`wide_cstring`, and `narrow_string` for what they give).
@@ -91,7 +91,7 @@ function windows_errno(code::UInt32)
     code == 5 || code == 19 || code == 32 || code == 33 ? E_ACCES : # (access denied, write protected, in use by another process, locked)
     code == 80 || code == 183 ? E_EXIST : # (exists)
     code == 17 ? E_XDEV :
-    code == 145 ? errno_enotempty() :
+    code == 145 ? errno_enotempty(Windows()) :
     code == 267 ? E_NOTDIR :
     code == 87 || code == 123 || code == 161 ? E_INVAL : # (a parameter, a name or a path that is not valid)
     code == 4 ? 24 : # (too many open files: `EMFILE`)

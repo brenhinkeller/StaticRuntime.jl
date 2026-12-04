@@ -76,11 +76,11 @@ Base.iswritable(::StaticIO{S}) where {S} = S !== :stdin
 # to anything (https://no-color.org). It is asked when the program runs, each time (a descriptor can be redirected to a file, or a terminal, before). A program for WebAssembly has none: the host has no terminal to ask.
 stream_has_color(fd::Int32) = false # (what the Julia that compiles says: it does not ask a terminal of its own, which is not the program's)
 @device_override function stream_has_color(fd::Int32)
-    target_wasm() && return false
+    program_system() isa WebAssembly && return false
     isempty(get(ENV, "NO_COLOR", "")) || return false
-    tty = target_windows() ? win_isatty(fd) : (@symbolcall isatty(fd::Int32)::Int32)
+    tty = program_system() isa Windows ? win_isatty(fd) : (@symbolcall isatty(fd::Int32)::Int32)
     tty == 0 && return false
-    return target_windows() || get(ENV, "TERM", "") != "dumb" # (`TERM` is not set on Windows, whose terminals take the codes)
+    return program_system() isa Windows || get(ENV, "TERM", "") != "dumb" # (`TERM` is not set on Windows, whose terminals take the codes)
 end
 
 # `get(io, :color, false)`, which `printstyled`, `showerror` and `show` of the types that have colors ask: the standard output and error say what `stream_has_color` does (the standard input is not written to)
@@ -152,7 +152,7 @@ using StaticTools: fopen, fclose, ftell, fseek, frewind, SEEK_SET, SEEK_CUR, SEE
 # A `String` is terminated by a NUL, as C wants it, and a `SubString` is not
 function open_file(path::AbstractString, mode::AbstractString)
     path, mode = String(path), String(mode)
-    target_windows() && return windows_open_file(path, mode)
+    program_system() isa Windows && return windows_open_file(path, mode)
     fp = GC.@preserve path mode fopen(pointer(path), pointer(mode))
     fp == C_NULL && throw(ErrorException(string("could not open file ", path)))
     return StaticFile(fp)
@@ -170,9 +170,16 @@ calling `f(io)`.
 @device_override Base.open(path::AbstractString, mode::AbstractString) = open_file(path, mode)
 
 # the flags of `open` of each system (the access is `O_RDONLY` 0, `O_WRONLY` 1 or `O_RDWR` 2)
-@inline o_append() = target_value(Cint(0x8), Cint(0x400), Cint(0x8))
-@inline o_creat() = target_value(Cint(0x200), Cint(0x40), Cint(0x100))
-@inline o_trunc() = target_value(Cint(0x400), Cint(0x200), Cint(0x200))
+@inline o_append() = o_append(program_system())
+@inline o_append(::Union{MacOS,Windows}) = Cint(0x8)
+@inline o_append(::Union{Linux,WebAssembly}) = Cint(0x400)
+@inline o_creat() = o_creat(program_system())
+@inline o_creat(::MacOS) = Cint(0x200)
+@inline o_creat(::Union{Linux,WebAssembly}) = Cint(0x40)
+@inline o_creat(::Windows) = Cint(0x100)
+@inline o_trunc() = o_trunc(program_system())
+@inline o_trunc(::MacOS) = Cint(0x400)
+@inline o_trunc(::Union{Linux,WebAssembly,Windows}) = Cint(0x200)
 
 # The file as Base opens it: the flags are those that Base works out from the keywords (`Base.open_flags`), as `open` of the
 # system takes them, and the stream is made from the descriptor with the mode that its access is (what is there is not
@@ -182,7 +189,7 @@ function open_file_with_flags(path::AbstractString, read::Bool, write::Bool, cre
     access = read && write ? Cint(2) : write ? Cint(1) : Cint(0)
     flags = access | (create ? o_creat() : Cint(0)) | (truncate ? o_trunc() : Cint(0)) | (append ? o_append() : Cint(0))
     mode = append ? (read ? "a+" : "a") : read && write ? "r+" : write ? "w" : "r"
-    target_windows() && return windows_open_file_with_flags(path, flags, mode)
+    program_system() isa Windows && return windows_open_file_with_flags(path, flags, mode)
     fd = GC.@preserve path ccall(:open, Cint, (Cstring, Cint, Cuint...), path, flags, Cuint(0o666))
     fd < 0 && throw(ErrorException(string("could not open file ", path)))
     fp = GC.@preserve mode ccall(:fdopen, Ptr{FILE}, (Cint, Cstring), fd, mode)
@@ -216,8 +223,8 @@ Base.iswritable(f::StaticFile) = isopen(f)
 ## Position
 
 # (the offsets are 64 bits: `ftell` and `fseek` of Windows's C library take a `long`, which is 32 bits there, and have others for these)
-@inline file_tell(fp::Ptr{FILE}) = target_windows() ? (@symbolcall _ftelli64(fp::Ptr{FILE})::Int64) : Int64(ftell(fp))
-@inline file_seek(fp::Ptr{FILE}, offset::Int64, whence) = target_windows() ? (@symbolcall _fseeki64(fp::Ptr{FILE}, offset::Int64, Int32(whence)::Int32)::Int32) : Int32(fseek(fp, offset, whence))
+@inline file_tell(fp::Ptr{FILE}) = program_system() isa Windows ? (@symbolcall _ftelli64(fp::Ptr{FILE})::Int64) : Int64(ftell(fp))
+@inline file_seek(fp::Ptr{FILE}, offset::Int64, whence) = program_system() isa Windows ? (@symbolcall _fseeki64(fp::Ptr{FILE}, offset::Int64, Int32(whence)::Int32)::Int32) : Int32(fseek(fp, offset, whence))
 
 Base.position(f::StaticFile) = Int(file_tell(filepointer(f)))
 
@@ -233,8 +240,8 @@ Base.skip(f::StaticFile, n::Integer) = (file_seek(filepointer(f), Int64(n), SEEK
 function Base.truncate(f::StaticFile, n::Integer)
     fp = filepointer(f)
     @symbolcall fflush(fp::Ptr{FILE})::Int32
-    fd = target_windows() ? (@symbolcall _fileno(fp::Ptr{FILE})::Int32) : (@symbolcall fileno(fp::Ptr{FILE})::Int32)
-    status = target_windows() ? Cint(@symbolcall _chsize_s(fd::Int32, Int64(n)::Int64)::Int32) : Cint(@symbolcall ftruncate(fd::Int32, Int64(n)::Int64)::Int32)
+    fd = program_system() isa Windows ? (@symbolcall _fileno(fp::Ptr{FILE})::Int32) : (@symbolcall fileno(fp::Ptr{FILE})::Int32)
+    status = program_system() isa Windows ? Cint(@symbolcall _chsize_s(fd::Int32, Int64(n)::Int64)::Int32) : Cint(@symbolcall ftruncate(fd::Int32, Int64(n)::Int64)::Int32)
     status == 0 || throw(SystemError("truncate", Int(unsafe_load(errno_pointer()))))
     return f
 end

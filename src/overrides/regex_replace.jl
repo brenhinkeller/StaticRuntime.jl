@@ -33,24 +33,41 @@ struct RegexProgram
     word::Vector{UInt32}       # for `\b` and `\B`: the code points of `\w`, as ranges (first, last, first, last, ...), in order
 end
 
-# The programs that the compiling has made, by the pattern and the options of the `Regex`, and the list that an address of a program is the number in
-const REGEX_INDEX = Dict{Tuple{String,UInt32},Int}()
-const REGEX_PROGRAMS = RegexProgram[]
+# The programs of the patterns that a program has, by the pattern and the options of the `Regex`, and the list that an address of a program is the number in: an object of the program (see `per_program`). It has those
+# that are registered when the compilation starts, and the compiling adds those of the `Regex`es that are constants of the program.
+struct RegexTable
+    index::Dict{Tuple{String,UInt32},Int}
+    programs::Vector{RegexProgram}
+end
+regex_table() = per_program(RegexTable, RegexTable)
+
+function add_regex!(table::RegexTable, key::Tuple{String,UInt32}, program)
+    haskey(table.index, key) && return nothing
+    push!(table.programs, program)
+    table.index[key] = length(table.programs)
+    return nothing
+end
+
+function new_program_object(::Type{RegexTable}, c)
+    table = RegexTable(Dict{Tuple{String,UInt32},Int}(), RegexProgram[])
+    for key in sort!(collect(keys(c.registered.regexes))) # (in the order of the patterns: the program is the same however they were registered)
+        add_regex!(table, key, c.registered.regexes[key])
+    end
+    return table
+end
 
 """
-    register_regex!(pattern, options = Base.DEFAULT_COMPILER_OPTS) -> Int
+    register_regex!(pattern, options = Base.DEFAULT_COMPILER_OPTS)
 
-Make the program of a pattern for `libraries = :replace`, if it is not made (the compiling does this for the `Regex`es that are constants of a program). It needs the extension for
-Automa (`using Automa`), and throws an `ArgumentError` for a pattern that it does not accept.
+Register a pattern for the programs that are made with `libraries = :replace`, for a `Regex` that the program makes when it runs: the programs of the `Regex`es that are constants of a program are made when it is
+compiled, without this. It needs the extension for Automa (`using Automa`), and throws an `ArgumentError` for a pattern that it does not accept. What it returns is the program of the pattern.
 """
 function register_regex!(pattern::AbstractString, options::Integer = Base.DEFAULT_COMPILER_OPTS)
     key = (String(pattern), UInt32(options))
-    index = get(REGEX_INDEX, key, 0)
-    index != 0 && return index
+    haskey(REGISTRY.regexes, key) && return REGISTRY.regexes[key]::RegexProgram
     program = build_regex_program(key[1], key[2])::RegexProgram
-    push!(REGEX_PROGRAMS, program)
-    REGEX_INDEX[key] = length(REGEX_PROGRAMS)
-    return length(REGEX_PROGRAMS)
+    register_regex_program!(key, program)
+    return program
 end
 
 # (the extension has the method for a `String` and a `UInt32`)
@@ -60,10 +77,10 @@ build_regex_program(pattern, options) =
 ## What replaces the functions of `Base.PCRE`
 
 # the address of a program is its number in the list (`compile`), and what has it is a `Regex` that is a field of a program
-regex_program(re::Ptr{Cvoid}) = @inbounds REGEX_PROGRAMS[Int(UInt(re))]
+regex_program(re::Ptr{Cvoid}) = @inbounds regex_table().programs[Int(UInt(re))]
 
 function replaced_pcre_compile(pattern::AbstractString, options::Integer)
-    index = get(REGEX_INDEX, (String(pattern), UInt32(options)), 0)
+    index = get(regex_table().index, (String(pattern), UInt32(options)), 0)
     index == 0 && error("Regex made when the program runs is not supported with `libraries = :replace`: only the patterns that are in the program when it is compiled")
     return Ptr{Cvoid}(UInt(index))
 end
@@ -73,8 +90,9 @@ replaced_pcre_free_re(re::Ptr{Cvoid}) = nothing
 replaced_pcre_get_local_match_context() = Ptr{Cvoid}(0)
 
 # the match data: the number of pairs of offsets, the pairs of the match, and the pairs that the matcher works on (as many again)
-function replaced_pcre_create_match_data(re::Ptr{Cvoid})
-    pairs = regex_program(re).ngroups + 1
+replaced_pcre_create_match_data(re::Ptr{Cvoid}) = create_match_data(regex_program(re))
+function create_match_data(program::RegexProgram)
+    pairs = program.ngroups + 1
     data = Ptr{Csize_t}(malloc(8 * (1 + 4 * pairs)))
     data == C_NULL && error("PCRE error: could not allocate memory")
     unsafe_store!(data, Csize_t(pairs), 1)
@@ -116,9 +134,10 @@ function replaced_pcre_substring_length_bynumber(match_data::Ptr{Cvoid}, number)
 end
 
 # the match of the program at `subject`, from the offset (in bytes, from 0): `true` if there is one, and the offsets in the match data
-function replaced_pcre_exec(re::Ptr{Cvoid}, subject, offset, options, match_data::Ptr{Cvoid})
+replaced_pcre_exec(re::Ptr{Cvoid}, subject, offset, options, match_data::Ptr{Cvoid}) = exec_program(regex_program(re), subject, offset, options, match_data)
+function exec_program(program::RegexProgram, subject, offset, options, match_data::Ptr{Cvoid})
     s = subject isa String ? subject : String(subject)
-    return regex_match!(regex_program(re), s, Int(offset), UInt32(options), Ptr{Csize_t}(match_data))
+    return regex_match!(program, s, Int(offset), UInt32(options), Ptr{Csize_t}(match_data))
 end
 
 function replaced_pcre_exec_r(re::Ptr{Cvoid}, subject, offset, options)

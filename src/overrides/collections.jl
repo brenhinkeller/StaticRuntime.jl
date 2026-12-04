@@ -109,7 +109,7 @@ end
 # `eltype(Tuple{String,String,Int,Int})` (what `eltype` of a `NamedTuple`, and so of the `pairs` of one, is) is
 # `Base._compute_eltype`: the join of the types that the tuple has, which Julia finds by running the loop when it is
 # inferred (the function is marked as one that is always the same). With the number of types that we split a union in
-# (see `SPLIT_LIMIT`) inference does not run it, but follows it, and what it finds is not what the loop gives:
+# (see `split_limit`) inference does not run it, but follows it, and what it finds is not what the loop gives:
 # `Union{Type{String},Type{Union{}}}` for `Tuple{String,String,Int,Int}`, where Julia has `Any`, so that a `Pairs` that
 # was made with it had a type that no value has, and the code after it was taken to be unreachable. The answer is a fact
 # about the type, so it is given as it is found when compiling, for the type that the tuple is of.

@@ -5,8 +5,8 @@
 # The functions have names of their own so that they run, and are tested, on any host; they are what Base's are only where the host is Windows (the other hosts' Base is the same code).
 
 # (`\` is one too for a program for Windows, as in Base there)
-posix_isseparator(c::Char) = c === '/' || (target_windows() && c === '\\')
-posix_isseparator(c::UInt8) = c === UInt8('/') || (target_windows() && c === UInt8('\\'))
+posix_isseparator(c::Char) = c === '/' || (program_system() isa Windows && c === '\\')
+posix_isseparator(c::UInt8) = c === UInt8('/') || (program_system() isa Windows && c === UInt8('\\'))
 
 # (a letter, and `:`, and a separator: `C:/` and `C:\` start an absolute path of Windows)
 function posix_isabspath(path::String)

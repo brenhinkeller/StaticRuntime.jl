@@ -541,10 +541,10 @@ end
 
 # The symbols that a program may leave to the C library: the functions that `ccall` by name resolves to it
 # (`Runtime.LIBC_FUNCTIONS`), and the ones that the runtime and the files call
-const LIBC_SYMBOLS = union(Runtime.LIBC_FUNCTIONS, ["printf", "fprintf", "sigsetjmp", "siglongjmp", "fopen", "fclose", "fgetc", "ungetc", "fseek", "ftell", "getc", "putc",
+const LIBC_SYMBOLS = Tuple(union(Runtime.LIBC_FUNCTIONS, ["printf", "fprintf", "sigsetjmp", "siglongjmp", "fopen", "fclose", "fgetc", "ungetc", "fseek", "ftell", "getc", "putc",
                                                     "__stdoutp", "__stderrp", "__stdinp", "stdout", "stderr", "stdin",
                                                     # (the universal C library of Windows has its streams and `printf` as these)
-                                                    "__acrt_iob_func", "__iob_func", "__stdio_common_vfprintf"])
+                                                    "__acrt_iob_func", "__iob_func", "__stdio_common_vfprintf"]))
 
 """
     undefined_symbols(f, types; allow = LIBC_SYMBOLS) -> Vector{String}
@@ -577,9 +577,9 @@ end
 # `undefined_symbols` of the zero-argument `f` wrapped as an executable entry point
 undefined_symbols(f; kwargs...) = undefined_symbols(make_main(f), (Int, Ptr{Ptr{UInt8}}); kwargs...)
 
-const ALLOCATORS = Set(["gpu_gc_pool_alloc", "julia.gc_alloc_bytes", "jl_alloc_genericmemory_unchecked",
+const ALLOCATORS = ("gpu_gc_pool_alloc", "julia.gc_alloc_bytes", "jl_alloc_genericmemory_unchecked",
                         "ijl_alloc_string", "ijl_box_int64", "ijl_box_uint64", "ijl_box_int32", "ijl_box_uint32", "ijl_box_char",
-                        "ijl_box_int8", "ijl_box_uint8", "ijl_box_int16", "ijl_box_uint16", "ijl_box_float32", "ijl_box_float64"])
+                        "ijl_box_int8", "ijl_box_uint8", "ijl_box_int16", "ijl_box_uint16", "ijl_box_float32", "ijl_box_float64",)
 
 """
     allocation_sites(f, types) -> Int
