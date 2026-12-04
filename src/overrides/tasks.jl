@@ -12,6 +12,8 @@
 #
 # * the tasks run when something waits (as in Julia, where a task that is scheduled runs when the one that made it waits
 #   or yields), in the order that they were scheduled;
+# * so the order in which tasks go on after they wait, `yield` or `sleep` is the reverse of the order in which they stopped, and not Julia's: of two that `sleep`, the one that started last goes on first,
+#   however long each sleeps. A `Channel` holds all that is put in it, whatever its size, so a task that puts without end is not stopped when it is full;
 # * a task goes on after it waits when the ones that it ran have returned, so a program in which the tasks wait for each
 #   other in the order that they were started (a producer, a consumer; a `@sync` of tasks that finish, a `Channel` that
 #   tasks put into and the program takes from) is what runs here; one that needs a task to be resumed that is lower on
@@ -25,8 +27,9 @@
 mutable struct Scheduler
     const runqueue::Vector{Task}
     current::Union{Nothing,Task}
+    const monitored::Vector{Task} # (those of `errormonitor` that have not ended)
 end
-Scheduler() = Scheduler(Task[], nothing)
+Scheduler() = Scheduler(Task[], nothing, Task[])
 scheduler() = per_program(Scheduler)
 
 # a `Task` of the function `f` that runs in the scope `scope` (`new` of `Task` is refused, as it has fields of the
@@ -77,7 +80,28 @@ set_started!(t::Task) = (@atomic :release t.last_started_running_at = UInt64(1);
     return t
 end
 
+# what `errormonitor` says of a task that failed: the message of an `error`, and the name of the type of another exception (the stack is not known)
+@noinline function report_task_error(t::Task)
+    err = getfield(t, :result)
+    if err isa ErrorException
+        print(STDERR, "UNHANDLED TASK ERROR: ", err.msg, "\n")
+    else
+        print(STDERR, "UNHANDLED TASK ERROR: ", nameof(typeof(err)), "\n")
+    end
+    return nothing
+end
+
 function finish_task!(t::Task)
+    monitored = scheduler().monitored
+    i = 1
+    while i <= length(monitored)
+        if monitored[i] === t
+            deleteat!(monitored, i)
+            task_state(t) === 0x02 && report_task_error(t)
+        else
+            i += 1
+        end
+    end
     donenotify = t.donenotify
     if donenotify isa Base.ThreadSynchronizer
         lock(donenotify)
@@ -95,6 +119,7 @@ function run_task!(t::Task)
     previous = current_task()
     scheduler().current = t
     set_started!(t)
+    outer_exceptions = ccall(:static_excstack_enter, Int, ())
     try
         result = Base.ScopedValues.@enter_scope getfield(t, :scope) call_callback(Tuple{}, getfield(t, :code))
         setfield!(t, :result, result)
@@ -104,6 +129,7 @@ function run_task!(t::Task)
         setfield!(t, :_isexception, true)
         set_state!(t, 0x02)
     end
+    ccall(:static_excstack_leave, Cvoid, (Int,), outer_exceptions)
     scheduler().current = previous
     finish_task!(t)
     return nothing
@@ -130,7 +156,13 @@ end
             continue # (it has finished: it was scheduled twice)
         elseif !task_started(t)
             skipped = 0
-            run_task!(t)
+            if getfield(t, :_isexception) # (`schedule(t, err; error = true)` before it started: it fails with that, and its code is not run)
+                set_started!(t)
+                set_state!(t, 0x02)
+                finish_task!(t)
+            else
+                run_task!(t)
+            end
         else
             # a task that waits lower on the stack was woken: it goes on when the tasks above it have returned
             push!(scheduler().runqueue, t)
@@ -156,9 +188,16 @@ end
 end
 @device_override Base.yieldto(t::Task, @nospecialize(x = nothing)) = (yield(t, x); nothing)
 
-# (nothing watches a task that is not waited for: Julia prints the error of a task that failed, which it does when the
-# task ends)
-@device_override Base.errormonitor(t::Task) = t
+# `errormonitor`: the error of a task that fails is said when it ends (or now, if it has)
+@device_override function Base.errormonitor(t::Task)
+    state = task_state(t)
+    if state === 0x00
+        push!(scheduler().monitored, t)
+    elseif state === 0x02
+        report_task_error(t)
+    end
+    return t
+end
 
 # (there is one thread, and a task is on it: the code of Base that sticks a task to the thread of the task that made it
 # is not reached, and is not compiled)
@@ -234,7 +273,7 @@ end
 # number of an object that is mutable is its address
 static_objectid(x::Base.ScopedValues.AbstractScopedValue) = int64hash(UInt64(UInt(ccall(:jl_value_ptr, Ptr{Cvoid}, (Any,), x))))
 
-# Bumper.jl looks up the current task to find its default buffer, and there are no tasks
+# Bumper.jl looks up the current task to find its default buffer: it is one buffer for all, which the tasks use as a stack, as they are run (each within the one that waits)
 @static if isdefined(StaticTools, :Bumper)
     @device_override StaticTools.Bumper.Internals.get_task() = 0
 end

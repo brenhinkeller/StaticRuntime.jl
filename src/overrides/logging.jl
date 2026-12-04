@@ -18,22 +18,22 @@ struct StaticLogger <: AbstractLogger end
 # other logger that a program can have: it is the `Logging` of Base without the machinery that makes a logger of another
 # kind work)
 mutable struct LogState
-    silent::Bool # (a `NullLogger` is the logger)
+    silent::Bool # (a `NullLogger` is the global logger)
 end
 LogState() = LogState(false)
 log_state() = per_program(LogState)
 
+# whether in `with_logger(NullLogger())`: a value of the scope, as the logger of Julia is, so a task has that of where it was made. (The `ScopedValue` that it is set in is an object of the program, with no default.)
+struct Silenced end
+silenced_value() = per_program(Base.ScopedValues.ScopedValue{Bool}, Silenced)
+silenced() = something(Base.ScopedValues.get(silenced_value()), Some(false))
+
 @device_override Base.CoreLogging.current_logger_for_env(level::LogLevel, group, _module) =
-    level.level >= Info.level && !log_state().silent ? StaticLogger() : nothing
+    level.level >= Info.level && !(silenced() || log_state().silent) ? StaticLogger() : nothing
 
 @device_override function Base.CoreLogging.with_logger(f::Function, logger::Base.CoreLogging.NullLogger)
-    old = log_state().silent
-    log_state().silent = true
-    try
-        return f()
-    finally
-        log_state().silent = old
-    end
+    value = silenced_value()
+    return Base.ScopedValues.@with value => true f()
 end
 @device_override Base.CoreLogging.global_logger(logger::Base.CoreLogging.NullLogger) = (log_state().silent = true; logger)
 

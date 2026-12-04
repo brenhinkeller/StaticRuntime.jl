@@ -609,8 +609,8 @@ function link_blas!(mod::LLVM.Module, names::Vector{String}, system::System)
 end
 
 # A large call of BLAS can be cancelled when its task is (Julia 1.14: `@ccall(cancel_handler =
-# (@cfunction(_cancel_handler, ...)))`, after finding out whether the BLAS has what it needs, `_cancel_detect`). There
-# are no tasks, so the handler, which is a C function that calls Julia code, never runs, and there is nothing to find
+# (@cfunction(_cancel_handler, ...)))`, after finding out whether the BLAS has what it needs, `_cancel_detect`). Nothing
+# cancels a task here, so the handler, which is a C function that calls Julia code, never runs, and there is nothing to find
 # out: neither has a body.
 function stub_cancel_handlers!(mod::LLVM.Module)
     changed = false

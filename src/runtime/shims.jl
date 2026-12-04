@@ -486,7 +486,20 @@ define linkonce_odr ptr @static_new_task(i64 %sz) {
   ret ptr %obj
 }
 
-; there are no tasks: hand out a zeroed dummy task/ptls
+; a task starts to run with no exception of its own: what is returned is given back to `static_excstack_leave` when it ends
+define linkonce_odr i64 @static_excstack_enter() {
+  %old = load i64, ptr @_static_excbase, align 8
+  %n = load i64, ptr @_static_nexc, align 8
+  store i64 %n, ptr @_static_excbase, align 8
+  ret i64 %old
+}
+
+define linkonce_odr void @static_excstack_leave(i64 %old) {
+  store i64 %old, ptr @_static_excbase, align 8
+  ret void
+}
+
+; the code is made for one task, which it addresses the fields of by this pointer: a zeroed dummy task/ptls, the same whichever task of the program runs
 define linkonce_odr ptr @"julia.get_pgcstack"() {
   ret ptr getelementptr inbounds (i8, ptr @_static_task, i64 512)
 }
@@ -514,6 +527,8 @@ define linkonce_odr ptr @"julia.get_pgcstack_or_new"() {
 ; the scope of the task (`ScopedValue`s), as it was when each handler was entered: a handler that is left puts it back, as Julia's does (`jl_handler_t` has it), which is what ends a `with`
 @_static_scopes = internal global [256 x ptr] zeroinitializer, align 16
 @_static_nexc = internal global i64 0
+; how many of the exceptions that are being handled are not of the task that runs (they are those of the ones lower on the stack): to it there is nothing under them
+@_static_excbase = internal global i64 0
 @_static_overflow_msg = private unnamed_addr constant [40 x i8] c"fatal: exception handler stack overflow\00"
 @_static_nocurrent_msg = private unnamed_addr constant [31 x i8] c"fatal: rethrow() outside catch\00"
 
@@ -695,7 +710,8 @@ define linkonce_odr void @ijl_rethrow_other(ptr %exc) noreturn {
 
 define linkonce_odr ptr @ijl_current_exception(ptr %task) {
   %n = load i64, ptr @_static_nexc, align 8
-  %none = icmp eq i64 %n, 0
+  %base = load i64, ptr @_static_excbase, align 8
+  %none = icmp ule i64 %n, %base
   br i1 %none, label %null, label %get
 null:
   ret ptr null
@@ -713,7 +729,8 @@ define linkonce_odr ptr @jl_current_exception(ptr %task) {
 
 define linkonce_odr void @ijl_rethrow() noreturn {
   %n = load i64, ptr @_static_nexc, align 8
-  %none = icmp eq i64 %n, 0
+  %base = load i64, ptr @_static_excbase, align 8
+  %none = icmp ule i64 %n, %base
   br i1 %none, label %bad, label %go
 bad:
   call void @_static_fatal(ptr @_static_nocurrent_msg)
@@ -756,7 +773,7 @@ const RUNTIME_SHIM_FUNCTIONS = (
     "ijl_alloc_string", "ijl_pchar_to_string", "jl_pchar_to_string", "ijl_cstr_to_string", "jl_cstr_to_string", "jl_string_to_genericmemory", "jl_genericmemory_to_string",
     "jl_genericmemory_copyto",
     "ijl_gc_add_ptr_finalizer", "jl_gc_have_pending_finalizers", "jl_gc_run_pending_finalizers", "jl_gc_safe_enter", "jl_gc_safe_leave", "jl_set_precompile_field_replace",
-    "ijl_ptr_to_genericmemory", "jl_ptr_to_genericmemory", "static_new_task",
+    "ijl_ptr_to_genericmemory", "jl_ptr_to_genericmemory", "static_new_task", "static_excstack_enter", "static_excstack_leave",
 )
 
 # Functions of the C library and of the math library, which every executable links to: a `ccall` to

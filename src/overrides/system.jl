@@ -256,16 +256,64 @@ end
 # the path of a `LazyLibrary`, as the compiler has it (see `host_dlpath` in `runtime/libraries.jl`)
 @device_override Runtime.Libdl.dlpath(lib::Runtime.Libdl.LazyLibrary) = Runtime.host_dlpath(lib)
 
-# `OncePerProcess` (what a library has to set itself up the first time that it is used: SuiteSparse, ...): Base's takes
-# a lock and tells the system of packages that the value is made (`jl_set_precompile_field_replace`, `__precompile__`),
-# neither of which there is in a program that is compiled, which has one task. The embedded object starts as one that
-# has not run (see `field_cut` in `runtime/objects.jl`).
+# `OncePerProcess` (what a library has to set itself up the first time that it is used: SuiteSparse, ...) and `OncePerThread`: Base's take a lock, wait for a task that is running the initializer, and tell
+# the system of packages that the value is made (`jl_set_precompile_field_replace`). Here a task that asks while another runs the initializer can't wait for it (that one is lower on the stack), so it
+# is an error, and so is asking again after the initializer has failed, as in Julia. The states are those of Base: 0 not run, 1 run, 2 failed, 3 running.
+# (The embedded object of `OncePerProcess` starts as one that has not run: see `field_cut` in `runtime/objects.jl`.)
+@noinline function once_not_ready(state::UInt8)
+    state == 0x02 && error("the initializer of a `OncePerProcess` or `OncePerThread` failed previously")
+    error("deadlock: the initializer of a `OncePerProcess` or `OncePerThread` is run by a task that can't go on before the one that asks for the value returns")
+end
+
 @device_override @inline function (once::Base.OncePerProcess{T,F})() where {T,F}
-    if (@atomic once.state) != 0x01
-        once.value = once.initializer()
+    state = @atomic once.state
+    if state != 0x01
+        state == 0x00 || once_not_ready(state)
+        @atomic once.state = 0x03
+        try
+            once.value = once.initializer()
+        catch
+            @atomic once.state = 0x02
+            rethrow()
+        end
         @atomic once.state = 0x01
     end
     return once.value::T
+end
+
+# (there is one thread, so one value)
+@device_override function Base.getindex(once::Base.OncePerThread{T,F}, tid::Integer) where {T,F}
+    tid == 1 || throw(ArgumentError("thread id outside of allocated range"))
+    if length(@atomic once.ss) == 0
+        values = AtomicMemory{T}(undef, 1)
+        states = AtomicMemory{UInt8}(undef, 1)
+        @atomic states[1] = 0x00
+        @atomic once.xs = values
+        @atomic once.ss = states
+    end
+    states = @atomic once.ss
+    state = @atomic states[1]
+    if state != 0x01
+        state == 0x00 || once_not_ready(state)
+        @atomic states[1] = 0x03
+        try
+            value = convert(T, once.initializer())
+            values = @atomic once.xs
+            @atomic values[1] = value
+        catch
+            @atomic states[1] = 0x02
+            rethrow()
+        end
+        @atomic states[1] = 0x01
+    end
+    values = @atomic once.xs
+    return @atomic values[1]
+end
+
+# `rethrow()` with no exception (outside a `catch`, or in a task that was started from one) is an error, as in Julia
+@device_override @noinline function Base.rethrow()
+    ccall(:jl_current_exception, Ptr{Cvoid}, (Ptr{Cvoid},), C_NULL) == C_NULL && error("rethrow() not allowed outside a catch block")
+    ccall(:jl_rethrow, Union{}, ())
 end
 
 # The entropy of the system: `Random.RandomDevice` (and with it `uuid4()`) reads the entropy of the system with `Libc.getrandom!`, which is libuv's

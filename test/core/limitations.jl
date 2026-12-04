@@ -93,6 +93,10 @@ end
 
 # what a program does that is not what Julia does, as the manual says (the section "Differences from Julia when the program runs")
 @testset "Differences from Julia" begin
+    @testset "tasks share one random number generator: seeded numbers are not Julia's where tasks use it" begin
+        f = () -> (Random.seed!(opaque(1)); a = fetch(@async rand(1:1000))::Int; a * 10000 + rand(1:1000))
+        @test static_status(f)[1] == :mismatch
+    end
     @testset "no check of the size of the stack: infinite recursion is a crash, not a StackOverflowError" begin
         exe = compile_main(() -> recurse_forever(opaque(100_000_000)))
         p = run(pipeline(ignorestatus(`$exe`); stdout = devnull, stderr = devnull))

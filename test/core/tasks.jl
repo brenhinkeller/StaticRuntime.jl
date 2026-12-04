@@ -22,7 +22,88 @@ function tasks_take_a_semaphore(s)
     return r[]
 end
 
+const task_once = Base.OncePerProcess{Int}(() -> opaque(3))
+once_value() = task_once()
+
+const task_once_thread = Base.OncePerThread{Vector{Int}}(() -> [opaque(0)])
+function thread_values()
+    @sync for i in 1:3
+        @async push!(task_once_thread(), i)
+    end
+    return sum(task_once_thread()) * 10 + length(task_once_thread())
+end
+
+function scheduled_error()
+    ran = Ref(0)
+    t = Task(() -> (ran[] = 1; 5))
+    schedule(t, ErrorException("stop"); error = true)
+    try
+        wait(t)
+    catch
+    end
+    return opaque(100) + 10 * ran[] + Int(istaskfailed(t))
+end
+
+logging_task() = (@warn "from a task"; 1)
+function silent_while_another_logs()
+    other = @async logging_task()
+    Base.CoreLogging.with_logger(() -> (yield(); @warn "not shown"), Base.CoreLogging.NullLogger())
+    wait(other)
+    return nothing
+end
+@eval task_logs(argc::Int, argv::Ptr{Ptr{UInt8}}) = (silent_while_another_logs(); 0)
+
+# (a task that is started from a `catch` has no exception of its own to rethrow)
+function rethrow_of_the_task()
+    try
+        error("outer")
+    catch
+        t = @async try
+            rethrow()
+        catch e
+            e isa ErrorException ? (println(e.msg); 2) : 3
+        end
+        return fetch(t)::Int + opaque(0)
+    end
+    return 0
+end
+
+function rethrow_only()
+    try
+        error("outer")
+    catch
+        t = @async rethrow()
+        try
+            wait(t)
+        catch
+            println(((t.result)::ErrorException).msg)
+        end
+    end
+    return opaque(1)
+end
+
+# (a function that gives no value is called like any other: what it throws is what the task fails with)
+function only_throws()
+    t = @async throw(ArgumentError("thrown by the task"))
+    u = @async while true
+        error("from a loop")
+    end
+    for x in (t, u)
+        try
+            wait(x)
+        catch
+        end
+    end
+    println(((t.result)::ArgumentError).msg)
+    println(((u.result)::ErrorException).msg)
+    return opaque(1)
+end
+
 task_cases() = [
+    "rethrow in a task started from a catch" => () -> rethrow_of_the_task(),
+    "a task that only rethrows, from a catch" => () -> rethrow_only(),
+    "a task that only throws"     => () -> only_throws(),
+    "rethrow outside a catch"     => () -> (try; rethrow(); catch e; e isa ErrorException ? opaque(1) : 2; end),
     "@async and fetch"            => () -> fetch(@async opaque(1) + 1),
     "Threads.@spawn and fetch"    => () -> fetch(Threads.@spawn opaque(1) + 2),
     "Task, schedule and wait"     => () -> (t = Task(() -> opaque(2)); schedule(t); wait(t); fetch(t)),
@@ -46,6 +127,10 @@ task_cases() = [
     "a Threads.Condition that is waited for" => () -> (c = Threads.Condition(); r = Ref(0); @async lock(() -> (r[] = opaque(4); notify(c)), c); lock(c); lock(c); wait(c); a = islocked(c.lock); unlock(c); unlock(c); r[] * 10 + Int(a) + 100 * Int(islocked(c.lock))),
     "an Event"                    => () -> (e = Base.Event(); r = Ref(0); @async (r[] = opaque(6); notify(e)); wait(e); r[]),
     "a Semaphore"                 => () -> tasks_take_a_semaphore(Base.Semaphore(2)),
+    "OncePerProcess in two tasks" => () -> (a = fetch(@async once_value()); a * 10 + once_value()),
+    "OncePerThread in tasks"      => () -> thread_values(),
+    "an error scheduled on a task that has not started" => () -> scheduled_error(),
+    "a task made where the logger is silent" => () -> (t = Base.CoreLogging.with_logger(() -> Task(logging_task), Base.CoreLogging.NullLogger()); schedule(t); fetch(t) + opaque(0)),
     "a ScopedValue"               => () -> TSV[] + opaque(0),
     "with ends"                   => () -> (a = @with(TSV => opaque(2), TSV[]); b = TSV[]; a * 10 + b),
     "with nested"                 => () -> (@with(TSV => opaque(2), (@with(TSV => 3, TSV[]) * 10 + TSV[])) * 10 + TSV[]),
@@ -100,6 +185,53 @@ end
     lines = split(run_main(task_contended_lock), '\n')
     @test count(startswith("deadlock: a lock is held"), lines) == 2
     @test lines[end] == "1 false"
+end
+
+# what the tasks of a program write to the standard error: `errormonitor`, and the log
+function monitored_tasks()
+    a = errormonitor(@async error("seen"))
+    b = @async error("seen later")
+    try
+        wait(b)
+    catch
+    end
+    errormonitor(b)
+    errormonitor(@async 1)
+    try
+        wait(a)
+    catch
+    end
+    return nothing
+end
+@eval task_monitor(argc::Int, argv::Ptr{Ptr{UInt8}}) = (monitored_tasks(); 0)
+@testset "The errors of a task" begin
+    code, err = run_main_failing(task_monitor)
+    @test code == 0
+    @test sort(split(strip(err), '\n')) == ["UNHANDLED TASK ERROR: seen", "UNHANDLED TASK ERROR: seen later"]
+    code, err = run_main_failing(task_logs) # (a `NullLogger` silences what is in it, and not what another task logs meanwhile)
+    @test code == 0
+    @test occursin("from a task", err) && !occursin("not shown", err)
+end
+
+# the initializer of a value that is made once yields, and another task asks for the value: it can't wait, and the initializer is not run again
+const yielding_once = Base.OncePerProcess{Int}(() -> (println("initializer"); yield(); 1))
+const yielding_once_thread = Base.OncePerThread{Int}(() -> (println("initializer"); yield(); 1))
+function ask_twice(once)
+    tasks = [@async(once()) for i in 1:3]
+    for t in tasks
+        try
+            println(fetch(t))
+        catch
+            println("refused")
+        end
+    end
+end
+@eval task_once_process(argc::Int, argv::Ptr{Ptr{UInt8}}) = (ask_twice(yielding_once); 0)
+@eval task_once_per_thread(argc::Int, argv::Ptr{Ptr{UInt8}}) = (ask_twice(yielding_once_thread); 0)
+@testset "A value that is made once, asked for while it is made" begin
+    for main in (task_once_process, task_once_per_thread)
+        @test split(run_main(main), '\n') == ["initializer", "1", "refused", "refused"]
+    end
 end
 
 # a package's per-thread scratch (PureBLAS's, for one), and a value that is made once

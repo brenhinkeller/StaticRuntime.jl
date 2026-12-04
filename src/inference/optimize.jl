@@ -66,8 +66,8 @@ function CC.optimize(interp::OverridesInterpreter, opt::CC.OptimizationState, ca
             keyed
         elseif called === call_callback && length(call.args) >= 3
             # (`call_callback(T, f, args...)` is `f(args...)`, or no call at all where no function was registered for
-            # `T`: see closures.jl)
-            opt.src.ssavaluetypes[pc] === Union{} ? Expr(:call, Core.throw, "a callback that was not registered") : Expr(:call, call.args[3:end]...)
+            # `T`: see closures.jl. A call that gives no value is also one of functions that only throw, which has what is known of the call)
+            opt.src.ssavaluetypes[pc] === Union{} && opt.stmt_info[pc] isa CC.NoCallInfo ? Expr(:call, Core.throw, "a callback that was not registered") : Expr(:call, call.args[3:end]...)
         else
             continue
         end

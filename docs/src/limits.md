@@ -41,7 +41,9 @@ Does not work:
 
 **Tasks and threads**
 
-* **Tasks run to their end** (see [Tasks](@ref)): `@async`, `Threads.@spawn`, `Task`, `schedule`, `wait`, `fetch`, `yield`, `@sync`, `Condition` and `Channel` work, on the one thread, and a task runs when something waits.
+* **Tasks run to their end** (see [Tasks](@ref)): `@async`, `Threads.@spawn`, `Task`, `schedule`, `wait`, `fetch`, `yield`, `@sync`, `Condition` and `Channel` work, on the one thread, and a task runs when something waits. The tasks share one stack, so the **order** can differ from Julia's: a task that waited, `yield`ed or slept goes on only when those started after it have returned (of three that each `yield` and then print, the last prints first; of two that `sleep`, the second may print first even if it sleeps longer).
+* **A `Channel` holds everything that is put in it**, whatever its size: `put!` does not wait. A task that puts without end (a generator with `while true`) runs until memory is exhausted.
+* **All tasks share one random number generator** (and so do `Threads.@threads` loops and the code around them): `rand` gives each task the next numbers of one stream, so with a seed the numbers differ from Julia's where tasks use it, and depend on the order that the tasks run in. `errormonitor` prints the message of an `error`, or the name of the exception's type, and no stack trace.
 * **A lock can't be waited for.** `lock` of a `ReentrantLock` that another task holds (a task that yielded or waited while holding it) stops with a "deadlock" error, where Julia would wait. `Threads.SpinLock`s do nothing. Finalizers are not held back while a lock is held.
 * **The heap is not thread-safe.** A program, or a library from `compile_shlib`, allocates from one thread at a time. A library that is called on a stack that is not that of the thread (a task of Julia running on another thread) **frees nothing** in that call (see [Memory and the garbage collector](@ref)).
 

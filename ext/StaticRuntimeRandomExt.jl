@@ -1,8 +1,9 @@
-# Random numbers without tasks.
+# Random numbers, with one state for all tasks.
 #
 # Julia's default RNG (`Random.default_rng()`, a `TaskLocalRNG`) keeps its xoshiro256++ state in
-# fields of the current task, and compiled programs have no tasks. We keep the state in a global
-# instead (so there is a single, process-wide stream), seeded from the operating system's
+# fields of the current task. We keep one state for the program instead (a single stream, as if there were no
+# tasks, so seeded numbers differ from Julia's where tasks use them): state in the tasks would need the main
+# task to be a `Task` object, and with it the heap and the collector in a program that does not otherwise allocate, seeded from the operating system's
 # entropy source the first time it is used, as Julia seeds each new process randomly.
 # `Random.seed!` works as usual, since it only goes through `setstate!`.
 module StaticRuntimeRandomExt
@@ -48,7 +49,7 @@ end
 end
 
 # `seed!(seed)` also records the seed in `task_local_storage()` (an `IdDict` on the current
-# task), for `@testset` to restore. There are no tasks, so record it in an object of the program.
+# task), for `@testset` to restore. Record it in an object of the program (one for all tasks).
 struct TlsSeed end
 StaticRuntime.new_program_object(::Type{Random.Xoshiro}, c) = Random.Xoshiro(0, 0, 0, 0, 0)
 @device_override Random.get_tls_seed() = StaticRuntime.per_program(Random.Xoshiro, TlsSeed)

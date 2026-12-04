@@ -20,7 +20,7 @@
 
     # `libraries = :replace`: the functions of BLAS and LAPACK that Julia has replacements for (the reference algorithms: the sums are in another order, so the last digits differ from the library's), with no libblastrampoline
     @testset "libraries = :replace: BLAS and LAPACK in Julia" begin
-        check_cases([
+        replace_cases = [
         "dot/norm"            => () -> round(Int, 100 * (dot([1.0, 2.0], [3.0, 4.0]) + norm([3.0, 4.0]))),
         "matmul 30x30"        => () -> (a = [sin(i + 2j) for i in 1:30, j in 1:30]; b = [cos(i - j) for i in 1:30, j in 1:30]; round(Int, 1000 * sum(a * b))),
         "mul! Float32"        => () -> (a = Float32[1 2; 3 4]; c = zeros(Float32, 2, 2); mul!(c, a, a); Int(sum(c))),
@@ -37,9 +37,27 @@
         "eigen generalized"   => () -> (a = [sin(i + 2j) for i in 1:5, j in 1:5]; b = [cos(i - j) + (i == j ? 5.0 : 0.0) for i in 1:5, j in 1:5]; round(Int, 1000 * sum(eigvals(Symmetric(a + a'), Symmetric(b + b'))))),
         "eigen SymTridiagonal" => () -> round(Int, 1000 * sum(eigvals(SymTridiagonal([2.0, 3.0, 4.0, 5.0], [1.0, 0.5, 0.25])))),
         "hessenberg Symmetric" => () -> (a = [sin(i + 2j) for i in 1:5, j in 1:5]; round(Int, 1000 * sum(abs, hessenberg(Symmetric(a)).H))),
-        ]; libraries = :replace)
-        # (and the library is not in the program)
-        exe = compile_main(() -> (a = [sin(i + 2j) for i in 1:10, j in 1:10]; round(Int, 1000 * sum(a * a))); libraries = :replace)
+        "qr, least squares"   => () -> (a = [sin(i * j) + (i == j) for i in 1:40, j in 1:7]; b = [cos(i) for i in 1:40]; round(Int, 1e6 * sum(qr(a) \ b))),
+        "qr, Q and R"         => () -> (a = [sin(i * j) + (i == j) for i in 1:50, j in 1:40]; F = qr(a); Q = Matrix(F.Q); round(Int, 1e6 * (norm(Q * F.R - a) + norm(Q' * Q - I)) + 1000 * sum(abs, diag(F.R)))),
+        "svdvals"             => () -> round(Int, 1e6 * sum(svdvals([sin(i + 2j) + (i == j) for i in 1:9, j in 1:6]))),
+        "svd"                 => () -> (a = [sin(i * j) for i in 1:6, j in 1:9]; F = svd(a); round(Int, 1e6 * norm(F.U * Diagonal(F.S) * F.Vt - a) + 1000 * sum(F.S))),
+        "svd, full, complex"  => () -> (a = [cis(i * j) for i in 1:5, j in 1:3]; F = svd(a; full = true); round(Int, 1e6 * norm(F.U' * F.U - I) + 1000 * sum(F.S))),
+        "opnorm, cond, rank"  => () -> (a = [2.0 1.0 0.0; 1.0 3.0 1.0; 0.0 1.0 4.0]; round(Int, 1000 * (opnorm(a) + cond(a))) + rank([1.0 2.0; 2.0 4.0])),
+        "pinv, nullspace"     => () -> (a = [1.0 2.0 3.0; 2.0 4.0 6.0]; round(Int, 1000 * sum(abs2, pinv(a))) + size(nullspace(a), 2)),
+        "eigvals, nonsymmetric" => () -> (a = [sin(i * j) + (i == j) for i in 1:7, j in 1:7]; w = eigvals(a); round(Int, 1e5 * (sum(abs, w) + sum(abs ∘ imag, w)))),
+        "eigen, nonsymmetric" => () -> (a = [sin(i + 3j^2) for i in 1:6, j in 1:6]; F = eigen(a); round(Int, 1e6 * norm(a * F.vectors - F.vectors * Diagonal(F.values)) + 1000 * sum(abs, F.values))),
+        "eigen, complex"      => () -> (a = [cis(i * j^2) + i for i in 1:5, j in 1:5]; F = eigen(a); round(Int, 1e6 * norm(a * F.vectors - F.vectors * Diagonal(F.values)) + 1000 * sum(abs, F.values))),
+        "schur and ordschur"  => () -> (a = [sin(i * j) + (j - i) for i in 1:6, j in 1:6]; F = schur(a); G = ordschur(F, real.(F.values) .> 0); round(Int, 1e6 * norm(G.Z * G.T * G.Z' - a) + 1000 * sum(abs, G.values))),
+        "hessenberg"          => () -> (a = [sin(i * j) + (j - i) for i in 1:6, j in 1:6]; F = hessenberg(a); Q = Matrix(F.Q); round(Int, 1e6 * norm(Q * F.H * Q' - a))),
+        "exp, nonsymmetric"   => () -> round(Int, 1000 * sum(exp([1.0 200.0 0.0; 0.001 2.0 30.0; 0.0 0.01 3.0]))),
+        "sqrt and log"        => () -> (a = [4.0 1.0 0.5; 0.2 3.0 1.0; 0.1 0.3 5.0]; round(Int, 1000 * (sum(sqrt(a)) + sum(log(a))))),
+        "sylvester, lyap"     => () -> (a = [4.0 1.0; 2.0 3.0]; b = [1.0 0.0; 1.0 2.0]; c = [1.0 2.0; 3.0 4.0]; round(Int, 1000 * (sum(sylvester(a, b, c)) + sum(lyap(a, c))))),
+        ]
+        check_cases(replace_cases; libraries = :replace)
+        # (and the library is not in a program that does all of it: for the host, a function that has no replacement calls the library, and the results are the same, so only this says that one was missed)
+        calls = Expr(:block, :(total = 0), [:(total += $(last(case))()) for case in replace_cases]..., :total)
+        everything = @eval () -> $calls
+        exe = compile_main(everything; libraries = :replace)
         @test !occursin("blastrampoline", String(read(exe)))
     end
 

@@ -270,7 +270,7 @@ function field_cut(T::Type, name)
         # library) is done by the program, and not taken from this process.
         name === :value && return :null
         name === :state && return :zero
-        name === :lock && return :null # (a lock has a task and a condition in it: the program has one task, and the methods of `lock` here do nothing)
+        name === :lock && return :null # (a lock has a task and a condition in it; the method of `OncePerProcess` here does not take it)
     elseif T === Core.TypeName
         name === :wrapper && return :null # (the `UnionAll` of the type, with its `TypeVar`s)
         name === :names && return :emptysvec # (the names of the fields)
