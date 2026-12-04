@@ -436,6 +436,55 @@ using Random
         end
     end
 
+    @testset "Arguments are checked as the library checks them" begin
+        A, B, x = [2.0 0; 0 2], ones(3, 3), ones(3)
+        skipped = view([4.0 1; 9 9; 1 3], 1:2:3, :) # (the columns are not contiguous in memory)
+        @test_throws DimensionMismatch LA.static_gemv!('N', 1.0, B, ones(2), 0.0, zeros(3))
+        @test_throws DimensionMismatch LA.static_gemv!('N', 1.0, B, x, 0.0, zeros(2))
+        @test_throws DimensionMismatch LA.static_ger!(1.0, x, ones(2), copy(B))
+        @test_throws DimensionMismatch LA.static_trsv!('U', 'N', 'N', copy(B), ones(2))
+        @test_throws DimensionMismatch LA.static_gemm!('N', 'N', 1.0, ones(3, 2), B, 0.0, zeros(3, 3))
+        @test_throws DimensionMismatch LA.static_gemm!('N', 'N', 1.0, B, B, 0.0, zeros(2, 3))
+        @test_throws DimensionMismatch LA.static_syrk!('U', 'N', 1.0, B, 0.0, zeros(2, 2))
+        @test_throws DimensionMismatch LA.static_trsm!('L', 'U', 'N', 'N', 1.0, A, copy(B))
+        @test_throws DimensionMismatch LA.static_potrf!('U', ones(2, 3))
+        @test_throws DimensionMismatch LA.static_potrs!('U', A, ones(3))
+        @test_throws DimensionMismatch LA.static_getrf!(copy(B), zeros(BlasInt, 2))
+        @test_throws DimensionMismatch LA.static_getrs!('N', B, zeros(BlasInt, 3), ones(2))
+        @test_throws DimensionMismatch LA.static_ormqr!('L', 'N', B, ones(3), ones(2, 2))
+        @test_throws ArgumentError LA.static_potrf!('X', copy(A))
+        @test_throws ArgumentError LA.static_gemm!('X', 'N', 1.0, B, B, 0.0, zeros(3, 3))
+        @test_throws ArgumentError LA.static_symv!('X', 1.0, B, x, 0.0, zeros(3))
+        @test_throws ErrorException LA.static_gemv!('N', 1.0, skipped, ones(2), 0.0, zeros(2))
+        @test_throws ErrorException LA.static_potrf!('U', skipped)
+        F = [1.0 2; 2 4]
+        pivots = LA.static_getrf!(F)[2]
+        @test_throws LAPACKException LA.static_getri!(F, pivots)
+    end
+
+    @testset "Complex rank-one updates and rotations: $T" for T in (ComplexF64, ComplexF32)
+        x, y, A = rand(rng, T, 5), rand(rng, T, 5), rand(rng, T, 5, 5)
+        @test near(LA.static_ger!(T(2 + im), x, y, copy(A)), BLAS.ger!(T(2 + im), x, y, copy(A)))
+        c, s = real(T)(0.6), T(0.8im)
+        ours, theirs = (copy(x), copy(y)), (copy(x), copy(y))
+        LA.static_rot!(5, ours[1], 1, ours[2], 1, c, s)
+        BLAS.rot!(5, theirs[1], 1, theirs[2], 1, c, s)
+        @test near(ours[1], theirs[1]) && near(ours[2], theirs[2])
+    end
+
+    @testset "Entries whose squares are not numbers: $T" for T in (Float64, Float32, ComplexF64, ComplexF32)
+        R = real(T)
+        M = rand(rng, T, 6, 6)
+        H = M + M'
+        for scale in (sqrt(floatmax(R)) * 1000, sqrt(floatmin(R)) / 1000), uplo in ('U', 'L')
+            expected = LAPACK.syev!('N', uplo, copy(H))
+            @test isapprox(LA.static_syev!('N', uplo, H .* R(scale)) ./ R(scale), expected; rtol = 100 * eps(R))
+            # (the pivots of the QR factorization are chosen by the norms of the columns)
+            graded = M * Diagonal(R[1, 6, 2, 5, 3, 4])
+            @test LA.static_geqp3!(graded .* R(scale))[3] == LAPACK.geqp3!(copy(graded))[3]
+        end
+    end
+
     @testset "The functions that have no replacement are errors that say so" begin
         stubs = Dict(first(p) => last(p) for p in StaticRuntime.REGISTRY.replacements[:cross])
         for f in (LAPACK.ggsvd3!, LAPACK.ggev!, LAPACK.gelqf!, LAPACK.gges!, LAPACK.trtri!, BLAS.get_config)
