@@ -1,4 +1,4 @@
-# OptParse: command-line parsers made of parsers (`@parser`, `record`, `option`, `optional`, `command`, `runparse`). Programs compile with its `juliac` preference (set in `test/Project.toml`),
+# OptParse: command-line parsers made of parsers (`@parser`, `record`, `option`, `optional`, `command`, `runparse`). Programs compile with its `juliac` preference (set in `test/packages/Project.toml`),
 # the code of it that works without a runtime. Each program parses arguments that are only known when it runs, and has to print what Julia prints, errors and help (which go to the
 # standard error) included.
 

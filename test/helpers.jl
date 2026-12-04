@@ -201,3 +201,14 @@ common_regex_cases(s) = [
     "unicode" => () -> (m = match(r"é+", s("caféé!")); m === nothing ? 0 : length(m.match)),
     "caseless" => () -> Int(occursin(r"HELLO"i, s("say hello"))),
 ]
+
+# (with `TEST_TIMING`: how long each file of the tests took)
+function print_file_times()
+    isempty(get(ENV, "TEST_TIMING", "")) && return nothing
+    println("\nSeconds for each file of the tests:")
+    for (path, t) in sort(FILE_TIMES; by = last, rev = true)
+        println(lpad(round(t; digits = 1), 8), "  ", path)
+    end
+    println(lpad(round(sum(last, FILE_TIMES); digits = 1), 8), "  total")
+    return nothing
+end
