@@ -34,7 +34,6 @@ jobs:
           - ubuntu-latest
           - ubuntu-24.04-arm
           - macos-latest
-          - macos-15-intel # (the last runner with an Intel CPU)
           - windows-latest
         include:
           - os: ubuntu-latest
@@ -43,8 +42,6 @@ jobs:
             arch: aarch64
           - os: macos-latest
             arch: aarch64
-          - os: macos-15-intel
-            arch: x64
           - os: windows-latest
             arch: x64
     steps:
@@ -86,7 +83,6 @@ jobs:
           - ubuntu-latest
           - ubuntu-24.04-arm
           - macos-latest
-          - macos-15-intel
           - windows-latest
         include:
           - os: ubuntu-latest
@@ -95,8 +91,6 @@ jobs:
             arch: aarch64
           - os: macos-latest
             arch: aarch64
-          - os: macos-15-intel
-            arch: x64
           - os: windows-latest
             arch: x64
     steps:
