@@ -267,9 +267,178 @@ using Random
         @test LA.static_get_num_threads() == 1 && LA.static_set_num_threads(4) === nothing
     end
 
+    # (shapes that are taller and wider, and than a block; entries that are all zero, of less than full rank, and so large or small that their squares are not numbers)
+    kinds = (:random, :zero, :lowrank, :huge, :tiny)
+    function matrix_of(::Type{T}, m, n, kind) where {T}
+        R = real(T)
+        kind == :zero && return zeros(T, m, n)
+        kind == :lowrank && (r = min(2, m, n); return rand(rng, T, m, r) * rand(rng, T, r, n))
+        A = rand(rng, T, m, n) .- T(0.5)
+        return kind == :huge ? A .* (floatmax(R) / 10_000) : kind == :tiny ? A .* (floatmin(R) * 10_000) : A
+    end
+    shapes = ((1, 1), (1, 4), (4, 1), (5, 5), (7, 4), (4, 7), (40, 40), (100, 37), (37, 100))
+    largest(X) = maximum(abs, X; init = zero(real(eltype(X))))
+
+    @testset "QR: $T" for T in types
+        for (m, n) in shapes, kind in kinds
+            A = matrix_of(T, m, n, kind)
+            k = min(m, n)
+            tol = 50 * max(m, n) * eps(real(T))
+            scale = max(largest(A), floatmin(real(T)))
+            F, Tm = LA.static_geqrt!(copy(A), min(k, 36))
+            R = triu(F)[1:k, :]
+            Q = LA.static_gemqrt!('L', 'N', F, Tm, Matrix{T}(I, m, m))
+            @test largest(Q'Q - I) < tol && largest((Q[:, 1:k] * R - A) ./ scale) < tol
+            C, D = rand(rng, T, m, 3), rand(rng, T, 3, m)
+            for trans in ('N', T <: Complex ? 'C' : 'T')
+                op = trans == 'N' ? Q : Matrix(Q')
+                @test largest(LA.static_gemqrt!('L', trans, F, Tm, copy(C)) - op * C) < 3tol
+                @test largest(LA.static_gemqrt!('R', trans, F, Tm, copy(D)) - D * op) < 3tol
+            end
+            G, tau = LA.static_geqrf!(copy(A))
+            Qk = LA.static_orgqr!(G[:, 1:k], tau)
+            @test largest(Qk'Qk - I) < tol && largest((Qk * R - A) ./ scale) < tol
+            if kind == :random # (the factors that LAPACK gives)
+                H, sigma = LAPACK.geqrf!(copy(A))
+                @test largest((G - H) ./ scale) < 100tol && largest(tau - sigma) < 100tol
+            end
+        end
+    end
+
+    @testset "SVD: $T" for T in types
+        for (m, n) in shapes, kind in kinds
+            A = matrix_of(T, m, n, kind)
+            k = min(m, n)
+            tol = 50 * max(m, n) * eps(real(T))
+            scale = max(largest(A), floatmin(real(T)))
+            values = LAPACK.gesdd!('N', copy(A))[2]
+            for (U, S, Vt) in (LA.static_gesdd!('S', copy(A)), LA.static_gesdd!('A', copy(A)), LA.static_gesvd!('A', 'A', copy(A)), LA.static_gesvd!('S', 'S', copy(A)))
+                @test issorted(S; rev = true) && largest((S - values) ./ scale) < tol
+                @test largest((U[:, 1:k] * Diagonal(S) * Vt[1:k, :] - A) ./ scale) < tol
+                @test largest(U'U - I) < tol && largest(Vt * Vt' - I) < tol
+            end
+            @test largest((LA.static_gesdd!('N', copy(A))[2] - values) ./ scale) < tol
+            U, S, Vt = LA.static_gesdd!('O', copy(A))
+            @test largest((U[:, 1:k] * Diagonal(S) * Vt[1:k, :] - A) ./ scale) < tol
+        end
+        @test_throws ArgumentError LA.static_gesdd!('N', T[1 NaN; 0 1])
+    end
+
+    # (random matrices, and ones that the iteration has a harder time with: repeated eigenvalues, defective ones, ones all of the same modulus, and entries whose squares are not numbers)
+    function square_of(::Type{T}, n, kind) where {T}
+        R = real(T)
+        kind == :random && return rand(rng, T, n, n) .- T(0.5)
+        kind == :zero && return zeros(T, n, n)
+        kind == :identity && return Matrix{T}(I, n, n)
+        kind == :jordan && return T[i == j ? 2 : j == i + 1 ? 1 : 0 for i in 1:n, j in 1:n]
+        kind == :cycle && return T[mod1(j + 1, n) == i for i in 1:n, j in 1:n]
+        kind == :repeated && (Q = Matrix(qr(rand(rng, T, n, n)).Q); return Q * Diagonal(T[iseven(i) ? 1 : 2 for i in 1:n]) * Q')
+        kind == :rotations && return T[(isodd(i) && j == i + 1) ? -i : (isodd(j) && i == j + 1) ? j : 0 for i in 1:n, j in 1:n]
+        kind == :huge && return rand(rng, T, n, n) .* (floatmax(R) / 1000)
+        return rand(rng, T, n, n) .* (floatmin(R) * 1000)
+    end
+    square_kinds = (:random, :zero, :identity, :jordan, :cycle, :repeated, :rotations, :huge, :tiny)
+    # the eigenvectors as complex ones, from how the library stores the pairs of a real matrix
+    function unpack(w, V)
+        eltype(V) <: Complex && return V
+        C = complex(float.(V))
+        for j in findall(x -> imag(x) > 0, w)
+            C[:, j] = complex.(V[:, j], V[:, j+1])
+            C[:, j+1] = conj.(C[:, j])
+        end
+        return C
+    end
+    ordered(v) = sort(v; by = x -> (real(x), imag(x)))
+
+    @testset "Schur form and eigenvectors: $T" for T in types
+        R = real(T)
+        t = T <: Complex ? 'C' : 'T'
+        for n in (0, 1, 2, 3, 5, 8, 30), kind in square_kinds
+            A = square_of(T, n, kind)
+            tol = 100 * max(n, 1) * eps(R)
+            scale = max(largest(A), floatmin(R))
+            H, tau = LA.static_gehrd!(copy(A))
+            Q = LA.static_orghr!(1, n, copy(H), tau)
+            @test largest(Q'Q - I) < tol && largest((Q * triu(H, -1) * Q' - A) ./ scale) < tol
+            if n > 0
+                C = rand(rng, T, n, 3)
+                @test largest(LA.static_ormhr!('L', 'N', 1, n, H, tau, copy(C)) - Q * C) < tol
+                @test largest(LA.static_ormhr!('R', t, 1, n, H, tau, Matrix(C')) - C' * Q') < tol
+            end
+            S, Z, w = LA.static_gees!('V', copy(A))
+            @test largest(Z'Z - I) < tol && largest((Z * S * Z' - A) ./ scale) < tol && all(iszero, tril(S, T <: Complex ? -1 : -2))
+            for balance in ('N', 'B')
+                out = LA.static_geevx!(balance, 'V', 'V', 'N', copy(A))
+                values = T <: Complex ? out[2] : complex.(out[2], out[3])
+                VL = unpack(values, T <: Complex ? out[3] : out[4])
+                VR = unpack(values, T <: Complex ? out[4] : out[5])
+                B, lambda = complex(A) ./ scale, values ./ scale
+                @test largest(B * VR - VR * Diagonal(lambda)) < 10tol && largest(VL' * B - Diagonal(lambda) * VL') < 10tol
+                @test all(j -> abs(norm(view(VR, :, j)) - 1) < tol, 1:n)
+            end
+            if n > 0
+                select = BlasInt[rand(rng, Bool) for _ in 1:n]
+                S2, Z2, w2 = LA.static_trsen!('N', 'V', select, copy(S), copy(Z))
+                @test largest(Z2'Z2 - I) < 10tol && largest((Z2 * S2 * Z2' - A) ./ scale) < 100tol && all(iszero, tril(S2, T <: Complex ? -1 : -2))
+                if kind == :random
+                    picked = [w[i] for i in 1:n if select[i] != 0 || (T <: Real && imag(w[i]) != 0 && select[imag(w[i]) > 0 ? i + 1 : i - 1] != 0)]
+                    @test largest(ordered(w2[1:length(picked)]) - ordered(picked)) < 1000tol
+                    @test largest(ordered(w) - ordered(LAPACK.gees!('V', copy(A))[3])) < 1000tol
+                end
+            end
+        end
+        # the same eigenvalues and eigenvectors as the library's. A vector of unit length is defined up to a factor of modulus 1 (a sign, for a real one), which the libraries of different systems don't choose alike
+        A = rand(rng, T, 12, 12)
+        function sorted_eigen(o)
+            found = T <: Complex ? o[2] : complex.(o[2], o[3])
+            columns = unpack(found, o[T <: Complex ? 4 : 5])
+            p = sortperm(found; by = x -> (real(x), imag(x)))
+            return found[p], columns[:, p]
+        end
+        values, V = sorted_eigen(LA.static_geevx!('N', 'N', 'V', 'N', copy(A)))
+        expected, W = sorted_eigen(LAPACK.geevx!('N', 'N', 'V', 'N', copy(A)))
+        @test isapprox(values, expected; rtol = 2000 * eps(R))
+        for j in axes(V, 2)
+            factor = sign(dot(view(V, :, j), view(W, :, j)))
+            @test isapprox(view(V, :, j) .* factor, view(W, :, j); rtol = 2000 * eps(R))
+        end
+        @test_throws ArgumentError LA.static_geev!('N', 'N', T[1 Inf; 0 1])
+        # balancing: `D \ A * D`
+        A = T[i == j ? 1 : R(10)^(i - j) for i in 1:5, j in 1:5]
+        B = copy(A)
+        _, _, d = LA.static_gebal!('B', B)
+        @test B ≈ Diagonal(d) \ A * Diagonal(d) && opnorm(B, 1) < opnorm(A, 1) / 10
+    end
+
+    @testset "gesv: $T" for T in types
+        for n in (1, 5, 40), columns in (1, 3)
+            A, B = rand(rng, T, n, n) + n * I, rand(rng, T, n, columns)
+            X, F, ipiv = LA.static_gesv!(copy(A), copy(B))
+            Y, G, jpiv = LAPACK.gesv!(copy(A), copy(B))
+            @test near(X, Y) && near(F, G) && ipiv == jpiv
+        end
+        @test_throws LAPACKException LA.static_gesv!(zeros(T, 2, 2), ones(T, 2))
+    end
+
+    @testset "Sylvester's equation: $T" for T in types
+        t = T <: Complex ? 'C' : 'T'
+        for m in (1, 2, 5, 13), n in (1, 3, 6)
+            A = LA.static_gees!('V', rand(rng, T, m, m))[1]
+            B = LA.static_gees!('V', rand(rng, T, n, n) + 10I)[1]
+            negated = LA.static_gees!('V', Matrix(-B))[1]
+            C = rand(rng, T, m, n)
+            for transa in ('N', t), transb in ('N', t), sign in (1, -1)
+                Bs = sign == 1 ? B : negated
+                X, scale = LA.static_trsyl!(transa, transb, A, Bs, copy(C), sign)
+                left, right = transa == 'N' ? A : Matrix(A'), transb == 'N' ? Bs : Matrix(Bs')
+                @test scale == 1 && largest(left * X + sign * X * right - C) < 100 * eps(real(T)) * max(1, largest(X) * (norm(A) + norm(Bs)))
+            end
+        end
+    end
+
     @testset "The functions that have no replacement are errors that say so" begin
         stubs = Dict(first(p) => last(p) for p in StaticRuntime.REGISTRY.replacements[:cross])
-        for f in (LAPACK.gesdd!, LAPACK.geev!, LAPACK.geqrf!, LAPACK.gees!, LAPACK.trtri!, BLAS.get_config)
+        for f in (LAPACK.ggsvd3!, LAPACK.ggev!, LAPACK.gelqf!, LAPACK.gges!, LAPACK.trtri!, BLAS.get_config)
             @test haskey(stubs, f)
             err = try stubs[f](); nothing catch e e end
             @test err isa ErrorException && occursin(string(nameof(f)), err.msg) && occursin("libraries = :replace", err.msg)

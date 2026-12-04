@@ -1,5 +1,5 @@
 # What programs of StaticRuntime can be made from this machine, for each target: `julia --project=test/cross test/cross/matrix.jl [outdir]`.
-# For each target of `CROSS_TARGETS` (`test/cross/support.jl` says which can be made here, and what is fetched for it) it makes every program of `CrossPrograms.PROGRAMS` (`test/cross/programs.jl`) and records what
+# For each target of `CROSS_TARGETS` (`test/cross/support.jl` says which can be made here, and what is fetched for it) it makes the programs of `CrossPrograms.programs_for` (`test/cross/programs.jl`: all of them for WebAssembly, and all but the slow ones for the others) and records what
 # the same program does natively. The table says how many were made, and why a target was not tried; it is printed, and written to `$GITHUB_STEP_SUMMARY` where there is one. With `outdir`, the programs are kept as
 # `outdir/<host>/<triple>/<program>/{exe,stdout,stderr,status}`, for `test/cross/run.jl` to run on a machine of the target (the workflow `.github/workflows/cross.yml` does this on every kind of host).
 
@@ -24,7 +24,7 @@ for triple in CROSS_TARGETS
     status = try
         built, refused = CrossPrograms.build_programs(target, dir)
         for (name, reason) in refused; println("   refused ", name, ": ", reason); end
-        (; made = "$(length(built)) of $(length(CrossPrograms.PROGRAMS))", note = isempty(refused) ? "" : string("refused: ", join(first.(refused), ", "), " (", first(replace(string(last(first(refused))), '\n' => " "), 160), ")"))
+        (; made = "$(length(built)) of $(length(CrossPrograms.programs_for(target)))", note = isempty(refused) ? "" : string("refused: ", join(first.(refused), ", "), " (", first(replace(string(last(first(refused))), '\n' => " "), 160), ")"))
     catch e
         msg = first(split(sprint(showerror, e), '\n'))
         println("   fails: ", msg)

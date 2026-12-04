@@ -31,6 +31,10 @@ const PROGRAMS = [
     "vectors"     => () -> (v = UInt8[(i * 37) % 251 for i in 1:opaque(1000)]; h = UInt32(0); for b in v; h = (h << 5 | h >> 27) ⊻ UInt32(b); end; println(sum(Int, v), " ", h, " ", round(sum(abs2, Float64.(v) ./ 7); digits = 6), " ", maximum(v), " ", count(>(100), v)); 0),
     "linear algebra" => () -> (A = [4.0 3 2; 6 3 opaque(1.0); 2 1 5]; b = [1.0, 2, 3]; S = [4.0 2 1; 2 5 3; 1 3 6]; r(x) = round.(x; digits = 9) .+ 0.0;
                                println(r(A \ b), " ", r(inv(A)), " ", round(det(A); digits = 9), " ", r(cholesky(S) \ b), " ", r(A * S), " ", r(A' * b), " ", round(dot(b, A * b); digits = 9), " ", round(norm(A); digits = 9)); 0),
+    # (BLAS and LAPACK in Julia, for the targets that cannot load the host's; what is printed does not depend on the signs of vectors or the order of eigenvalues)
+    "decompositions" => () -> (a = [sin(i * j) + (i == j) for i in 1:7, j in 1:7]; a[1, 1] = opaque(a[1, 1]); r(x) = round(Int, 1e6 * x); F = qr(a); S = svd(a); E = eigen(a); H = schur(a);
+                               println(r(sum(F \ ones(7))), " ", r(norm(Matrix(F.Q) * F.R - a)), " ", r(sum(S.S)), " ", r(norm(S.U * Diagonal(S.S) * S.Vt - a)), " ", r(sum(abs, E.values)), " ", r(norm(a * E.vectors - E.vectors * Diagonal(E.values))),
+                                       " ", r(norm(H.Z * H.T * H.Z' - a)), " ", r(sum(sqrt(a + 8I))), " ", r(sum(exp(a)))); 0),
     "file utilities" => () -> (d = mktempdir(); f = joinpath(d, "t.txt"); touch(f); println(isfile(f), " ", filesize(f), " ", isreadable(f), iswritable(f)); open(f, "w") do io; print(io, "hello world"); end; open(f, "r+") do io; truncate(io, 5); end; println(read(f, String), " ", filesize(f)); println(isreadable(joinpath(d, "nope")), iswritable(joinpath(d, "nope"))); cd(d) do; println(isfile("t.txt")); end; touch(f); println(mtime(f) > 1.0e9); n = 0; for (k, v) in ENV; n += 1; end; println(n > 0, " ", length(ENV) == n, " ", length(gethostname()) > 0); rm(d; recursive = true); 0),
     "random"      => () -> (rng = Xoshiro(42); println(rand(rng), " ", rand(rng, 1:100), " ", randn(rng) < 10); Random.seed!(7); println(rand(1:1000), " ", length(randstring(5))); Random.seed!(); println(0.0 <= rand() < 1.0, " ", rand(RandomDevice(), UInt8) >= 0x00); 0),
     "directory"   => () -> (d = mktempdir(); write(joinpath(d, "b"), "1"); write(joinpath(d, "a"), "2"); println(readdir(d)); rm(d; recursive = true); 0),
@@ -41,7 +45,12 @@ const PROGRAMS = [
 ]
 
 # the ones that the tests make: a program of each kind, which takes a few seconds for each target
-const QUICK = ["hello", "arithmetic", "floats", "strings", "collections", "structs", "caught", "exit status", "file io"]
+const QUICK = ["hello", "arithmetic", "floats", "strings", "collections", "structs", "caught", "exit status", "file io", "linear algebra", "decompositions"]
+
+# the programs that `build_programs` makes for the targets of WebAssembly only: they take long to make (each target has its own, and the native one to compare it with), and what they are for is the code that
+# replaces the libraries, which a program for WebAssembly has to use
+const WASM_ONLY = ["decompositions"]
+programs_for(target) = StaticRuntime.system_of(target) isa StaticRuntime.WebAssembly ? PROGRAMS : [p for p in PROGRAMS if !(first(p) in WASM_ONLY)]
 
 # a program of the list, by its name
 program(name::AbstractString) = last(only(p for p in PROGRAMS if first(p) == name))
@@ -49,13 +58,13 @@ program(name::AbstractString) = last(only(p for p in PROGRAMS if first(p) == nam
 dirname_of(name) = replace(name, ' ' => '_')
 
 """
-    build_programs(target, outdir; programs = PROGRAMS, record = true) -> (built, refused)
+    build_programs(target, outdir; programs = programs_for(target), record = true) -> (built, refused)
 
 Make each of the `programs` for `target` (a `StaticTarget` of `cross_target`) as `<outdir>/<name>/exe` and, with `record`, run it natively (made for the host) to record what it should do:
 `<outdir>/<name>/{stdout,stderr,status}`. `test/cross/check.jl` compares that with what the program does on a machine of the target. What the target does not have is refused when the program is made: such a program
 is not one to check, and is in `refused`, with the reason.
 """
-function build_programs(target, outdir::AbstractString; programs = PROGRAMS, record::Bool = true)
+function build_programs(target, outdir::AbstractString; programs = programs_for(target), record::Bool = true)
     built, refused = String[], Pair{String,String}[]
     mkpath(outdir)
     for (name, f) in programs
