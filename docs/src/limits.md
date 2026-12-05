@@ -28,13 +28,12 @@ Does not work:
 * `Timer`
 * `@allocated` (the heap does not count the bytes of each allocation; @allocations` gives -1)
 * `@time` and `@timed` work, but measure only the time (the bytes, the time of the collector and of the compiler are zero, and `@time` writes only the seconds); `TOML.parse` (the parser keeps a `Module`)
-* `Dates.canonicalize`
 * `Printf.Format` of a format that the program makes at runtime
 * `Markdown.parse` is refused when compiling, or stops with a message when it is run (its parser needs Julia's own); `Mmap` of an open stream, and anonymous ones (only the files that are named by their path are mapped)
 * `TOML.print` 
 * TCP sockets 
 * `Serialization` of a value that is a type or a module in a tuple or a field (`serialize((Int, 1))`), of a `UnionAll`, or whose type is not known when compiling (see [Serialization](@ref)); 
-* DelimitedFiles' `readdlm` / `writedlm` are not yet supported
+* DelimitedFiles' `readdlm` without the type of the elements
 * weak references (`WeakRef`, `WeakKeyDict`)
 * backtraces: `backtrace()`, `catch_backtrace()` and `stacktrace(...)` compile and are empty, `showerror(io, e, bt)` prints no frames, and `current_exceptions()` is empty (the frames of the stack and the tables of the code are not in a program)
 * printing a `Module` (`println(Base)`, `string(@__MODULE__)`): the module is not in the program. Its name is: `nameof(@__MODULE__)` and `nameof(parentmodule(T))` of a module that is known when compiling work;

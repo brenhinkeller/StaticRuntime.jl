@@ -201,11 +201,25 @@ function dynamic_field_plan(argtypes::Vector{Any})
     return kind === Symbol ? struct_field : index_field
 end
 
+# Whether a module has a global of a name, where compiling can tell: a program has no `eval`, so a name that nothing
+# has declared stays without a value, and a constant keeps its own (`isdefined(Main, :Atom)`, which packages ask to find
+# the editor that they run in). `nothing` for a global that the program could assign.
+function global_is_defined(mod::Module, name::Symbol)
+    isdefined(mod, name) && return isconst(mod, name) ? true : nothing
+    return Base.binding_kind(mod, name) == Base.PARTITION_KIND_GUARD ? false : nothing
+end
+
+# `isdefined(m, name)` of a module is answered by `global_is_defined`.
 # `isdefined(x, name)` with a `name` that is not a constant: the call of `struct_isdefined`, the same comparisons
 # (`get(f, nt, name)` and `haskey(nt, name)` of a `NamedTuple` are that)
 function CC.abstract_call_known(interp::OverridesInterpreter, f::typeof(Core.isdefined), arginfo::CC.ArgInfo, si::CC.StmtInfo,
                                 vtypes::VTypes, sv::CC.AbsIntState, max_methods::Int = CC.get_max_methods(interp, f, sv))
     argtypes = arginfo.argtypes
+    if length(argtypes) == 3 && argtypes[2] isa Core.Const && argtypes[3] isa Core.Const &&
+       argtypes[2].val isa Module && argtypes[3].val isa Symbol
+        known = global_is_defined(argtypes[2].val, argtypes[3].val)
+        known === nothing || return CC.Future(CC.CallMeta(Core.Const(known), Union{}, CC.EFFECTS_TOTAL, CC.NoCallInfo()))
+    end
     if length(argtypes) == 3 && !(argtypes[3] isa Core.Const) && CC.widenconst(argtypes[3]) === Symbol
         T = CC.widenconst(argtypes[2])
         if T isa DataType && isconcretetype(T) && isstructtype(T) && !(T <: Type) && !(T <: Tuple) && T !== Module && Base.datatype_fieldcount(T) isa Int && Base.datatype_fieldcount(T) <= 64

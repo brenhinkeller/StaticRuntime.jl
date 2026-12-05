@@ -24,6 +24,13 @@ classify(x) = x isa Int ? 1 : x isa String ? 10 : x isa Float64 ? 100 : x isa Sy
     ])
 end
 
+# whether a module has a name is answered when compiling where it can be (a program can't declare one)
+const DEFINED_HERE = 1
+defined_in_module() = Int(isdefined(@__MODULE__, :DEFINED_HERE)) + 10 * Int(isdefined(@__MODULE__, :never_defined_here))
+@testset "`isdefined` of a module" begin
+    check_cases([defined_in_module]; folded_ok = ("defined_in_module",))
+end
+
 # values of types with fields or sizes that a box has to hold (a float, a small integer): kept in a `Vector{Any}`, taken out, and compared by `===`
 boxed(x) = Base.inferencebarrier(x)
 bx_identity() = (y = Base.inferencebarrier(1.5)::Float64; z = Base.inferencebarrier(Int8(3))::Int8; x = Any[y, 2.5f0, z]; Int(x[1] === y) + 10 * Int(x[2] === 2.5f0) + 100 * Int(x[3] === z) + 1000 * Int(x[1] === x[2]))

@@ -678,3 +678,8 @@ function add_annotated!(s, buf, annotations, x, rest...)
     print(s, x)
     add_annotated!(s, buf, annotations, rest...)
 end
+
+# The names that a `Union` can be printed by (`Union{Float16, Float32, Float64}` for `Base.IEEEFloat`) are looked for in every module that is loaded, which a program does not have. Where the type is known when compiling,
+# its text is Julia's, made then. This is the code that `show` of a `Type` has for one that is not: it is compiled for each type of stream that reaches it, and with many packages loaded, of which `Plots` is one,
+# each took the optimizer more than 10 seconds (the intersections of types with all that the modules have).
+@device_override Base.show_unionaliases(io::IO, x::Union) = false

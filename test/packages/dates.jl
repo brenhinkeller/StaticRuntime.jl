@@ -23,6 +23,8 @@
         "DateTime, a string format" => () -> (t = DateTime(any_value("2021-12-25 10:20:30"), "yyyy-mm-dd HH:MM:SS"); hour(t) * 10000 + minute(t) * 100 + second(t)),
         "Time, a string format"   => () -> (t = Time(any_value("10:20:30"), "HH:MM:SS"); hour(t) * 10000 + minute(t) * 100 + second(t)),
         "DateFormat of a string"  => () -> (fmt = DateFormat("yyyy/mm/dd"); println(Dates.format(Date(2021, 1, 2), fmt)); 0),
+        "compound periods"        => () -> (p = Day(opaque(40)) + Hour(opaque(50)) - Minute(opaque(90)); println(p, " => ", Dates.canonicalize(p)); length(Dates.periods(p))),
+        "canonicalize, mixed signs" => () -> (println(Dates.canonicalize(Month(opaque(14)) - Week(opaque(2)) + Second(opaque(4000)))); println(Dates.canonicalize(Nanosecond(opaque(123456789012)))); println(Dates.canonicalize(Dates.CompoundPeriod())); 0),
         "now and today"           => () -> (year(today()) > 2000) + (year(now()) > 2000),
         "unix2datetime" => @opaque(() -> year(unix2datetime(1.6e9))),
     ])

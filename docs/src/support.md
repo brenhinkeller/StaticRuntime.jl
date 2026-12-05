@@ -351,9 +351,12 @@ What is read is, for the compiler, a value of one of those types (a union that J
 * **CRC32c**
 * **Dates**: `Date`, `DateTime` and `Time` (construction, fields, arithmetic with periods, ranges, `dayofweek` and the like, `monthname`, `show`),  
   parsing a string (`Date("2021-12-25")`, `DateTime(...)`, `tryparse`, and with a format), 
+  compound periods and `Dates.canonicalize`,
   `now()` and `today()` (the time zone of the machine that runs the program). 
   A format made when compiling works: with the macro, `Dates.format(d, dateformat"dd/mm/yyyy")`, and as a string that is a constant, `Dates.format(d, "dd/mm/yyyy")`, `Date(s, "dd/mm/yyyy")` (also `DateTime` and `Time`) and `DateFormat("yyyy-mm-dd")`.
   A format that is not a constant string (one that the program reads or makes, or that is given with a `locale`) is made from the characters of the string when the program runs, which is not supported.
+* **DelimitedFiles**: `writedlm`, and `readdlm` with the type of the elements (`readdlm(path, Float64)`, `readdlm(path, ',', Int; skipstart = 1)`). Not supported: `readdlm` without a type (the type of the matrix would depend on the file), quoted fields (an error), `header = true` and the other keywords
+* **Downloads**: `Downloads.download(url, [path]; headers, timeout)`, with libcurl (the library has to be there when the program runs, see above; not with `libraries = :replace`). A failed transfer throws a `RequestError`, whose response has the status and no headers. Not supported: `request`, `output` to a stream, and the other keywords (`progress`, `downloader`, ...)
 * **Future**: `copy!`; not `randjump`
 * **Libdl**: `dlopen`, `dlsym` and `dlclose` of libraries opened when the program runs, not `DL_LOAD_PATH`
 * **Logging.** `@warn`, `@info` and `@error` write to the standard error, as the default logger of Julia does to something that is not a terminal
@@ -436,6 +439,10 @@ A function is found where it is given, so it is not found if the listeners are m
 An `Observable` that is made before the program is compiled (and is a constant of it, or is reached from one, as the observables of a scene are) has listeners that the code of the program did not give to `on`: they are found when the program is compiled, in its constants, and nothing is changed in them. 
 The code that sets or notifies such an `Observable` is compiled for it, with its listeners as constants, so that what one of them stores in another `Observable` is known of that one (a pair of the values of two, in a third). 
 A listener of one is called as it is called in Julia, but for those that use the mouse and the keyboard (which have a module in them), which a program has no events for.
+
+### ProgressMeter
+
+`Progress`, `ProgressThresh` and `ProgressUnknown` (`next!`, `update!`, `finish!`, `cancel`, `showvalues`, ...), `@showprogress` and `progress_map` work. `progress_map` moves the meter on after each call (an extension of this package: Julia shows it from a task). A program is much faster than the first run in Julia, so with its limit of one update in `dt` seconds it can show fewer of them. Not supported: `Distributed`.
 
 ## Differential equations and optimization
 
