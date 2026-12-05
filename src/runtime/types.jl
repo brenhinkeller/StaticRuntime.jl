@@ -37,7 +37,35 @@ end
 # A call that has no method to run (`Core.throw_methoderror(f, args...)`: what union splitting leaves when the types
 # that were split on were all of them) aborts the program, and does not look at its arguments. The function and the
 # types in them are not needed, then: where the arguments are put (a frame on the stack), the addresses of objects are
-# replaced by null.
+# replaced by null. Only in what is stored for that call: LLVM uses one frame for several calls, whose arguments are
+# needed (a `<:` whose type was made null stopped the program when it came to it).
+
+# the stores into `frame` of the arguments of `call`: those before it, back to the previous call that is given the frame,
+# in its block and the blocks that are the only way into it
+function argument_stores(call::LLVM.CallInst, frame)
+    from_frame(v) = v == frame || (v isa LLVM.GetElementPtrInst && from_frame(LLVM.operands(v)[1]))
+    stores = LLVM.StoreInst[]
+    block = LLVM.parent(call)
+    before = collect(LLVM.instructions(block))
+    before = before[1:findfirst(==(call), before)-1]
+    seen = Set([block])
+    while true
+        for inst in Iterators.reverse(before)
+            if inst isa LLVM.StoreInst
+                from_frame(LLVM.operands(inst)[2]) && push!(stores, inst)
+            elseif inst isa LLVM.CallInst && any(from_frame, LLVM.operands(inst))
+                callee = LLVM.called_operand(inst)
+                (callee isa LLVM.Function && startswith(LLVM.name(callee), "llvm.")) || return stores # (not the markers of lifetimes)
+            end
+        end
+        preds = LLVM.predecessors(block)
+        (length(preds) == 1 && !(first(preds) in seen)) || return stores
+        block = first(preds)
+        push!(seen, block)
+        before = collect(LLVM.instructions(block))
+    end
+end
+
 function null_methoderror_arguments!(mod::LLVM.Module)
     fns = LLVM.functions(mod)
     haskey(fns, "jl_f_throw_methoderror") || return false
@@ -49,36 +77,24 @@ function null_methoderror_arguments!(mod::LLVM.Module)
         frame = LLVM.operands(call)[2]
         name = nothing # of the function that had no method, which is the first of the arguments
         callee_is_type = false # (a call of a type: a constructor)
-        todo = Any[frame]
-        while !isempty(todo)
-            v = pop!(todo)
-            for u in LLVM.uses(v)
-                user = LLVM.user(u)
-                if user isa LLVM.StoreInst
-                    LLVM.operands(user)[2] == v || continue # (it is the pointer that is stored to)
-                    value = LLVM.operands(user)[1]
-                    if value isa LLVM.ConstantExpr && isinttoptr(value)
-                        addr = constant_address(value)
-                        if name === nothing && addr !== nothing
-                            r = callee_text_at(UInt(addr))
-                            r === nothing || ((name, callee_is_type) = r)
-                        end
-                        LLVM.operands(user)[1] = LLVM.null(ptrT)
-                        changed = true
-                    elseif value isa LLVM.GlobalVariable && startswith(LLVM.name(value), "static_type_")
-                        # (a type that is called, `Foo(x, y)`, is a global that is named by its address)
-                        addr = tryparse(UInt, LLVM.name(value)[13:end]; base = 16)
-                        if name === nothing && addr !== nothing
-                            r = callee_text_at(addr)
-                            r === nothing || ((name, callee_is_type) = r)
-                        end
-                        LLVM.operands(user)[1] = LLVM.null(ptrT)
-                        changed = true
-                    end
-                elseif user isa LLVM.GetElementPtrInst
-                    push!(todo, user)
-                end
+        for user in argument_stores(call, frame)
+            value = LLVM.operands(user)[1]
+            first_argument = LLVM.operands(user)[2] == frame
+            addr = nothing
+            if value isa LLVM.ConstantExpr && isinttoptr(value)
+                addr = constant_address(value)
+            elseif value isa LLVM.GlobalVariable && startswith(LLVM.name(value), "static_type_")
+                # (a type that is called, `Foo(x, y)`, is a global that is named by its address)
+                addr = tryparse(UInt, LLVM.name(value)[13:end]; base = 16)
+            else
+                continue
             end
+            if first_argument && addr !== nothing
+                r = callee_text_at(UInt(addr))
+                r === nothing || ((name, callee_is_type) = r)
+            end
+            LLVM.operands(user)[1] = LLVM.null(ptrT)
+            changed = true
         end
         # say which call it was: where the types that were split on were the ones that are registered, it is what an
         # object of another type reaches (see `dispatch.jl`)

@@ -236,3 +236,32 @@ end
 @testset "Copies of vectors of unions" begin
     check_cases([union_copies])
 end
+
+# A union split leaves a call that has no method for the cases that no method takes (here the kinds that `sub_anneal`
+# has nothing for). It aborts, and what is stored for it is made null: only that, as the same place on the stack is used
+# for the arguments of other calls (here the `<:` of two types, which stopped the program)
+abstract type SubKind end
+struct SubA <: SubKind; x::Vector{Float64}; end
+struct SubB <: SubKind; x::Vector{Float64}; end
+struct SubC <: SubKind; x::Vector{Float64}; end
+struct SubD <: SubKind; x::Vector{Float64}; end
+struct SubE <: SubKind; x::Vector{Float64}; end
+const SubAll = Union{SubA,SubB,SubC,SubD,SubE}
+Base.eltype(x::SubKind) = typeof(x)
+sub_make(n) = SubAll[(i % 5 == 1 ? SubA([1.0]) : i % 5 == 2 ? SubB([2.0]) : i % 5 == 3 ? SubC([3.0]) : i % 5 == 4 ? SubD([4.0]) : SubE([5.0])) for i in 1:n]
+sub_anneal(x::Union{SubA,SubB}, y) = x.x[1] + y
+function sub_marked(update, data, ::Type{C}) where {C}
+    @. update = eltype(data) <: C
+    total = 0.0
+    while any(update)
+        i = findfirst(update)
+        total += sub_anneal(data[i], 1.0)::Float64
+        update[i] = false
+    end
+    return total
+end
+sub_case() = (n = 10 + opaque(0); sub_marked(falses(n), sub_make(n), SubA) + 100 * sub_marked(falses(n), sub_make(n), Union{SubA,SubB}))
+
+@testset "A call that has no method beside a `<:` of types" begin
+    check_cases([sub_case])
+end
