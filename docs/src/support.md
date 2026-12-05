@@ -375,6 +375,8 @@ What is read is, for the compiler, a value of one of those types (a union that J
   There is only one logger, and `maxlog` is not kept: the message is written each time. `with_logger(NullLogger())` and `global_logger(NullLogger())` silence it;
   other loggers have no effect.
 * **Mmap**: `Mmap.mmap(path, Vector{T}, dims, offset)`; the memory is not unmapped before the program ends
+* **Sockets**: the address types, and the client side of TCP on macOS and Linux: `getaddrinfo`, `getalladdrinfo`, `connect(host, port)`, and reading and writing the `TCPSocket` (`print`, `write`, `read`, `readline`, `readuntil`, `readavailable`, `eof`, `close`).
+  These block: nothing else runs while the program waits for the other end, and there is no time limit. Errors are Julia's `IOError` and `DNSError`. Not supported: `listen`, `accept`, UDP, named pipes, TLS
 * **Printf**: everything except runtime formats
 * **SHA**
 * **Statistics**
