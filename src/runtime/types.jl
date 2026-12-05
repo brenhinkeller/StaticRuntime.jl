@@ -469,33 +469,31 @@ function define_subtype_table!(e)
     return
 end
 
-# `static_type_name(T)`, the text of a type that a program prints when it runs (`runtime_type_text` in
-# overrides/printing.jl): a table of the types that are in the binary, each with what Julia's `show` gives it in this
-# process (`host_string`, as for a type that is a constant), and a search of it; null for a type that is not in it. Made
-# only for a program that asks for it.
-function define_type_name_table!(e)
+# Tables by type, which a program asks for what it can't work out of a type that it has when it runs: `fn(T)` is the
+# value that was found for `T` when compiling, by a search of the types, and zero (or null) for a type that is not in the
+# table. Made only for a program that asks.
+
+# whether the program asks for the table of the function `name`
+asks_for(mod::LLVM.Module, name::String) = haskey(LLVM.functions(mod), name) && LLVM.isdeclaration(LLVM.functions(mod)[name])
+
+# the body of the function `name`, which returns `values[i]` (all of one LLVM type) for the type at `addresses[i]`
+function define_type_lookup!(e, name::String, addresses::Vector{UInt}, values::Vector{LLVM.Constant}, value_t::LLVM.LLVMType)
     mod = e.mod
-    haskey(LLVM.functions(mod), "static_type_name") && LLVM.isdeclaration(LLVM.functions(mod)["static_type_name"]) || return
-    fn = LLVM.functions(mod)["static_type_name"]
-    found = Tuple{UInt,String}[]
-    for (addr, T) in embedded_types(e)
-        text = type_text(T)
-        text === nothing || push!(found, (addr, text))
-    end
-    ptrT, i64, i8 = LLVM.PointerType(), LLVM.Int64Type(), LLVM.Int8Type()
-    n = length(found)
-    names = private_strings!(mod, "static_type_name_", (text for (_, text) in found))
-    types_t, names_t = LLVM.ArrayType(ptrT, n), LLVM.ArrayType(ptrT, n)
-    types_g = LLVM.GlobalVariable(mod, types_t, "static_type_name_types")
-    LLVM.initializer!(types_g, LLVM.ConstantArray(ptrT, LLVM.Constant[embed_ref!(e, addr) for (addr, _) in found]))
+    fn = LLVM.functions(mod)[name]
+    ptrT, i64 = LLVM.PointerType(), LLVM.Int64Type()
+    n = length(addresses)
+    types_t, values_t = LLVM.ArrayType(ptrT, n), LLVM.ArrayType(value_t, n)
+    types_g = LLVM.GlobalVariable(mod, types_t, name * "_types")
+    LLVM.initializer!(types_g, LLVM.ConstantArray(ptrT, LLVM.Constant[embed_ref!(e, addr) for addr in addresses]))
     LLVM.constant!(types_g, true); LLVM.linkage!(types_g, LLVM.API.LLVMPrivateLinkage)
-    names_g = LLVM.GlobalVariable(mod, names_t, "static_type_name_texts")
-    LLVM.initializer!(names_g, LLVM.ConstantArray(ptrT, names))
-    LLVM.constant!(names_g, true); LLVM.linkage!(names_g, LLVM.API.LLVMPrivateLinkage)
+    values_g = LLVM.GlobalVariable(mod, values_t, name * "_values")
+    LLVM.initializer!(values_g, LLVM.ConstantArray(value_t, values))
+    LLVM.constant!(values_g, true); LLVM.linkage!(values_g, LLVM.API.LLVMPrivateLinkage)
     LLVM.linkage!(fn, LLVM.API.LLVMLinkOnceODRLinkage)
     N = LLVM.ConstantInt(Int64(n))
     # (the call is declared by `@symbolcall`, with the argument and the result as pointers or as integers)
     rt = LLVM.return_type(LLVM.function_type(fn))
+    returned(builder, v) = rt isa LLVM.IntegerType && value_t isa LLVM.PointerType ? LLVM.ptrtoint!(builder, v, rt) : v
     @dispose builder = LLVM.IRBuilder() begin
         entry, loop, body, next, hit, miss = (LLVM.BasicBlock(fn, s) for s in ("entry", "loop", "body", "next", "hit", "miss"))
         LLVM.position!(builder, LLVM.at_end(entry))
@@ -513,10 +511,33 @@ function define_type_name_table!(e)
         LLVM.br!(builder, loop)
         append!(LLVM.incoming(i), [(LLVM.ConstantInt(Int64(0)), entry), (i_next, next)])
         LLVM.position!(builder, LLVM.at_end(hit))
-        text = LLVM.load!(builder, ptrT, LLVM.gep!(builder, names_t, names_g, [LLVM.ConstantInt(Int64(0)), i]))
-        LLVM.ret!(builder, rt isa LLVM.IntegerType ? LLVM.ptrtoint!(builder, text, rt) : text)
+        value = LLVM.load!(builder, value_t, LLVM.gep!(builder, values_t, values_g, [LLVM.ConstantInt(Int64(0)), i]))
+        LLVM.ret!(builder, returned(builder, value))
         LLVM.position!(builder, LLVM.at_end(miss))
         LLVM.ret!(builder, rt isa LLVM.IntegerType ? LLVM.ConstantInt(rt, 0) : LLVM.null(ptrT))
     end
     return true
+end
+
+# `static_type_name(T)`, the text of a type that a program prints when it runs (`runtime_type_text` in
+# overrides/printing.jl): what Julia's `show` gives each type of the binary in this process (`host_string`, as for a type
+# that is a constant)
+function define_type_name_table!(e)
+    asks_for(e.mod, "static_type_name") || return
+    found = Tuple{UInt,String}[]
+    for (addr, T) in embedded_types(e)
+        text = type_text(T)
+        text === nothing || push!(found, (addr, text))
+    end
+    names = private_strings!(e.mod, "static_type_name_", (text for (_, text) in found))
+    return define_type_lookup!(e, "static_type_name", UInt[addr for (addr, _) in found], names, LLVM.PointerType())
+end
+
+# `static_type_hash(T)`, the `jl_type_hash` of a type that is not a `DataType` (`runtime_type_hash` in
+# overrides/objectid.jl)
+function define_type_hash_table!(e)
+    asks_for(e.mod, "static_type_hash") || return
+    found = embedded_types(e; kinds = (Union, UnionAll, Core.TypeofBottom))
+    hashes = LLVM.Constant[LLVM.ConstantInt(reinterpret(Int64, ccall(:jl_type_hash, UInt, (Any,), T))) for (_, T) in found]
+    return define_type_lookup!(e, "static_type_hash", UInt[addr for (addr, _) in found], hashes, LLVM.Int64Type())
 end

@@ -177,6 +177,7 @@ function link_runtime_resolving!(mod::LLVM.Module; system::System = host_system(
     clamp_embedded_alignment!(mod) # (the alignment of the accesses was found from the addresses of the objects in this process: see there)
     queries === nothing ? define_subtype_table!(e) : define_subtype!(e, queries)
     define_type_name_table!(e)
+    define_type_hash_table!(e)
     define_exception_names!(e)
     finalizers = uses_finalizers(mod) # (before they are linked: see `link_finalizers!`)
     link_finalizers!(mod)

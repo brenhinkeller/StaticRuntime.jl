@@ -188,19 +188,13 @@ end
     return (a <: b) & (b <: a)
 end
 
-# `hash` of a type is made from `jl_type_hash`, which for a `DataType` is its `hash` field, as `objectid` is (above).
-# The other types (a `Union`, a `UnionAll`) have it computed by libjulia from what they are made of, which is a call of
-# libjulia, so here it is made from the same parts: the hashes of the two types of a `Union`, and of the bounds of the
-# variable and the body of a `UnionAll`. (Not the number that libjulia gives: a table that has them, which is made when
-# the program runs, is what they are for: the type is a value that the program has, as `Type` of a slot of types, see
-# slots.jl.)
-@inline function type_hash_part(@nospecialize(x))
+# `hash` of a type is made from `jl_type_hash`. Of a type that is known when compiling it is the number that Julia
+# gives, found then (the hook of `_jl_type_hash` in `src/inference/tuples.jl`). Of one that is only known when the
+# program runs, a `DataType` has it in its `hash` field, as `objectid` is (above). The others (a `Union`, a `UnionAll`)
+# have it computed by libjulia from what they are made of, so it is in a table of those of the binary, which the linker
+# makes (`define_type_hash_table!` in runtime/types.jl).
+@inline function runtime_type_hash(@nospecialize(x))
     x isa DataType && return UInt(getfield(x, :hash) % UInt32)
-    x isa Union && return UInt(bitmix(UInt64(type_hash_part(getfield(x, :a))), UInt64(type_hash_part(getfield(x, :b)))) % UInt32)
-    if x isa UnionAll
-        v = getfield(x, :var)
-        return UInt(bitmix(bitmix(UInt64(type_hash_part(getfield(v, :lb))), UInt64(type_hash_part(getfield(v, :ub)))), UInt64(type_hash_part(getfield(x, :body)))) % UInt32)
-    end
-    return UInt(0)
+    return @symbolcall static_type_hash(ccall(:jl_value_ptr, Ptr{Cvoid}, (Any,), x)::Ptr{Cvoid})::UInt64
 end
-@device_override Base._jl_type_hash(T::Type) = type_hash_part(T)
+@device_override Base._jl_type_hash(T::Type) = runtime_type_hash(T)

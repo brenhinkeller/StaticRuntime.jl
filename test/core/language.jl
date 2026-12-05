@@ -265,3 +265,17 @@ sub_case() = (n = 10 + opaque(0); sub_marked(falses(n), sub_make(n), SubA) + 100
 @testset "A call that has no method beside a `<:` of types" begin
     check_cases([sub_case])
 end
+
+# `hash` of types that are known when compiling is Julia's, of a `UnionAll` and a `Union` too, whether or not the
+# compiler evaluates it
+struct Hashed{T<:AbstractFloat,V<:AbstractVector{T}}; x::T; v::V; end
+function type_hashes()
+    h = UInt(opaque(7))
+    println(hash(Hashed, h), " ", hash(Hashed{Float64}, h), " ", hash(Vector, h), " ", hash(Union{Int,Hashed}, h), " ", hash(Int, h))
+    println(hash(Hashed) == hash(Hashed, UInt(opaque(0)) + Base.HASH_SEED), " ", hash((Hashed, 1.5, opaque(2)), h))
+    return hash((:Hashed, opaque(1)), h) % 1000
+end
+
+@testset "Hashes of types" begin
+    check_cases([type_hashes])
+end

@@ -147,6 +147,10 @@ end
 # (The calls that were made over the registered types, for the warning: function, and the types of its arguments:
 # `DispatchState.registered_calls`.)
 
+# whether what is being inferred depends on a type that inference widened to stop a recursion (`LimitedAccuracy`: what
+# the statement uses of such types is noted in the frame, and what it infers is not kept for others)
+limited_by_recursion(sv) = sv isa CC.InferenceState && !isempty(sv.pclimitations)
+
 # The arguments of a call with the abstract types made unions, and the `Tuple` of their types (that of the function
 # comes first, and is not changed), or `nothing` if there is none to change; and whether one of them was made of the
 # registered types
@@ -200,6 +204,10 @@ function close_abstract_arguments(c::Compilation, interp, arginfo::CC.ArgInfo, m
             end
         end
         if u === nothing
+            # (an `Any` that is only what inference makes of a recursion that it does not follow is not a value of any
+            # type: the types that are registered need not have its type among them, and the call over them then only
+            # throws, which would be taken to be what the method does)
+            limited_by_recursion(sv) && continue
             reads_universe(c, T, isshow) && depends!(c, sv, (:universe,)) # (see passes.jl)
             u = registered_union(c, T, isshow)
             u === nothing && continue

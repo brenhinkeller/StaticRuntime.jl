@@ -229,6 +229,18 @@ function CC.abstract_call_known(interp::OverridesInterpreter, f::typeof(Core.isd
     return julia_call(interp, f, arginfo, si, vtypes, sv, max_methods)
 end
 
+# `jl_type_hash` of a type that is a constant is the number that this Julia gives (see `runtime_type_hash` in
+# `src/overrides/objectid.jl`)
+function CC.abstract_call_known(interp::OverridesInterpreter, f::typeof(Base._jl_type_hash), arginfo::CC.ArgInfo, si::CC.StmtInfo,
+                                vtypes::VTypes, sv::CC.AbsIntState, max_methods::Int = CC.get_max_methods(interp, f, sv))
+    T = length(arginfo.argtypes) == 2 ? CC.singleton_type(arginfo.argtypes[2]) : nothing
+    if T isa Type
+        number = ccall(:jl_type_hash, UInt, (Any,), T)
+        return CC.Future(CC.CallMeta(Core.Const(number), Union{}, CC.EFFECTS_TOTAL, CC.NoCallInfo()))
+    end
+    return julia_call(interp, f, arginfo, si, vtypes, sv, max_methods)
+end
+
 # `fieldtype(T, i)` of a type that is known, by an index or a name that is not: Julia compiles it as a read of the field
 # types of the type object (`T.types[i]`), which a type in the binary does not have (`field_cut`: a list of `nothing`s
 # of that length, so that the read would give a wrong answer, silently). It is made a call of `static_fieldtype`, which
