@@ -460,6 +460,8 @@ export gc_live_bytes, gc_collections, gc_heap_bytes
 
 include("script.jl")
 include("library.jl")                     # `compile_shlib` of several functions, which are made as one
+include("jsimport.jl")                    # `@jsimport`: functions of the page that WebAssembly calls
+export @jsimport
 
 # Precompilation: what every compilation runs is compiled with the package (`PrecompileTools`)
 include("precompile.jl")

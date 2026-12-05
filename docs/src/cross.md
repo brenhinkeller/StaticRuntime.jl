@@ -156,7 +156,18 @@ stats.total(new Float64Array([1, 2, 3.5]), 3);          // 6.5
 * **State** stays between calls (global constants, the heap), and what a function prints goes to `stdout` or `stderr`: a way to report progress.
 * **Errors.** An error that nothing catches stops the library, as it stops a program: the call throws, and so does every later one, until the library is loaded again. Catch what bad input can cause.
 * **A call blocks** the thread that makes it: for a calculation that takes long, load the library in a Web Worker.
-* **Not yet:** calls from Julia into JavaScript, other than printing.
+* **Functions of the page.** `@jsimport` declares a function that Julia calls and the page gives, to report progress, say, or to ask whether to go on:
+
+  ```julia
+  @jsimport function progress(step::Int, total::Int, loglik::Float64)::Bool
+      return true      # what ordinary Julia does
+  end
+  ```
+  ```js
+  const chron = await load('chron.wasm', { imports: { progress: (step, total, loglik) => { postMessage({ step, total, loglik }); return !stop; } } });
+  ```
+  The types are `Bool`, integers up to 64 bits and floats, and the result may be `Nothing`. An argument can also be a `Vector` of numbers or a `String`: the page gets a typed array or a string that is a **copy**, which it can keep or send on (`postMessage`). The call is synchronous (the function can't await anything). It must not call the library again, which throws. What it returns has to be of the declared type, and an exception that it throws stops the library as an error of Julia does. Loading fails if a function is not given. A program takes them too (`run(source, { imports })`, in a browser).
+* **Not yet:** a function of the page that returns an array or a string, or one that takes a matrix (pass `vec(A)` and the size).
 
 ## What works
 

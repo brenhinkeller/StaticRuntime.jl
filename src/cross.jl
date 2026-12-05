@@ -1218,7 +1218,7 @@ missing:
 # the functions that the module imports that the host of wasm64 does not have
 function wasm_missing_imports(mod::LLVM.Module)
     names = String[LLVM.name(f) for f in LLVM.functions(mod) if LLVM.isdeclaration(f) && !startswith(LLVM.name(f), "llvm.") && !isempty(collect(LLVM.uses(f)))]
-    return sort!((host = host_functions(WebAssembly()); filter(n -> !(n in host), names)))
+    return sort!((host = host_functions(WebAssembly()); filter(n -> !(n in host) && !startswith(n, JS_IMPORT_PREFIX), names))) # (the page gives those of `@jsimport`)
 end
 ### The collector on WebAssembly: roots
 

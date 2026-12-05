@@ -10,7 +10,7 @@ const setSlot = (view, at, type, value) => view[`set${accessor(type)}`](at, valu
 const getSlot = (view, at, type) => view[`get${accessor(type)}`](at, true);
 
 function wrapLibrary(host, signatures) {
-  let stopped = null;
+  let stopped = null, running = null;
   const safe = (x) => (x >= BigInt(Number.MIN_SAFE_INTEGER) && x <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(x) : x);
   function toWasm(value, type, copies, where) {
     if (type.startsWith('Ptr{')) {
@@ -44,11 +44,13 @@ function wrapLibrary(host, signatures) {
   Object.entries(signatures).forEach(([name, { args, ret }], k) => {
     library[name] = (...values) => {
       if (stopped) throw new Error(`the library stopped in an earlier call of ${stopped}: load it again`);
+      if (running) throw new Error(`${name} was called by a function that ${running} called: a library can't be entered again`);
       if (values.length !== args.length) throw new TypeError(`${name} takes ${args.length} arguments, not ${values.length}`);
       const copies = [];
       try {
         const converted = values.map((v, i) => toWasm(v, args[i], copies, `argument ${i + 1} of ${name}`));
         let result;
+        running = name;
         try {
           // (a slot of 8 bytes for each argument, and one for the result)
           const slots = host.allocate(BigInt(8 * (converted.length + 1))), at = Number(slots);
@@ -62,6 +64,7 @@ function wrapLibrary(host, signatures) {
           if (e instanceof host.Exit) throw new Error(`${name} stopped with status ${e.code} (what it said is on the standard error)`);
           throw e;
         } finally {
+          running = null;
           host.flush();
         }
         for (const c of copies) if (c.bytes) c.bytes.set(host.bytes().subarray(Number(c.address), Number(c.address) + c.bytes.length));

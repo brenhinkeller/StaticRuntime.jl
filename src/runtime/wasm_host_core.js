@@ -3,8 +3,45 @@
 // The functions are those of `WASM_HOST_FUNCTIONS` in src/cross.jl (the others are refused when the program is made). Not here: files, processes, threads.
 // Not a module of its own: `write_wasm_hosts` puts this function after a shell for the platform (`wasm_host_node.mjs`, `wasm_host_browser.mjs`), which gives it what the platform has: `P.fs` (the functions of
 // Node's `fs` that are used here), `P.process` (`env`, `pid`, `cwd`, `chdir`, `hrtime.bigint`, `onExit`), `P.os` (`hostname`, `totalmem`, `freemem`) and `P.sleep(milliseconds)`.
+// A function of the page that the module calls (`@jsimport`): `symbol` is `__jsimport:name:ArgumentTypes:ResultType`, by the names of Julia's types
+function jsImport(symbol, imported, bytes) {
+  const [, name, list, ret] = symbol.split(':'), args = list === '' ? [] : list.split(',');
+  const f = imported[name];
+  if (typeof f !== 'function') throw new Error(`the module calls the JavaScript function ${name}: give it as imports.${name}`);
+  const received = (v, type) => {
+    if (type === 'Bool') return (Number(v) & 1) !== 0;
+    if (type === 'Float64' || type === 'Float32') return v;
+    const bits = Number(type.replace(/\D+/, ''));
+    const x = type.startsWith('U') ? BigInt.asUintN(bits, BigInt(v)) : BigInt.asIntN(bits, BigInt(v));
+    return x >= BigInt(Number.MIN_SAFE_INTEGER) && x <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(x) : x;
+  };
+  const returned = (v) => {
+    if (ret === 'Nothing') return undefined;
+    const wrong = () => new TypeError(`imports.${name} has to return a ${ret}, and returned ${v}`);
+    if (ret === 'Bool') { if (typeof v !== 'boolean') throw wrong(); return v ? 1 : 0; }
+    if (ret === 'Float64' || ret === 'Float32') { if (typeof v !== 'number') throw wrong(); return v; }
+    if (typeof v !== 'bigint' && !Number.isInteger(v)) throw wrong();
+    return ret === 'Int64' || ret === 'UInt64' ? BigInt(v) : Number(v);
+  };
+  // an array or a string is two values of the import, its address and its length: the page is given a copy, which it can keep
+  const arrays = { Bool: Uint8Array, Int8: Int8Array, UInt8: Uint8Array, Int16: Int16Array, UInt16: Uint16Array, Int32: Int32Array, UInt32: Uint32Array, Int64: BigInt64Array, UInt64: BigUint64Array, Float32: Float32Array, Float64: Float64Array };
+  const copy = (address, length) => Uint8Array.from(bytes().subarray(Number(address), Number(address) + length));
+  return (...values) => {
+    let at = 0;
+    const given = args.map((type) => {
+      if (type === 'String') { const p = values[at++], n = Number(values[at++]); return new TextDecoder().decode(copy(p, n)); }
+      if (type.startsWith('Vector{')) {
+        const TypedArray = arrays[type.slice(7, -1)], p = values[at++], n = Number(values[at++]);
+        return new TypedArray(copy(p, n * TypedArray.BYTES_PER_ELEMENT).buffer);
+      }
+      return received(values[at++], type);
+    });
+    return returned(f(...given));
+  };
+}
+
 // `instantiate` makes the instance of a module with the functions that it imports; `runProgram` runs the `main` of a program, and a library is called with `wrapLibrary` (`wasm_host_library.js`)
-function instantiate(P, wasmBytes) {
+function instantiate(P, wasmBytes, imported = {}) {
 const { fs, os, process } = P;
 const module = new WebAssembly.Module(wasmBytes);
 let memory, instance;
@@ -359,6 +396,7 @@ if (process.env.STATIC_RUNTIME_WASM_PROFILE) {
 }
 const imports = { env };
 for (const i of WebAssembly.Module.imports(module)) {
+  if (i.module === 'env' && i.name.startsWith('__jsimport:')) { env[i.name] = jsImport(i.name, imported, () => u8()); continue; }
   if (i.module !== 'env' || !(i.name in env)) throw new Error(`the program needs ${i.module}.${i.name}, which the host does not have`);
 }
 instance = new WebAssembly.Instance(module, imports);
@@ -369,9 +407,9 @@ errnoPtr = allocate(16n);                    // (the program's own data and stac
 return { instance, allocate, release, flush: flushStdout, bytes: u8, view: dv, Exit };
 }
 
-function runProgram(P, wasmBytes, args) {
+function runProgram(P, wasmBytes, args, imported) {
 const { fs } = P;
-const { instance, allocate, flush, bytes, view, Exit } = instantiate(P, wasmBytes);
+const { instance, allocate, flush, bytes, view, Exit } = instantiate(P, wasmBytes, imported);
 // the arguments of the command line, as `argc` and `argv` of a C program (each string, and the array of pointers, in memory)
 const argv = allocate(BigInt(8 * (args.length + 1)));
 if (argv === 0n) { fs.writeSync(2, 'Out of memory error\n'); return 1; }

@@ -196,6 +196,23 @@ lib_pair(n::Int) = LibraryPair(n, 2n)
     end
 end
 
+# A function of `@jsimport` is the page's in WebAssembly (`test/cross/library_tests.jl`): in a native program its body is run
+@jsimport function lib_report(x::Int)::Int
+    return x + 1
+end
+@jsimport function lib_note(x::Float64)::Nothing
+    println("noted ", x)
+end
+@jsimport function lib_path(x::Vector{Float64}, label::String)::Int
+    return length(x) + ncodeunits(label)
+end
+@testset "A function of `@jsimport` in a native program" begin
+    @test lib_path([1.0, 2.0], "ab") == 4
+    @test lib_report(41) == 42
+    exe = compile_executable(() -> (println(lib_report(opaque(41))); lib_note(1.5); 0), (), mktempdir(), "report")
+    @test readchomp(`$exe`) == "42\nnoted 1.5"
+end
+
 # The type objects that a program has are there to be told apart (the tag of an object, the type of an `isa`), and to be named: the
 # supertypes, the wrappers and the names of the fields of them are not copied, which is most of the objects of a small program
 @testset "Types are not copied with their supertypes" begin
