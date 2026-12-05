@@ -508,24 +508,5 @@ function lower_script(code::AbstractString, file::AbstractString; evaluate::Symb
     return Core.eval(mod, :__script_main__)
 end
 
-"""
-    compile_script(path, [dir], [name]; evaluate = :init, globals = :promote, scope = :soft, kwargs...)
-    compile_script_string(code, [dir], [name]; filename = "script.jl", kwargs...)
-
-Compile the Julia script in the file `path` (or the code in `code`) to an executable that does what `julia script.jl args...` does, and give the path of it. The program has
-`ARGS`, the arguments of the command line. See `docs/src/scripts.md`: what the compiler works out when compiling, and what is left for the program.
-
-`dir` is where the executable is made (the current directory) and `name` its name (that of the file). The other keywords are those of [`compile_executable`](@ref).
-"""
-function compile_script_string(code::AbstractString, args...; filename::AbstractString = "script.jl", evaluate::Symbol = :init, globals::Symbol = :promote, scope::Symbol = :soft, kwargs...)
-    main = lower_script(code, filename; evaluate, globals, scope)
-    return compile_executable(main, (Vector{String},), script_destination(filename, args...)...; kwargs...)
-end
-
-function compile_script(path::AbstractString, args...; kwargs...)
-    isfile(path) || throw(ArgumentError("there is no file $path"))
-    return compile_script_string(read(path, String), args...; filename = path, kwargs...)
-end
-
 # where the executable of a script is made, and its name: `(dir, name)`, from what was given after the script (the directory, and the name of the file by default)
 script_destination(file::AbstractString, dir::AbstractString = pwd(), name::AbstractString = first(splitext(basename(file)))) = (String(dir), String(name))

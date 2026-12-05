@@ -1,4 +1,4 @@
-// The host of a program for wasm64 on Node.js 24 or later: `node name.mjs arguments...` (this file and `wasm_host_core.js`, as `cross_link` joins them).
+// The host of a program for wasm64 on Node.js 24 or later: `node name.mjs arguments...` (this file and `core.js`, as `write_wasm_hosts` joins them).
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -13,3 +13,14 @@ const platform = {
   sleep: (ms) => { Atomics.wait(sleepCell, 0, 0, ms); },
 };
 
+// what a program does: the line that is appended for one calls this
+function runMain() {
+  process.exitCode = runProgram(platform, fs.readFileSync(wasmPath), [wasmPath, ...process.argv.slice(2)]);
+}
+
+// for a library, which exports it: the functions of a library, `const library = await load(); library.name(...)`
+async function load({ imports } = {}) {
+  const host = instantiate(platform, fs.readFileSync(wasmPath), imports);
+  host.instance.exports.__static_init();
+  return wrapLibrary(host, SIGNATURES);
+}

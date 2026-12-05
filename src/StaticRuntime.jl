@@ -176,6 +176,7 @@ function early_entry_check(c, args, rooted; method_table, params, target)
 end
 
 include("cross.jl")                       # programs for another architecture or system: `target = "x86_64-apple-macosx11.0.0"`
+include("wasm.jl")                        # what is particular to WebAssembly
 
 # the `Regex`es that are constants of the program: each is given a program (see `overrides/regex_replace.jl`)
 function register_regex_constants!(mod, c)
@@ -343,6 +344,25 @@ function compile_executable(args...; output::Symbol = :executable, kwargs...)
 end
 
 """
+    compile_script(path, [dir], [name]; evaluate = :init, globals = :promote, scope = :soft, kwargs...)
+    compile_script_string(code, [dir], [name]; filename = "script.jl", kwargs...)
+
+Compile the Julia script in the file `path` (or the code in `code`) to an executable that does what `julia script.jl args...` does, and give the path of it. The program has
+`ARGS`, the arguments of the command line. See `docs/src/scripts.md`: what the compiler works out when compiling, and what is left for the program.
+
+`dir` is where the executable is made (the current directory) and `name` its name (that of the file). The other keywords are those of [`compile_executable`](@ref).
+"""
+function compile_script_string(code::AbstractString, args...; filename::AbstractString = "script.jl", evaluate::Symbol = :init, globals::Symbol = :promote, scope::Symbol = :soft, kwargs...)
+    main = lower_script(code, filename; evaluate, globals, scope)
+    return compile_executable(main, (Vector{String},), script_destination(filename, args...)...; kwargs...)
+end
+
+function compile_script(path::AbstractString, args...; kwargs...)
+    isfile(path) || throw(ArgumentError("there is no file $path"))
+    return compile_script_string(read(path, String), args...; filename = path, kwargs...)
+end
+
+"""
     compile_shlib(f, types, [path], [name]; kwargs...)
     compile_shlib([(f, types), ...], [path], [name]; kwargs...)
 
@@ -353,20 +373,11 @@ The keywords are those of [`compile_executable`](@ref), except that a library is
 not counted when `gc = :auto` decides whether it needs the collector, so a library that allocates anywhere else has one (see [Memory and the garbage collector](@ref)).
 """
 function compile_shlib(args...; target = default_target(), kwargs...)
-    # (a library for a page is one function that calls the others: see cross.jl)
+    # (a library for a page is one function that calls the others: see library.jl)
     resolve_target(target) isa Target{WebAssembly} && return compile_wasm_library(args...; target, kwargs...)
     # (several functions are made as one: see library.jl)
     !isempty(args) && !(args[1] isa Function) && length(args[1]) > 1 && return compile_library_of(args...; target, kwargs...)
     return compile_library_as_given(args...; target, kwargs...)
-end
-
-# a native library of the functions as they are, with the module that StaticCompiler makes for each
-function compile_library_as_given(args...; kwargs...)
-    return run_front_end(:compile_shlib, args...; program = true, foreign = true, kwargs...) do entry_args, job, kw
-        target = library_target(job.target)
-        StaticCompiler.compile_shlib(entry_args...; job.method_table, job.params, target = static_target(target), job.llvm_postprocess, job.strip,
-                                     merge(library_hooks(target), (; cflags = link_flags(target, job.small; shared = true)), kw)...)
-    end
 end
 
 # (the typed code is what inference makes: nothing is made of it that a hook or the stripping of debug information is for)
@@ -459,8 +470,7 @@ export static_result, static_status, static_status_batch, undefined_symbols, all
 export gc_live_bytes, gc_collections, gc_heap_bytes
 
 include("script.jl")
-include("library.jl")                     # `compile_shlib` of several functions, which are made as one
-include("jsimport.jl")                    # `@jsimport`: functions of the page that WebAssembly calls
+include("library.jl")                     # what `compile_shlib` is made of (native and WebAssembly), and `@jsimport`
 export @jsimport
 
 # Precompilation: what every compilation runs is compiled with the package (`PrecompileTools`)

@@ -1,9 +1,13 @@
-# A shared library of several functions, native or for WebAssembly.
+# Libraries, and how compiled code and what calls it hand values to each other: `compile_shlib` (which is in `StaticRuntime.jl`) for several functions, native or WebAssembly; the hosts in JavaScript that are written
+# for WebAssembly; and `@jsimport`, the functions of a page that compiled code calls (a program too, and not only a library).
+
+## A shared library of several functions, native or for WebAssembly
+#
 #
 # StaticCompiler makes a module for each function of a library and links them, and each would have a runtime of its own (what is done to the code, `llvm_postprocess`, links the runtime to each): two functions
 # that allocate or throw clash in the link, and would not have one heap or one collector if they did not. So the library is made as one function, `static_library_call(k, arguments, result)`, which calls the `k`th of
 # the functions with the values that are in the 8-byte slots at `arguments`, and puts what it returns in the slot at `result`: so there is one module, with one runtime. For a native library, each function is then
-# a C function (made in the IR, when the code is complete) that fills the slots and calls it; the host of a library for WebAssembly does the same in JavaScript (`runtime/wasm_host_library.js`).
+# a C function (made in the IR, when the code is complete) that fills the slots and calls it; the host of a library for WebAssembly does the same in JavaScript (`runtime/library.js`).
 #
 # (The functions can not be compiled as they are and given their names afterwards: the optimizer, which sees all of their callers, leaves out of a function what no caller needs, such as a result that is a constant.)
 
@@ -101,4 +105,186 @@ function library_target(target::Target)
     target = with_default_sysroot(target)
     is_foreign(target) && throw(ArgumentError("`compile_shlib` makes a library for the host's own system and architecture, or for WebAssembly: not for `$(target.triple)`"))
     return target
+end
+
+# a native library of the functions as they are, with the module that StaticCompiler makes for each
+function compile_library_as_given(args...; kwargs...)
+    return run_front_end(:compile_shlib, args...; program = true, foreign = true, kwargs...) do entry_args, job, kw
+        target = library_target(job.target)
+        StaticCompiler.compile_shlib(entry_args...; job.method_table, job.params, target = static_target(target), job.llvm_postprocess, job.strip,
+                                     merge(library_hooks(target), (; cflags = link_flags(target, job.small; shared = true)), kw)...)
+    end
+end
+
+## WebAssembly: `compile_shlib`, and the hosts that load a library or run a program
+
+# what follows the link of a program for WebAssembly: the hosts that run it (`node name.mjs`, and `import { run } from "./name.browser.mjs"` for a browser) are written next to the module
+function write_wasm_hosts(wasm::AbstractString; signatures = nothing)
+    base = endswith(wasm, ".wasm") ? wasm[1:end-5] : wasm
+    write(base * ".mjs", wasm_host_source("node"; signatures))
+    write(base * ".browser.mjs", wasm_host_source("browser"; signatures))
+    return
+end
+
+# The host of a program for WebAssembly: the function that has the C library and the system (`core.js`), after the shell of the platform that gives it files, the clock and the streams.
+# For a library (`signatures`: see `wasm_signature`), the functions that load it follow, in place of those that run a program.
+function wasm_host_source(platform::AbstractString; signatures = nothing)
+    part(name) = read(joinpath(@__DIR__, "runtime", "wasm", name), String)
+    parts = [part("$platform.mjs"), part("core.js")]
+    if signatures === nothing
+        # (what is exported, or run: the shell of the platform has what a program and a library do)
+        push!(parts, platform == "node" ? "runMain();\n" : "export { run };\n")
+    else
+        entries = join(("  $(repr(name)): { args: [$(join(map(repr, args), ", "))], ret: $(repr(ret)) }," for (name, args, ret) in signatures), "\n")
+        push!(parts, part("library.js"), "const SIGNATURES = {\n$entries\n};\n", "export { load };\n")
+    end
+    return join(parts, "\n")
+end
+
+# The name in Julia of a type that a function of a library can take or return, which is what the host converts values by. Others are refused: JavaScript would have to know how they are laid out
+function wasm_type_name(@nospecialize(T), what::AbstractString)
+    T in SLOT_TYPES && return string(nameof(T))
+    T === Nothing && what == "return" && return "Nothing"
+    is_slot_type(T) && return eltype(T) in SLOT_TYPES ? "Ptr{$(nameof(eltype(T)))}" : "Ptr{Cvoid}"
+    throw(ArgumentError("a function of a library for WebAssembly can not $(what == "return" ? "return" : "take") a `$T`: only $(join(SLOT_TYPES, ", ")), pointers, and `nothing` as a result (pass arrays as a pointer and a length)"))
+end
+
+# The function that the host calls once when it has loaded a library: what `main` of a program does first
+function add_library_initializer!(mod::LLVM.Module)
+    LLVM.context!(LLVM.context(mod)) do
+        f = LLVM.Function(mod, "__static_init", LLVM.FunctionType(LLVM.VoidType(), LLVM.LLVMType[]))
+        LLVM.@dispose builder = LLVM.IRBuilder() begin
+            LLVM.position!(builder, LLVM.at_end(LLVM.BasicBlock(f, "entry")))
+            wasm_stack_top_prologue(builder, mod)
+            LLVM.ret!(builder)
+        end
+    end
+    return mod
+end
+
+# `compile_shlib` for WebAssembly. StaticCompiler has no shared libraries for it: `lld` links a module that has no `main`, and the hosts that load it are written next to it
+function compile_wasm_library(args...; target, demangle = true, kwargs...)
+    funcs, rest = args[1] isa Function ? ([(args[1], args[2])], args[3:end]) : (collect(args[1]), args[2:end])
+    path = length(rest) >= 1 ? String(rest[1]) : pwd()
+    name = length(rest) >= 2 ? String(rest[2]) : StaticCompiler.fix_name(first(first(funcs)))
+    # (what JavaScript calls them: the names that the symbols of a native library would be, as `demangle` says)
+    names = String.(Base.invokelatest(StaticCompiler.compiled_names, funcs; demangle, target = static_target(resolve_target(target))))
+    types = library_signatures(funcs; method_table = get(kwargs, :method_table, method_table))
+    signatures = [(n, [wasm_type_name(T, "argument") for T in args], wasm_type_name(ret, "return")) for (n, (args, ret)) in zip(names, types)]
+    entry = [(library_dispatcher(funcs, types), DISPATCHER_TYPES)]
+    return run_front_end(:compile_shlib, entry, path, name; program = true, foreign = true, target, kwargs...) do entry_args, job, kw
+        make_wasm_library(entry_args...; signatures, job..., kw...)
+    end
+end
+
+function make_wasm_library(funcs, path, name; signatures, target::Target{WebAssembly}, small::Bool = false, cflags = ``, kwargs...)
+    target = with_llc(target)
+    before_link(target)
+    mkpath(path)
+    hooks = target_hooks(target)
+    finalize = mod -> (hooks.llvm_finalize(mod); add_library_initializer!(mod))
+    objects = extra_objects(target, path, name)
+    try
+        StaticCompiler.generate_obj(funcs, path, name; target = target.static, demangle = true, kwargs..., llvm_finalize = finalize)
+        object = joinpath(path, "$name.o")
+        wasm = joinpath(abspath(path), "$name.wasm")
+        exports = ["--export=__static_init", "--export=static_library_call"]
+        run(`$(StaticCompiler.lld()) -flavor wasm -mwasm64 --no-entry $exports --export-memory --allow-undefined -o $wasm $object $objects $(target.static.toolchain.flags) $(link_flags(target, small)) $cflags`)
+        write_wasm_hosts(wasm; signatures)
+        return wasm
+    finally
+        foreach(o -> rm(o; force = true), objects)
+    end
+end
+
+## `@jsimport`
+
+# `@jsimport`: functions of the page that a program or library for WebAssembly calls.
+#
+# `@jsimport function name(a::A, ...)::R body end` defines `name`, which calls `js_import`. In ordinary Julia, and in native programs, that runs `body`. For WebAssembly it is replaced (`replace_on_target!`) by
+# `js_call`, which calls a function that the module imports. The name of the import says what is called, with what, and what it gives (`__jsimport:name:A,B:R`), so that the host needs nothing else to call the
+# function of the page of that name with the values converted (`runtime/wasm/core.js`).
+
+const JS_IMPORT_PREFIX = "__jsimport:"
+
+@noinline js_import(fallback::F, ::Val{name}, ::Type{R}, args::Vararg{Any,N}) where {F,name,R,N} = R === Nothing ? (fallback(args...); nothing)::R : convert(R, fallback(args...))::R
+
+llvm_type_name(T::Type) = T === Nothing ? "void" : T <: Ptr ? "ptr" : T === Float64 ? "double" : T === Float32 ? "float" : string("i", 8 * sizeof(T))
+
+# what an argument can be: a number, or an array of numbers or a string, which the page is given a copy of
+is_js_argument(@nospecialize(T)) = T in SLOT_TYPES || T === String || (T isa DataType && T <: Vector && eltype(T) in SLOT_TYPES)
+js_type_name(@nospecialize(T)) = T <: Vector ? "Vector{$(nameof(eltype(T)))}" : string(nameof(T))
+
+@generated function js_call(fallback, ::Val{name}, ::Type{R}, args...) where {name,R}
+    symbol = string(JS_IMPORT_PREFIX, name, ":", join(map(js_type_name, args), ","), ":", nameof(R))
+    # an array or a string is two arguments of the import: where its data is, and how many elements (or bytes) it has
+    body = Expr(:block)
+    values, passed, kept = Any[], Type[], Symbol[]
+    for (i, T) in enumerate(args)
+        x = Symbol(:x, i)
+        push!(body.args, :($x = args[$i]))
+        if T === String || T <: Vector
+            P = T === String ? Ptr{UInt8} : Ptr{eltype(T)}
+            push!(values, :(pointer($x)), T === String ? :(ncodeunits($x)) : :(length($x)))
+            push!(passed, P, Int)
+            push!(kept, x)
+        else
+            push!(values, x)
+            push!(passed, T)
+        end
+    end
+    result = llvm_type_name(R)
+    types = [llvm_type_name(T) for T in passed]
+    parameters = join((string(t, " %", i - 1) for (i, t) in enumerate(types)), ", ")
+    call = string("call ", result, " @\"", symbol, "\"(", parameters, ")")
+    ir_body = R === Nothing ? "$call\n  ret void" : "%result = $call\n  ret $result %result"
+    ir = """
+    declare $result @"$symbol"($(join(types, ", ")))
+    define $result @entry($parameters) #0 {
+      $ir_body
+    }
+    attributes #0 = { alwaysinline }
+    """
+    llvmcall = :(Base.llvmcall(($ir, "entry"), $R, Tuple{$(passed...)}, $(values...)))
+    # (the arrays and strings are kept while the page copies them)
+    push!(body.args, isempty(kept) ? llvmcall : Expr(:macrocall, GlobalRef(Base.GC, Symbol("@preserve")), LineNumberNode(@__LINE__, Symbol(@__FILE__)), kept..., llvmcall))
+    return body
+end
+
+replace_on_target!(:wasm, js_import, js_call)
+
+"""
+    @jsimport function name(a::A, b::B)::R
+        # what ordinary Julia does
+    end
+
+Declare `name` as a function that a page gives to a program or library for WebAssembly (`load(..., { imports: { name: (a, b) => ... } })`). The arguments are `Bool`s, integers up to 64 bits and floats, which the result is
+too, or `Nothing`. An argument can also be a `Vector` of those, or a `String`, which the page is given a copy of (a typed array, a string). Each argument and the result have to be given a type. In ordinary Julia and in programs for other targets the body is run. See [A library for a page](@ref).
+"""
+macro jsimport(definition)
+    usage = "`@jsimport function name(a::A, ...)::R body end`, with a type for each argument and for the result"
+    Meta.isexpr(definition, :function, 2) || throw(ArgumentError("use $usage"))
+    signature, body = definition.args
+    Meta.isexpr(signature, :(::), 2) && Meta.isexpr(signature.args[1], :call) || throw(ArgumentError("use $usage"))
+    call, R = signature.args
+    name, arguments = call.args[1], call.args[2:end]
+    name isa Symbol && all(a -> Meta.isexpr(a, :(::), 2) && a.args[1] isa Symbol, arguments) || throw(ArgumentError("use $usage"))
+    names = [a.args[1] for a in arguments]
+    types = [a.args[2] for a in arguments]
+    fallback = gensym(name)
+    return esc(quote
+        function $fallback($(arguments...))
+            $body
+        end
+        $(check_js_types)(($(types...),), $R)
+        Core.@__doc__ function $name($(arguments...))
+            return $(js_import)($fallback, $(Val(name)), $R, $(names...))
+        end
+    end)
+end
+
+function check_js_types(arguments, R)
+    all(is_js_argument, arguments) && (R === Nothing || R in SLOT_TYPES) ||
+        throw(ArgumentError("a function of `@jsimport` takes $(join(SLOT_TYPES, ", ")), `Vector`s of those and `String`s, and returns one of the numbers or `Nothing`: not `$arguments` and `$R`"))
+    return nothing
 end

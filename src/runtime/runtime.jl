@@ -7,8 +7,12 @@
 # are left untouched. We define all of those here, so that code which allocates (`Vector`,
 # `Dict`, `String`, boxes, closures, ...) links to a standalone binary.
 #
-# Policy: there is no garbage collector. Allocation is `malloc`/`calloc` and memory is never
-# freed unless the program manages it itself (see `StaticTools.MallocArray`, Bumper, ...).
+# Memory is that of a heap of the program's own (`heap.jl`), which has a conservative mark and sweep garbage collector. Whether a program has the collector is the `gc` option
+# (by default, `:auto`: if something is allocated that is not allocated a finite number of times); without it, nothing is freed unless the program does that itself
+# (`StaticTools.MallocArray`, Bumper, ...).
+#
+# The files of this module are the code that is compiled into programs (the heap, the shim) and what links it to the module of a program. For WebAssembly, the host
+# that a program runs on, in JavaScript, is in `wasm/` (it is not part of this Julia module).
 
 module Runtime
 

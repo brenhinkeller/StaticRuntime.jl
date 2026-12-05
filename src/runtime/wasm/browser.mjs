@@ -1,4 +1,4 @@
-// The host of a program for wasm64 in a browser (or any JavaScript with WebAssembly `memory64` and exception handling, Deno and Bun included): this file and `wasm_host_core.js`, as `cross_link` joins them.
+// The host of a program for wasm64 in a browser (or any JavaScript with WebAssembly `memory64` and exception handling, Deno and Bun included): this file and `core.js`, as `write_wasm_hosts` joins them.
 //
 //   import { run } from './name.browser.mjs';
 //   const result = await run('name.wasm', { args: ['--n', '10'], files: { '/data/input.csv': csvText }, stdout: (text) => log.append(text) });
@@ -173,4 +173,21 @@ async function browserPlatform(source, { env = {}, files = {}, stdin = '', stdou
   const finish = () => { for (const f of exits) f(); [1, 2].forEach((fd) => { const t = decoders[fd].decode(); if (t) sinks[fd](t); }); };
   const results = { readFile: (path) => memory.readFile(path), list: (path) => memory.list(path), fs: memory };
   return { bytes, platform, finish, results };
+}
+
+// what a program exports as `run`
+async function run(source, options = {}) {
+  const { bytes, platform, finish, results } = await browserPlatform(source, options);
+  const exitCode = runProgram(platform, bytes, ['program', ...(options.args ?? [])], options.imports);
+  finish();
+  return { exitCode, ...results };
+}
+
+// what a library exports as `load`
+// the functions of a library: `const library = await load('name.wasm', { stdout }); library.name(...)`. `library.files` is the files that it has, which are in memory
+async function load(source, options = {}) {
+  const { bytes, platform, results } = await browserPlatform(source, options);
+  const host = instantiate(platform, bytes, options.imports);
+  host.instance.exports.__static_init();
+  return Object.assign(wrapLibrary(host, SIGNATURES), { files: results });
 }

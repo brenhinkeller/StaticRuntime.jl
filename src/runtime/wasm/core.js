@@ -1,7 +1,7 @@
 // The host of a program for wasm64: what a program has of a C library and of a system is in these functions, which the program imports (`env.name`), written for Node.js 24 or later
 // (memory64 and 64-bit tables are on by default). Pointers and sizes are 64 bits: `BigInt`s here. Run: `node name.mjs [arguments]`.
-// The functions are those of `WASM_HOST_FUNCTIONS` in src/cross.jl (the others are refused when the program is made). Not here: files, processes, threads.
-// Not a module of its own: `write_wasm_hosts` puts this function after a shell for the platform (`wasm_host_node.mjs`, `wasm_host_browser.mjs`), which gives it what the platform has: `P.fs` (the functions of
+// The functions are those of `host_functions(::WebAssembly)` in src/wasm.jl (the others are refused when the program is made). Not here: files, processes, threads.
+// Not a module of its own: `write_wasm_hosts` puts this function after a shell for the platform (`node.mjs`, `browser.mjs`), which gives it what the platform has: `P.fs` (the functions of
 // Node's `fs` that are used here), `P.process` (`env`, `pid`, `cwd`, `chdir`, `hrtime.bigint`, `onExit`), `P.os` (`hostname`, `totalmem`, `freemem`) and `P.sleep(milliseconds)`.
 // A function of the page that the module calls (`@jsimport`): `symbol` is `__jsimport:name:ArgumentTypes:ResultType`, by the names of Julia's types
 function jsImport(symbol, imported, bytes) {
@@ -40,7 +40,7 @@ function jsImport(symbol, imported, bytes) {
   };
 }
 
-// `instantiate` makes the instance of a module with the functions that it imports; `runProgram` runs the `main` of a program, and a library is called with `wrapLibrary` (`wasm_host_library.js`)
+// `instantiate` makes the instance of a module with the functions that it imports; `runProgram` runs the `main` of a program, and a library is called with `wrapLibrary` (`library.js`)
 function instantiate(P, wasmBytes, imported = {}) {
 const { fs, os, process } = P;
 const module = new WebAssembly.Module(wasmBytes);
