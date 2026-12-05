@@ -37,6 +37,18 @@ silenced() = something(Base.ScopedValues.get(silenced_value()), Some(false))
 end
 @device_override Base.CoreLogging.global_logger(logger::Base.CoreLogging.NullLogger) = (log_state().silent = true; logger)
 
+# Any other logger would have no effect (the macros do not ask which logger there is), so that messages that it hides, or
+# sends elsewhere, would be written: compiling warns, and the program stops if it comes to it.
+@generated function unsupported_logger(::Type{L}) where {L}
+    message = string("a logger of the type `", L, "` is not supported in standalone binaries, which have the default logger and `NullLogger`")
+    compile_warning!((:logger, L), message * ": the program stops if it uses it")
+    # (the compiler is not to know that this always throws: a program that uses such a logger on every path would not
+    # have a type, and would be refused with an error that does not say why)
+    return :(Base.compilerbarrier(:const, true) && error($message); nothing)
+end
+@device_override Base.CoreLogging.with_logger(f::Function, logger::AbstractLogger) = (unsupported_logger(typeof(logger)); f())
+@device_override Base.CoreLogging.global_logger(logger::AbstractLogger) = (unsupported_logger(typeof(logger)); logger)
+
 Base.CoreLogging.shouldlog(::StaticLogger, level, _module, group, id) = true
 Base.CoreLogging.min_enabled_level(::StaticLogger) = Info
 

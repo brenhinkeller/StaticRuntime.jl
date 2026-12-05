@@ -373,7 +373,7 @@ What is read is, for the compiler, a value of one of those types (a union that J
   (`┌ Warning: message`, the keywords as `│   key = value`, and `└ @ file:line`). 
   `@debug` is off, as it is in Julia without `JULIA_DEBUG`, and the code of it is not in the binary. 
   There is only one logger, and `maxlog` is not kept: the message is written each time. `with_logger(NullLogger())` and `global_logger(NullLogger())` silence it;
-  other loggers have no effect.
+  with any other logger compiling warns, and the program stops if it comes to it.
 * **Mmap**: `Mmap.mmap(path, Vector{T}, dims, offset)`; the memory is not unmapped before the program ends
 * **Sockets**: the address types, and the client side of TCP on macOS and Linux: `getaddrinfo`, `getalladdrinfo`, `connect(host, port)`, and reading and writing the `TCPSocket` (`print`, `write`, `read`, `readline`, `readuntil`, `readavailable`, `eof`, `close`).
   These block: nothing else runs while the program waits for the other end, and there is no time limit. Errors are Julia's `IOError` and `DNSError`. Not supported: `listen`, `accept`, UDP, named pipes, TLS
@@ -383,6 +383,20 @@ What is read is, for the compiler, a value of one of those types (a union that J
 * **UUIDs**, including `uuid4()`
 
 # Other packages
+
+## SpecialFunctions
+
+Some of SpecialFunctions calls libraries (the math library, OpenSpecFun and its AMOS), which the program loads as it does any other.
+With `libraries = :replace` (and so for WebAssembly), these functions of **real** arguments are computed in Julia instead:
+
+* `erfcx` (which `logccdf` of a `Normal` is made of), `erfi` and `dawson`, to within a few units of the last digit;
+* the Bessel and Airy functions `besselj0`, `besselj1`, `bessely0`, `bessely1`, `besselj`, `bessely`, `besseli`, `besselk`, `besselix`, `besselkx`,
+  `hankelh1`, `hankelh2`, `besselh`, `airyai`, `airybi`, `airyaiprime`, `airybiprime`, and what SpecialFunctions makes of them (`sphericalbesselj`),
+  **if the program also loads [Bessels.jl](https://github.com/JuliaMath/Bessels.jl)** (`import Bessels`; `using` both makes their names ambiguous).
+
+The last digits can differ from Julia's (for Bessel functions of large arguments, around the ninth digit), and a Bessel or Airy function that is infinite
+or overflows gives `Inf` where Julia throws. Not with `libraries = :replace`: functions of complex arguments (`erf(z)`, `besselj(1, z)`, ...), the scaled
+`besseljx`, `besselyx`, `hankelh1x`, `airyaix` and their like, and `BigFloat`s.
 
 ## Plotting
 

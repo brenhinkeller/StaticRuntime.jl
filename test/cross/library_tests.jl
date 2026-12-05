@@ -19,3 +19,33 @@ end
     @test_throws "can not take" compile_shlib(length, (String,), dir, "refused"; target = "wasm64-unknown-unknown")
     @test_throws "can not return" compile_shlib(string, (Int,), dir, "refused"; target = "wasm64-unknown-unknown")
 end
+
+# The `fma` of the host for WebAssembly, which works in doubles where it can, against the one that works with integers
+@testset "fma of the WebAssembly host" begin
+    node = node_command()
+    if node === nothing
+        @info "skipped: no Node.js"
+    else
+        host = read(joinpath(pkgdir(StaticRuntime), "src", "runtime", "wasm", "core.js"), String)
+        functions = host[findfirst("function decodeDouble", host)[1]:findfirst("const cMax", host)[1]-1]
+        check = functions * raw"""
+        const D = new DataView(new ArrayBuffer(8));
+        const bits = () => { D.setUint32(0, Math.random() * 2**32); D.setUint32(4, Math.random() * 2**32); return D.getFloat64(0); };
+        const any = (s) => (Math.random() < 0.5 ? -1 : 1) * (1 + Math.random()) * 2 ** Math.floor((Math.random() - 0.5) * s);
+        // (few digits, so that results are often halfway between two doubles)
+        const few = () => (Math.random() < 0.5 ? -1 : 1) * (1 + Math.floor(Math.random() * 64) / 64 + (Math.random() < 0.5 ? 2 ** -52 : 0) + (Math.random() < 0.5 ? 2 ** -27 : 0)) * 2 ** Math.floor(Math.random() * 8);
+        let bad = 0;
+        const check = (a, b, c) => { if (!Object.is(fma(a, b, c), exactFma(a, b, c))) bad++; };
+        for (let i = 0; i < 20000; i++) {
+          const a = any(40), b = any(40);
+          check(any(60), any(60), any(120)); check(a, b, -(a * b)); check(a, b, any(4) * a * b * 2 ** -53);
+          check(few(), few(), few()); check(few(), few(), few() * 2 ** -53); check(any(900), any(900), any(1800)); check(bits(), bits(), bits());
+        }
+        for (const a of [0, -0, 1, -1, Infinity, NaN, 5e-324, 1.7976931348623157e308]) for (const b of [0, -0, 1, -1, Infinity, 3]) for (const c of [0, -0, 1, -1, Infinity, NaN]) check(a, b, c);
+        process.stdout.write(String(bad));
+        """
+        script = joinpath(mktempdir(), "fma.js")
+        write(script, check)
+        @test read(`$node $script`, String) == "0"
+    end
+end

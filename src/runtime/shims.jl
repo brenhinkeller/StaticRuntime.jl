@@ -460,9 +460,12 @@ define linkonce_odr ptr @jl_genericmemory_to_string(ptr %m, i64 %n) {
   ret ptr %s
 }
 
-; only reached for elements that are not `isbits`: references (pointer-sized), and structs that contain references, stored
-; inline. The size of an element is in the layout of the type of the memory (its first field), which is there when the
-; code has what it needs of the types for `===` (see `egal_layout!`: it is for this as well)
+; only reached for elements that are not `isbits`: references (pointer-sized), structs that contain references, stored
+; inline, and unions of types that are `isbits` (`Union{Int,Float64}`). The size of an element and the flags of the
+; memory are in the layout of its type (its first field), which is there when the code has what it needs of the types for
+; `===` (see `egal_layout!`: it is for this as well). A memory of such a union has, after the elements, a byte for each
+; that says its type, and what is given for the places in it (`%dd`, `%sd`) are the numbers of the elements, not
+; addresses (`jl_genericmemory_copyto` of Julia's `genericmemory.c`)
 define linkonce_odr void @jl_genericmemory_copyto(ptr %dm, ptr %dd, ptr %sm, ptr %sd, i64 %n) {
   %tagp = getelementptr inbounds i8, ptr %dm, i64 -8
   %tag = load i64, ptr %tagp, align 8
@@ -473,7 +476,35 @@ define linkonce_odr void @jl_genericmemory_copyto(ptr %dm, ptr %dd, ptr %sm, ptr
   %elsz32 = load i32, ptr %layout, align 4
   %elsz = zext i32 %elsz32 to i64
   %bytes = mul i64 %n, %elsz
+  %flagsp = getelementptr inbounds i8, ptr %layout, i64 18
+  %flags = load i16, ptr %flagsp, align 2
+  %unionbit = and i16 %flags, 16
+  %isunion = icmp ne i16 %unionbit, 0
+  br i1 %isunion, label %union, label %plain
+plain:
   call void @llvm.memmove.p0.p0.i64(ptr %dd, ptr %sd, i64 %bytes, i1 false)
+  ret void
+union:
+  %di = ptrtoint ptr %dd to i64
+  %si = ptrtoint ptr %sd to i64
+  %dlen = load i64, ptr %dm, align 8
+  %slen = load i64, ptr %sm, align 8
+  %dslot = getelementptr inbounds i8, ptr %dm, i64 8
+  %sslot = getelementptr inbounds i8, ptr %sm, i64 8
+  %ddata = load ptr, ptr %dslot, align 8
+  %sdata = load ptr, ptr %sslot, align 8
+  %doff = mul i64 %di, %elsz
+  %soff = mul i64 %si, %elsz
+  %dest = getelementptr inbounds i8, ptr %ddata, i64 %doff
+  %src = getelementptr inbounds i8, ptr %sdata, i64 %soff
+  call void @llvm.memmove.p0.p0.i64(ptr %dest, ptr %src, i64 %bytes, i1 false)
+  %dall = mul i64 %dlen, %elsz
+  %sall = mul i64 %slen, %elsz
+  %dsel0 = getelementptr inbounds i8, ptr %ddata, i64 %dall
+  %ssel0 = getelementptr inbounds i8, ptr %sdata, i64 %sall
+  %dsel = getelementptr inbounds i8, ptr %dsel0, i64 %di
+  %ssel = getelementptr inbounds i8, ptr %ssel0, i64 %si
+  call void @llvm.memmove.p0.p0.i64(ptr %dsel, ptr %ssel, i64 %n, i1 false)
   ret void
 }
 

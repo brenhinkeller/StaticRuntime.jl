@@ -202,3 +202,37 @@ end
 @testset "A field of a union of types, of which one has it" begin
     check_cases(["twice" => () -> uf_update_twice(@opaque(0), 2, 3), "nothing" => () -> uf_update_twice(@opaque(2), 2, 3)])
 end
+
+# A vector of a union of types without references keeps a byte for each element that says its type, apart from the
+# values: what copies the elements (`copy`, a slice, growth, ...) has to copy both
+struct UnA; x::Float64; end
+struct UnB; x::Float64; y::Float64; end
+struct UnC end
+union_of_structs(n) = Union{UnA,UnB,UnC}[i % 3 == 0 ? UnC() : isodd(i) ? UnA(i) : UnB(i, i) for i in 1:n]
+union_code(x) = x isa UnA ? 1 : x isa UnB ? 2 : x === nothing ? 4 : x isa Int ? 5 : x isa Float64 ? 6 : x === missing ? 7 : 3
+codes(v) = (s = 0; for x in v; s = (10s + union_code(x)) % 1_000_000_007; end; s)
+function union_copies()
+    v = union_of_structs(opaque(11))
+    w = similar(v)
+    copyto!(w, v)
+    println(codes(v), " ", codes(copy(v)), " ", codes(w), " ", codes(v[3:9]), " ", codes(vcat(v, v)))
+    p = eltype(v)[]
+    for x in v
+        push!(p, x)
+    end
+    pushfirst!(p, UnC()); insert!(p, 5, UnA(0.0)); deleteat!(p, 2); popfirst!(p); resize!(p, 8)
+    copyto!(p, 3, p, 1, 5) # (of one part of a memory to another that overlaps it)
+    println(codes(p), " ", codes(reverse(v)), " ", codes(append!(copy(v), p)))
+    numbers = Union{Int,Float64,Nothing}[i % 3 == 0 ? nothing : isodd(i) ? i : i + 0.5 for i in 1:opaque(10)]
+    gaps = Union{Float64,Missing}[isodd(i) ? i : missing for i in 1:opaque(10)]
+    println(codes(copy(numbers)), " ", codes(numbers[2:7]), " ", codes(copy(gaps)), " ", sum(skipmissing(copy(gaps))))
+    d = Dict{Int,Union{Int,Float64}}()
+    for i in 1:opaque(100)
+        d[i] = isodd(i) ? i : i + 0.5
+    end
+    return count(x -> x isa Int, values(d))
+end
+
+@testset "Copies of vectors of unions" begin
+    check_cases([union_copies])
+end

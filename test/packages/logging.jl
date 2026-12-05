@@ -28,3 +28,19 @@ end
     ])
 end
 
+
+# (any other logger would have no effect, so the program stops when it comes to one)
+function log_other_logger()
+    println("before")
+    Base.CoreLogging.with_logger(Base.CoreLogging.SimpleLogger(STDERR, Base.CoreLogging.Warn)) do
+        @info "hidden in Julia"
+    end
+    return 0
+end
+log_other_logger_main(argc::Int, argv::Ptr{Ptr{UInt8}}) = log_other_logger()
+
+@testset "Other loggers" begin
+    code, err = @test_logs (:warn, r"SimpleLogger.*not supported") match_mode = :any run_main_failing(log_other_logger_main)
+    @test code != 0
+    @test occursin("a logger of the type", err) && !occursin("hidden in Julia", err)
+end

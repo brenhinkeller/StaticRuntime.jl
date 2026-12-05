@@ -40,7 +40,7 @@ host_functions(::WebAssembly) = ["calloc", "malloc", "realloc", "free", "exit", 
                              # (the system, the time, strings and sorting)
                              "getpid", "gettimeofday", "time", "gmtime_r", "localtime_r", "setenv", "unsetenv", "gethostname", "sysconf", "symlink", "readlink", "strcmp", "strncmp", "qsort", "bsearch",
                              # (the math library: the functions that Math has, and the error and gamma functions)
-                             "asinh", "acosh", "atanh", "exp10", "erf", "erfc", "tgamma", "lgamma", "lgamma_r",
+                             "asinh", "acosh", "atanh", "exp10", "erf", "erfc", "tgamma", "lgamma", "lgamma_r", "erff", "erfcf", "tgammaf", "lgammaf",
                              # (what the code generator makes of `setjmp` and `longjmp`, with the functions below: these are not imports)
                              "setjmp", "longjmp"]
 

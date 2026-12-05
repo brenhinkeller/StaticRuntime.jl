@@ -23,7 +23,7 @@ Works: see [Supported libraries and packages](support.md).
 Does not work:
 * `Unicode.normalize` and `isequal_normalized` (the tables are in libjulia's copy of utf8proc, which is not a library of its own). Grapheme breaks (`graphemes`, `titlecase` of a string, `textwidth` of a string) work: they are tabulated when this package is compiled, from the utf8proc of the Julia that compiles it.
 * `base64encode` of several values of different types in one call, and `base64encode(f, args...)` of a function with arguments. 
-* Loggers other than `NullLogger`: `with_logger(ConsoleLogger(stderr, Logging.Warn))` compiles, but **the logger has no effect** (an `@info` in it is still written)
+* Loggers other than `NullLogger` (`with_logger(ConsoleLogger(stderr, Logging.Warn))`, `global_logger`): compiling warns, and the program stops with a message if it comes to one
 * `Test`: `@testset` and `@test_throws` are refused when compiling, and `@test` can take so long to compile as to be unusable
 * `Distributed` and `SharedArrays` (compiling does not finish in reasonable time), `Profile`, `FileWatching`, and `InteractiveUtils.subtypes`
 * `Timer`

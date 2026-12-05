@@ -175,7 +175,7 @@ function roundedDouble(S, e) {                      // the double that is neares
   const r = Number(A) * Math.pow(2, half1) * Math.pow(2, exp - half1);
   return negative ? -r : r;
 }
-function fma(a, b, c) {
+function exactFma(a, b, c) {                      // by integers: any arguments, and slow
   if (!isFinite(a) || !isFinite(b) || !isFinite(c) || a === 0 || b === 0) return a * b + c;
   const [ma, ea] = decodeDouble(a), [mb, eb] = decodeDouble(b);
   const P = ma * mb, pe = ea + eb;
@@ -184,6 +184,30 @@ function fma(a, b, c) {
   const e = Math.min(pe, ce);
   const S = (P << BigInt(pe - e)) + (C << BigInt(ce - e));
   return S === 0n ? a * b + c : roundedDouble(S, e);
+}
+// `fma` in doubles, much faster, where no part of it can overflow or lose digits to a subnormal number (Boldo and
+// Melquiond, "Emulation of FMA and correctly rounded sums"): the exact product and sums are kept as pairs of a double
+// and its error, and the last sum of two errors is rounded to odd, so that the result is rounded once.
+const oddF64 = new Float64Array(1), oddU32 = new Uint32Array(oddF64.buffer); // (little-endian, as WebAssembly is)
+function fma(a, b, c) {
+  const x = Math.abs(a), y = Math.abs(b), z = Math.abs(c);
+  if (!(x > 1e-130 && x < 1e130 && y > 1e-130 && y < 1e130 && (z === 0 || (z > 1e-260 && z < 1e260)))) return exactFma(a, b, c);
+  const p = a * b;
+  const as = a * 134217729, ah = as - (as - a), al = a - ah;     // (each factor as two halves of its digits)
+  const bs = b * 134217729, bh = bs - (bs - b), bl = b - bh;
+  const pl = ((ah * bh - p) + ah * bl + al * bh) + al * bl;      // a * b = p + pl
+  const t = c + pl, tc = t - c, tl = (c - (t - tc)) + (pl - tc); // c + pl = t + tl
+  const v = p + t, vp = v - p, vl = (p - (v - vp)) + (t - vp);   // p + t = v + vl
+  const w = tl + vl, wt = w - tl, we = (tl - (w - wt)) + (vl - wt);
+  if (we !== 0) {
+    oddF64[0] = w;
+    if ((oddU32[0] & 1) === 0) {                  // to the neighbor, which is odd, on the side of the error
+      if ((we > 0) === (w > 0)) oddU32[0] += 1;
+      else { if (oddU32[0] === 0) oddU32[1] -= 1; oddU32[0] -= 1; }
+    }
+  }
+  const r = v + (we !== 0 ? oddF64[0] : w);
+  return r === 0 ? a * b + c : r;                 // (the sign of a zero)
 }
 const cMax = (a, b) => Number.isNaN(a) ? b : Number.isNaN(b) ? a : (a === 0 && b === 0 ? (Object.is(a, -0) ? b : a) : Math.max(a, b));
 const cMin = (a, b) => Number.isNaN(a) ? b : Number.isNaN(b) ? a : (a === 0 && b === 0 ? (Object.is(a, -0) ? a : b) : Math.min(a, b));
@@ -197,6 +221,7 @@ const libm = {
   asinh: Math.asinh, acosh: Math.acosh, atanh: Math.atanh, exp10: (x) => Math.pow(10, x),
   erf: (x) => erfFunction(x), erfc: (x) => erfcFunction(x), tgamma: (x) => gammaFunction(x), lgamma: (x) => lgammaFunction(x),
   lgamma_r: (x, signPtr) => { dv().setInt32(Number(signPtr), x < 0 && Math.floor(x) % 2 !== 0 ? -1 : 1, true); return lgammaFunction(x); },
+  erff: (x) => Math.fround(erfFunction(x)), erfcf: (x) => Math.fround(erfcFunction(x)), tgammaf: (x) => Math.fround(gammaFunction(x)), lgammaf: (x) => Math.fround(lgammaFunction(x)),
 };
 
 // The error function and the gamma function: series and continued fractions, accurate to a few units of the last digit or two (the ones of a C library are not these: the last digits can differ).
