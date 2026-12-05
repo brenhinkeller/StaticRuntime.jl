@@ -56,6 +56,7 @@ Use `@device_override` when the argument types alone decide the replacement and 
 | `tuple(...)`, and `getfield` of a tuple, with an element of a `Union` | `split_tuple`, `split_getfield`                  | otherwise `jl_f_tuple`, of the runtime                                      |
 | `isdefined(x, name)` with a `name` that is not a constant             | `struct_isdefined`                               | a builtin of the runtime                                                    |
 | a vector literal with a splat of something that is not a tuple        | `splat_vector`                                   | otherwise the runtime's apply                                               |
+| a splat of a collection into `print`, `string`, or a function that folds its arguments | `splat_call`: a loop    | otherwise the runtime's apply                                    |
 | `show(io, T)` of a type that is a value (`DataType`)                  | `show_type_value`                                | the text of the type is in a table that the linker makes                    |
 | `setindex!` and `notify` of a constant object, where an extension says | the extension's function, with the object's key | code of its own for each object                                             |
 | `f(x, args...)` of a package function, with a constant object `x`     | `object_call(f, key, ...)`                       | code of its own for each object, so that a recursion over objects is known at each level |

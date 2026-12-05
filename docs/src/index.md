@@ -110,7 +110,7 @@ as discussed in [Supported libraries and packages](support.md). This includes:
 * **Standard libraries and packages.** Most of the standard libraries, and a survey of packages that is kept as tests,
   in [`test/packages/`](https://github.com/brenhinkeller/StaticRuntime.jl/tree/main/test/packages).
   OrdinaryDiffEq, UnicodePlots, JuMP with HiGHS, Makie and CairoMakie, Distributions, StatsBase, NaNStatistics,
-  DataStructures, StaticArrays, Graphs, Parsers, OrderedCollections and MPI.jl.
+  DataStructures, StaticArrays, Graphs, Parsers, OrderedCollections, Observables, OptParse, ProgressMeter and MPI.jl.
 * **A few calls that Julia leaves to the runtime.** Calls on values of abstract types and of `Any` are made over the types that
   the program can have, and calls of functions taken from collections over the functions that the program has (see
   [Compiling: overrides, passes, and inference](compiling.md)).

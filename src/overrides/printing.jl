@@ -683,3 +683,8 @@ end
 # its text is Julia's, made then. This is the code that `show` of a `Type` has for one that is not: it is compiled for each type of stream that reaches it, and with many packages loaded, of which `Plots` is one,
 # each took the optimizer more than 10 seconds (the intersections of types with all that the modules have).
 @device_override Base.show_unionaliases(io::IO, x::Union) = false
+
+# The hints that packages register for error messages (`register_error_hint`) are for the REPL: they are kept in an
+# `IdDict` by the type of the exception, which is not in a program. Without this, `showerror` of a `BoundsError`, a
+# `DomainError` and others does not compile.
+@device_override Base.Experimental.show_error_hints(io, ex, args...) = nothing

@@ -267,7 +267,8 @@ end
 
 ## Splats
 
-# A vector literal with a splat of something that is not a tuple: the call of `splat_vector` with the parts, where Julia
+# A splat of something that is not a tuple, of a vector literal or of a function that folds or prints its arguments
+# (`max(v...)`, `string(v...)`): the call of `splat_vector` or `splat_call` with the parts, where Julia
 # would call the runtime. Left to Julia where it knows each part's length (tuples, or a static vector whose elements it
 # iterates), as its call info says (an `ApplyCallInfo` with the iteration of each non-tuple part).
 function CC.abstract_call_known(interp::OverridesInterpreter, f::typeof(Core._apply_iterate), arginfo::CC.ArgInfo, si::CC.StmtInfo,
@@ -275,6 +276,12 @@ function CC.abstract_call_known(interp::OverridesInterpreter, f::typeof(Core._ap
     plan = splat_plan(arginfo.argtypes)
     plan === nothing && return julia_call(interp, f, arginfo, si, vtypes, sv, max_methods)
     parts = Any[CC.widenconst(t) for t in arginfo.argtypes[4:end]]
+    # Julia's own call is inferred first, to find whether it knows the lengths. Not where it can't, for arrays and
+    # ranges into a function that folds or prints: what it would infer is the fold of values of any type, which is a
+    # call over all of the registered types, and slow to compile
+    if plan[1] === splat_call && all(P -> fixed_tuple(P) || P <: Union{Array,AbstractRange,SubArray}, parts)
+        return redirect(interp, plan[1], plan[2], plan[3], arginfo, si, vtypes, sv)
+    end
     return redirect_after(interp, f, arginfo, si, vtypes, sv, max_methods) do result
         julia_iterates_all(result.info, parts) ? nothing : plan
     end
@@ -290,17 +297,25 @@ function julia_iterates_all(@nospecialize(info), parts::Vector{Any})
     return true
 end
 
-# (the arguments of `redirect` for the splat: `splat_vector(Val(T), Val(skip), parts...)`, or `nothing` for a call that
-# is not a vector literal, has only tuples, or whose type depends on more than the types)
+# (the arguments of `redirect` for the splat: `splat_vector(Val(T), Val(skip), parts...)` or `splat_call(f,
+# parts...)`, or `nothing` for a call of another function, that has only tuples, or whose type depends on more than the
+# types)
 function splat_plan(argtypes::Vector{Any})
     length(argtypes) >= 4 || return nothing
     CC.singleton_type(argtypes[2]) === Base.iterate || return nothing
     g = CC.singleton_type(argtypes[3])
-    (g === Base.vect || g === Base.getindex) || return nothing
+    vector = g === Base.vect || g === Base.getindex
+    vector || g isa Function || return nothing
     parts = Any[CC.widenconst(t) for t in argtypes[4:end]]
     length(parts) <= SPLAT_MAX_PARTS || return nothing
     all(fixed_tuple, parts) && return nothing
     all(isconcretetype, parts) || return nothing
+    if !vector
+        _, _, types = splat_items(parts, false)
+        all(isconcretetype, types) || return nothing
+        splat_prints(g, types) || folds_from_the_left(g, types) || return nothing
+        return (splat_call, Any[g], 4)
+    end
     if g === Base.getindex
         # (`T[...]`: the type is the first element of the first part, a constant)
         first_part = argtypes[4]

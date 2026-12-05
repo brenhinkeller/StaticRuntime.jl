@@ -117,3 +117,14 @@ end
         "stacktrace"         => () -> (try; error(opaque("x")); catch; length(stacktrace(catch_backtrace())) >= 0 ? 1 : 0; end),
     ])
 end
+
+# `showerror` of a `BoundsError` and a `DomainError` (which Julia writes the hints that are registered for after)
+function showerror_made()
+    showerror(STDOUT, BoundsError([1, 2], opaque(3))); println(STDOUT)
+    showerror(STDOUT, DomainError(opaque(-1.0), "negative")); println(STDOUT)
+    return 0
+end
+
+@testset "`showerror` of exceptions of Base" begin
+    check_cases([showerror_made])
+end

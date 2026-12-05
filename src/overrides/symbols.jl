@@ -293,10 +293,10 @@ function splat_items(parts, skip::Bool)
     for (k, P) in enumerate(parts)
         if P isa DataType && P <: Tuple && !any(Base.isvarargtype, P.parameters)
             for j in (k == 1 && skip ? 2 : 1):fieldcount(P)
-                push!(items, :(getfield(parts[$k], $j))); push!(spread, false); push!(types, fieldtype(P, j))
+                push!(items, :(getfield(getfield(parts, $k), $j))); push!(spread, false); push!(types, fieldtype(P, j))
             end
         else
-            push!(items, :(parts[$k])); push!(spread, true); push!(types, eltype(P))
+            push!(items, :(getfield(parts, $k))); push!(spread, true); push!(types, eltype(P))
         end
     end
     return items, spread, types
@@ -334,6 +334,58 @@ for n in 1:SPLAT_MAX_PARTS
         # (`parts`, the tuple of the arguments, which the code that is made reads; the types of the arguments are what
         # it is made for)
         return Expr(:block, Expr(:(=), :parts, Expr(:tuple, $(QuoteNode.(args)...))), splat_vector_body(T, skip, ($(args...),)))
+    end
+end
+
+# A splat of something that is not a tuple into a function that prints its arguments one after another, or that folds
+# them from the left: a loop over the parts. Which functions fold is what Julia's methods say: Base's `+`, `*`, `&`,
+# `|`, `xor`, `max`, `min` and `kron` of more than two arguments are one definition, `afoldl` of the two-argument
+# function, so the loop does the same, to the same bits, for any types that have no method of their own for more
+# arguments (`+` of arrays does, and `*` of strings, which is `string`).
+const SPLAT_PRINTED = (print, println, string)
+
+splat_prints(g, types) = any(f -> f === g, SPLAT_PRINTED) || (g === (*) && all(t -> t <: Union{AbstractString,AbstractChar}, types))
+
+# whether every method that a call of `g` with three or more arguments of the types could be of is that definition
+function folds_from_the_left(g, types)
+    T = Union{types...}
+    matches = Base._methods_by_ftype(Tuple{typeof(g),T,T,T,Vararg{T}}, -1, Base.get_world_counter())
+    return matches !== nothing && !isempty(matches) &&
+           all(m -> m.method.module === Base && m.method.sig === Tuple{typeof(g),Any,Any,Any,Vararg{Any}}, matches)
+end
+
+# `body(x)` for each element `x` of the parts, in order
+function splat_each(body, parts)
+    items, spread, _ = splat_items(parts, false)
+    return Any[spread[i] ? :(for x in $(items[i]); $(body(:x)); end) : :(let x = $(items[i]); $(body(:x)); end) for i in eachindex(items)]
+end
+
+function splat_call_body(f, parts)
+    if f <: Union{typeof(print),typeof(println)}
+        # (the first argument is the stream, if it is one)
+        first_part = parts[1]
+        stream = first_part <: Tuple && fieldcount(first_part) >= 1 && fieldtype(first_part, 1) <: IO
+        rest = splat_each(x -> stream ? :(print(io, $x)) : :(print($x)), parts)
+        stream && (rest[1] = :(nothing)) # (the first item is the stream)
+        newline = f === typeof(println) ? (stream ? :(print(io, '\n')) : :(print('\n'))) : :nothing
+        return Expr(:block, stream ? :(io = getfield(getfield(parts, 1), 1)) : :nothing, rest..., newline, :nothing)
+    elseif f === typeof(string) || splat_prints(f.instance, splat_items(parts, false)[3]) # (`*` of strings)
+        return Expr(:block, :(io = IOBuffer()), splat_each(x -> :(print(io, $x)), parts)..., :(String(take!(io))))
+    end
+    # (the function of the first two elements, then of the result and each of the others; of one element alone, Julia's
+    # is the method of one argument. The first element has its own variable, so that the type of the result is that of
+    # `f` of two, which may not be the type of an element: `+` of `Bool`s)
+    fold = splat_each(parts) do x
+        :(if count == 0; head = $x; elseif count == 1; result = f(head, $x); else; result = f(result, $x); end; count += 1)
+    end
+    return Expr(:block, :(local head, result), :(count = 0), fold...,
+                :(count == 0 && error("a splat of no arguments into a function that needs some")),
+                :(count == 1 ? f(head) : result))
+end
+for n in 1:SPLAT_MAX_PARTS
+    args = [Symbol(:p, k) for k in 1:n]
+    @eval @generated function splat_call(f, $(args...))
+        return Expr(:block, Expr(:(=), :parts, Expr(:tuple, $(QuoteNode.(args)...))), splat_call_body(f, ($(args...),)))
     end
 end
 

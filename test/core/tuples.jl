@@ -125,3 +125,50 @@ const UNION_TUPLE_ANY = Any[1, 2.5]
         "a pair of values of two types"              => () -> (t = (opaque(1) > 1 ? 1 : 2.5, "s"); println(t[1] + 1, " ", t[2]); 0),
     ])
 end
+
+# A splat of a vector into a function that folds its arguments, or prints them (`splat_call`)
+sp_ints() = [opaque(3), 1, 4, 1, 5]
+sp_words() = [opaque("ab"), "cd"]
+sp_floats() = [0.1i for i in 1:opaque(10)]
+function splat_folds()
+    v, x = sp_ints(), sp_floats()
+    println(max(v...), " ", min(v..., -2), " ", +(v...), " ", *(v...))
+    println(+(x...), " ", max(0.5, x...), " ", +(v..., x...))
+    return +([true, true]...) + (max(Int8.(v)...) isa Int8)
+end
+function splat_printed()
+    v, w = sp_ints(), sp_words()
+    println(string(w...), string("<", v..., ">"), *("x", w..., "y"))
+    println(v...)
+    print("a", w..., 1.5, "\n")
+    println(stdout, w...)
+    return length(string(sp_floats()...))
+end
+function splat_of_nothing()
+    try
+        return max(Int[]...)
+    catch
+        return opaque(-1)
+    end
+end
+
+@testset "Splats into folds and printing" begin
+    check_cases([splat_folds, splat_printed, splat_of_nothing])
+end
+
+# which functions fold is what Julia's methods say: a type that has only the two-argument one folds too
+struct SpMod5; x::Int; end
+sp_chars() = [Char(opaque(97)), 'b']
+Base.:+(a::SpMod5, b::SpMod5) = SpMod5(mod(a.x + b.x, 5))
+function splat_other_folds()
+    v = [opaque(12), 10, 6]
+    println((&)(v...), " ", |(v...), " ", xor(v...), " ", *(sp_chars()...))
+    println(+([1.5 + opaque(0)]...), " ", min([opaque(7)]...)) # (of one element)
+    # (`+` of `Bool`s is an `Int`, of one of them too: the type is not that of the elements)
+    println(+([opaque(1) == 1]...), " ", +([true, opaque(1) == 1, true]...))
+    return +([SpMod5(opaque(3)), SpMod5(4), SpMod5(2)]...).x
+end
+
+@testset "Splats into other folds" begin
+    check_cases([splat_other_folds])
+end

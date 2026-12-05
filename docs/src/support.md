@@ -24,6 +24,16 @@ For example:
 * **`reshape(x, :, n)`** is supported
 * **`@assert cond "message $x"`** works (the message is a `String`, made when the assertion fails).
 
+## Splatting
+
+A tuple can be splatted into anything. A collection whose length is only known when the program runs (`f(v...)`) works where the splat can be written as a loop, when the type of the elements is concrete:
+
+* a vector literal (`[v..., x]`, `T[v...]`),
+* `print`, `println`, `string`, and `*` of strings and characters,
+* functions for which Julia's method of three or more arguments applies the function of two from the left: `+`, `*`, `&`, `|`, `xor`, `max`, `min` and `kron`, including those of your own types that define only the method of two.
+
+Up to 8 arguments and collections can be mixed, as in `max(a, v..., w...)`. The result has the type that Julia gives (`+` of `Bool`s is an `Int`). A splat of no elements into one of the folding functions is an error. Other splats (`f(v...)` of a function of your own, `hypot(v...)`) are not supported.
+
 ## Input and output
 
 The standard streams of Julia are libuv streams, which need the Julia runtime. 
@@ -362,7 +372,8 @@ What is read is, for the compiler, a value of one of those types (a union that J
 * **Logging.** `@warn`, `@info` and `@error` write to the standard error, as the default logger of Julia does to something that is not a terminal
   (`┌ Warning: message`, the keywords as `│   key = value`, and `└ @ file:line`). 
   `@debug` is off, as it is in Julia without `JULIA_DEBUG`, and the code of it is not in the binary. 
-  There is only one logger, and `maxlog` is not kept: the message is written each time.
+  There is only one logger, and `maxlog` is not kept: the message is written each time. `with_logger(NullLogger())` and `global_logger(NullLogger())` silence it;
+  other loggers have no effect.
 * **Mmap**: `Mmap.mmap(path, Vector{T}, dims, offset)`; the memory is not unmapped before the program ends
 * **Printf**: everything except runtime formats
 * **SHA**

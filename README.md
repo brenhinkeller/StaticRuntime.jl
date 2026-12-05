@@ -183,17 +183,30 @@ main(args::Vector{String}) = (println(crc(get(args, 1, "hello"))); 0)
 compile_executable(main, (Vector{String},), "build", "crc")
 ```
 
+Functions can also be compiled to a library, with `compile_shlib`, rather than to a program. For WebAssembly the library comes with the JavaScript to call it from a web page or Node.js (see [A library for a page](docs/src/cross.md)):
+
+```julia
+total(x::Ptr{Float64}, n::Int) = (s = 0.0; for i in 1:n; s += unsafe_load(x, i); end; s)
+compile_shlib([(total, (Ptr{Float64}, Int))], "build", "stats"; target = "wasm64-unknown-unknown")
+```
+
+```js
+import { load } from './stats.browser.mjs';
+const stats = await load('stats.wasm');
+stats.total(new Float64Array([1, 2, 3.5]), 3);          // 6.5
+```
+
 ## Status
 
 What compiles to a standalone binary (the arguments of the command line included), and is checked against Julia in the tests:
 
-* **The language and Base**: allocating code (`Vector`, `Dict` including mixed key and value types, `Set`, `String`, `Symbol` including `Symbol(string)` made at run time, structs, tuples, fields of a `Union{Node,Nothing}`), closures (also stored in collections and called through them), `@cfunction` callbacks (`qsort`, `bsearch`, ...), `try`/`catch`/`finally`, non-`const` global variables, `deepcopy`, `IdDict`, `rand` and `RandomDevice`, files and the standard input, logging (`@warn` and friends), tasks that run to completion (`@async`, `Channel`, `wait`, `fetch`), `atexit`, and finalizers.
+* **The language and Base**: allocating code (`Vector`, `Dict` including mixed key and value types, `Set`, `String`, `Symbol` including `Symbol(string)` made at run time, structs, tuples, fields of a `Union{Node,Nothing}`), closures (also stored in collections and called through them), `@cfunction` callbacks (`qsort`, `bsearch`, ...), `try`/`catch`/`finally`, non-`const` global variables, `deepcopy`, `IdDict`, `rand` and `RandomDevice`, files and the standard input, logging (`@warn` and friends), splatting arrays into vector literals, `print`, `string`, `max`, `+` and the like, tasks that run to completion (`@async`, `Channel`, `wait`, `fetch`), `atexit`, and finalizers.
 * **Printing**: `print`, `println`, `show`, `display` and `text/plain` of numbers, strings, symbols, containers, structs, tuples and matrices, with `IOContext` properties known when compiling; `printf` and `@printf(STDOUT, ...)`.
 * **Filesystem**: `stat`, `mkdir`, `rm`, `readdir`, `cp`, `mv`, and temporary files.
 * **Dynamic dispatch**: calls on `Any` and abstract types are closed over a list of registered types, so they compile (and are exact for abstract types with few concrete subtypes).
 * **Libraries**: BLAS and LAPACK (through libblastrampoline), `BigInt`, `BigFloat`, `Regex`, SuiteSparse (sparse `\`, `lu`, `cholesky`, `qr`), **MPI** (MPI.jl programs run under `mpiexec`), any JLL or library of your own through `ccall`, with `libraries = :system` or `:bundle`; and `finalizer(f, x)` frees what they allocate.
-* **Standard libraries**: `Base64`, `CRC32c`, `LinearAlgebra` (including `schur`, `sqrt` and `log` of matrices), `Mmap` (of files by their path), `Printf`, `Random`, `SHA`, `Serialization` (`serialize`, and `deserialize` over the types that the program has), `Statistics`, `UUIDs` (including `uuid4()`), the address types of `Sockets`, and most of `Dates` and `SparseArrays`.
-* **Packages**: code from other packages compiles like Base's. The standard libraries and these packages are a survey kept as tests (`test/packages`), with the cases that don't work listed in the manual: OrdinaryDiffEq.jl (SciML), UnicodePlots.jl, JuMP.jl with HiGHS, Makie.jl and CairoMakie.jl, DataStructures.jl, Distributions.jl, Graphs.jl, NaNStatistics.jl, OrderedCollections.jl, Parsers.jl, StatsBase.jl, StaticArrays.jl and MPI.jl.
+* **Standard libraries**: `Base64`, `CRC32c`, `DelimitedFiles` (`readdlm` with the type of the elements), `Downloads` (`download`, through libcurl), `Future`, `Libdl`, `LinearAlgebra`, `Logging` (the default logger and `NullLogger`), `Mmap` (of files by their path), `Printf`, `Random`, `SHA`, `Serialization` (`serialize`, and `deserialize` over the types that the program has), `Statistics`, `StyledStrings`, `UUIDs` (including `uuid4()`), the address types of `Sockets`, and most of `Dates` and `SparseArrays`.
+* **Packages**: code from other packages compiles like Base's. The standard libraries and these packages are a survey kept as tests (`test/packages`), with the cases that don't work listed in the manual: OrdinaryDiffEq.jl (SciML), UnicodePlots.jl, JuMP.jl with HiGHS, Makie.jl and CairoMakie.jl, DataStructures.jl, Distributions.jl, Graphs.jl, NaNStatistics.jl, OrderedCollections.jl, Observables.jl, OptParse.jl, Parsers.jl, ProgressMeter.jl, StatsBase.jl, StaticArrays.jl and MPI.jl.
 
 `test/` is the up-to-date list of what is checked, and `test/core/limitations.jl` of what is refused, and what happens then.
 
@@ -213,7 +226,8 @@ Code that we know can't work in a standalone binary is rejected when compiling, 
 The main limits, which the manual has in full:
 
 * **Dynamic behavior**: a value of an unregistered type aborts the program when it reaches a dispatch over registered types (compiling says what it did this way, with `JULIA_DEBUG=StaticRuntime`; `add_dispatch_candidates!` adds types). Not supported: types that are only known when the program runs and can't be listed, `eval`, threads (tasks run to completion, on one thread), and a tuple that has a `Union` as an element and is not removed by inlining (one that a function that is not inlined returns, or that is stored in a collection).
-* **Libraries of Julia that are not libraries of their own**: `Markdown` (its parser needs Julia's), `TOML.parse`, `Unicode.normalize` (its tables are in libjulia's utf8proc; `graphemes`, `titlecase` and `textwidth` work), `@time` and `Test`.
+* **Libraries of Julia that are not libraries of their own**: `Markdown` (its parser needs Julia's), `TOML.parse`, `Unicode.normalize` (its tables are in libjulia's utf8proc).
+* **Standard libraries**: Any not explicitly listed above may not work.
 * **Libraries**: by default a program needs its libraries at the paths that they had when compiling (`libraries = :bundle` copies them next to the program; BLAS is not bundled yet). For WebAssembly, and for cross-compilation, `libraries = :replace` attempts to replace parts of Julia Base and stdlibs that call external libraries with pure Julia code.
 * **Platforms**: macOS, Linux and Windows (MinGW-w64, x86-64) as hosts and as targets of `compile_executable`, and WebAssembly (`wasm64`, run with Node.js 24 or later) as a target. Windows and WebAssembly are generally more experimental than the other targets. The `target` keyword argument (e.g.,  `target = "x86_64-w64-mingw32"` or `target = cross_target(triple)`) allows you to specify a target system, which need not be the host (though not all combinations may be supported; see [Cross-compiling](docs/src/cross.md)). The package is developed on aarch64 Mac, and all three systems are tested in CI (Linux on both x86 and aarch64).
 * **Memory**: the collector is conservative and the heap is not thread-safe (a library called from several threads needs a lock; on a stack that is not its thread's it frees nothing).
