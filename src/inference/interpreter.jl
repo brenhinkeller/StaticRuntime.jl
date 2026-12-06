@@ -128,14 +128,20 @@ end
 
 # `Core.Intrinsics.have_fma(T)` (asked by `fma`, `muladd`, `log`, `^`, ...) is answered when code is generated, from the
 # features of the function it is in, which a program's functions lack: the answer would be no, and `fma` would be done
-# in software, many times slower. The program is made for the machine that compiles it, so Julia's answer there is used.
+# in software on a machine that has the instruction. So it is answered here, for the machine that the program is for:
+# for this one, as Julia answers it here; for another, if its architecture has it (every AArch64), or it was asked for.
+# Where there is none (WebAssembly, an x86-64 that is only known to be a generic one) Julia's code takes the ways that
+# do without, and does not call `fma` of the math library, which is slow: on WebAssembly it is in JavaScript.
+have_fma_on(::HostTarget, T::Type) = Core.Intrinsics.have_fma(T)
+have_fma_on(target::CrossTarget, ::Type) = target.arch === :aarch64 || occursin("+fma", target.static.machine.features)
+
 function CC.abstract_call_known(interp::OverridesInterpreter, f::Core.IntrinsicFunction, arginfo::CC.ArgInfo, si::CC.StmtInfo,
                                 vtypes::VTypes, sv::CC.AbsIntState, max_methods::Int = CC.get_max_methods(interp, f, sv))
     if f === Core.Intrinsics.have_fma && length(arginfo.argtypes) == 2
         t = arginfo.argtypes[2]
         T = t isa Core.Const ? t.val : (t isa DataType && t <: Type && t.parameters[1] isa DataType ? t.parameters[1] : nothing)
         if T isa DataType && T in (Float16, Float32, Float64)
-            return CC.Future(CC.CallMeta(Core.Const(Core.Intrinsics.have_fma(T)), Union{}, CC.EFFECTS_TOTAL, CC.NoCallInfo()))
+            return CC.Future(CC.CallMeta(Core.Const(have_fma_on(compilation().target, T)), Union{}, CC.EFFECTS_TOTAL, CC.NoCallInfo()))
         end
     end
     return julia_call(interp, f, arginfo, si, vtypes, sv, max_methods)

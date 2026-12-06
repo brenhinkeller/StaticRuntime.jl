@@ -49,3 +49,14 @@ end
         @test read(`$node $script`, String) == "0"
     end
 end
+
+# Whether there is `fma` is asked of the target, not of the machine that compiles: WebAssembly has none, so Julia's code
+# for `^`, `log`, ... takes the ways that do without, and not `fma` of the math library, which the host has in JavaScript
+cross_powers(x::Float64, y::Float64) = x^y + log(x) + exp(y) + muladd(x, y, x)
+@testset "No calls of `fma` for WebAssembly" begin
+    text = Ref("")
+    compile_shlib([(cross_powers, (Float64, Float64))], mktempdir(), "powers"; target = "wasm64-unknown-unknown",
+                  inspect_llvm = mod -> (text[] = string(mod)))
+    @test occursin("cross_powers", text[])
+    @test !occursin(r"call [^\n]*@(llvm\.)?fma[\.\(]", text[])
+end

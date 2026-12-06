@@ -1,5 +1,6 @@
 # The environment of the tests of the standard libraries and the packages (`runtests.jl` here): its own, so that the other tests do not have to install and precompile these.
 [deps]
+LsqFit = "2fda8390-95c7-5789-9bda-21331edee243"
 Bessels = "0e736298-9ec6-45e8-9647-e4fc86a2fe38"
 Base64 = "2a0f44e3-6c83-55bd-87e4-b1978d98bd5f"
 CRC32c = "8bf52ea8-c179-5cab-976a-9e18b702a9bc"

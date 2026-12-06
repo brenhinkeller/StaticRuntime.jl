@@ -384,6 +384,12 @@ What is read is, for the compiler, a value of one of those types (a union that J
 
 # Other packages
 
+## LsqFit
+
+`curve_fit` works (weights, bounds, `inplace = true`, forward-mode and finite differences), with `stderror`, `coef` and `dof`
+of the result: an extension has LsqFit's Levenberg-Marquardt steps in place of the parts that need Julia. Not supported:
+`show_trace`, `store_trace`, geodesic acceleration (`avv!`) and a Jacobian that you give.
+
 ## SpecialFunctions
 
 Some of SpecialFunctions calls libraries (the math library, OpenSpecFun and its AMOS), which the program loads as it does any other.
