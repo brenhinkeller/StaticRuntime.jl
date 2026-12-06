@@ -6,7 +6,7 @@
 
 This experimental package attempts to allow the compilation of as much generic Julia code as possible into a single binary, without requiring `libjulia`, using [StaticCompiler.jl](https://github.com/tshort/StaticCompiler.jl) (and in turn [GPUCompiler.jl](https://github.com/JuliaGPU/GPUCompiler.jl)), and to a lesser extent [StaticTools.jl](https://github.com/brenhinkeller/StaticTools.jl). 
 
-The approach involves (1) liberal use of `@device_override` to avoid un-StaticCompiler-able code (as in StaticCompiler.jl, but defined again here so as to not pollute the default StaticCompiler method table), (2) custom compiler passes, GPUCompiler params and LLVM IR transformations, to improve inference and avoid some edge cases that cannot be overridden, and (3) a minimal runtime, including a small optional garbage collector (written in pure Julia), linkers, IO handling, and anything else we need to compile into the binary.
+The approach involves (1) liberal use of `@override` to avoid un-StaticCompiler-able code (as in StaticCompiler.jl, but defined again here so as to not pollute the default StaticCompiler method table), (2) custom compiler passes, GPUCompiler params and LLVM IR transformations, to improve inference and avoid some edge cases that cannot be overridden, and (3) a minimal runtime, including a small optional garbage collector (written in pure Julia), linkers, IO handling, and anything else we need to compile into the binary.
 
 The code and documentation in this package is (unlike StaticCompiler and StaticTools) almost entirely LLM-generated, 
 specifically via Claude code, primarily running Sonnet 5.5. I'm not yet sure how far we'll be able to get, but it's worth a try.
@@ -214,7 +214,7 @@ Code that we know can't work in a standalone binary is rejected when compiling, 
 
 ### How it works
 
-* **An overlay method table** (`@device_override`) replaces the methods of Base that can't be compiled (they use tasks, locks, libuv, `inferencebarrier`, ...) with ones that can.
+* **An overlay method table** (`@override`) replaces the methods of Base that can't be compiled (they use tasks, locks, libuv, `inferencebarrier`, ...) with ones that can.
 * **A runtime written for compiled programs** is linked into the code: allocation, exceptions, boxing, type tags and the like. Julia objects that the code uses as constants (strings, arrays, `Ref`s, types, symbols, non-`const` globals) are copied into the binary, with their type information, so no libjulia is needed.
 * **A garbage collector** (conservative, non-moving, mark and sweep, written in Julia and compiled into the program) frees memory as Julia does, and runs the C finalizers of libraries (e.g., GMP's). It is only in the programs that need it (`gc = :auto`); `gc = true` and `gc = false` always and never include it. See the [manual](docs/src/runtime.md) for how it works and what it can't see.
 * **A loader for libraries** looks functions up the first time that they are called (`dlopen`, `dlsym`), after the libraries that they need, and can find them in a `lib` folder next to the program.

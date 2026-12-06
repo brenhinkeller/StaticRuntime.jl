@@ -15,7 +15,7 @@ end
 MatchContext() = MatchContext(C_NULL)
 match_context() = per_program(MatchContext)
 
-@device_override function Base.PCRE.get_local_match_context()
+@override function Base.PCRE.get_local_match_context()
     ctx = match_context().context
     if ctx == C_NULL
         ctx = Base.PCRE.create_match_context()
@@ -24,7 +24,7 @@ match_context() = per_program(MatchContext)
     return ctx
 end
 
-@device_override function Base.compile(regex::Regex)
+@override function Base.compile(regex::Regex)
     if regex.regex == C_NULL
         regex.regex = Base.PCRE.compile(regex.pattern, regex.compile_options)
         Base.PCRE.jit_compile(regex.regex)

@@ -176,13 +176,13 @@ end
     ismutabletype(T) && return :(int64hash(UInt64(UInt(pointer_from_objref(x))))) # the address
     return :(immutable_id(x, $(UInt64(getfield(T, :hash) % UInt32))))
 end
-@device_override Base.objectid(x) = static_objectid(x)
+@override Base.objectid(x) = static_objectid(x)
 
 # `T == S` of types is a call of libjulia (`jl_types_equal`). Two types are equal if each is a subtype of the other: for
 # concrete types, which there is one object of each, that is `===`, and that is all that has to be looked at when both
 # are concrete. (Types that are not, a `Union` or an abstract type with parameters, are compared by `<:`: the table of
 # `<:` in `runtime/types.jl`.)
-@device_override function Base.:(==)(a::Type, b::Type)
+@override function Base.:(==)(a::Type, b::Type)
     a === b && return true
     (a isa DataType && b isa DataType && isconcretetype(a) && isconcretetype(b)) && return false
     return (a <: b) & (b <: a)
@@ -197,4 +197,4 @@ end
     x isa DataType && return UInt(getfield(x, :hash) % UInt32)
     return @symbolcall static_type_hash(ccall(:jl_value_ptr, Ptr{Cvoid}, (Any,), x)::Ptr{Cvoid})::UInt64
 end
-@device_override Base._jl_type_hash(T::Type) = runtime_type_hash(T)
+@override Base._jl_type_hash(T::Type) = runtime_type_hash(T)

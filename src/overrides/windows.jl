@@ -357,7 +357,7 @@ end
 
 # `Sys.cpu_info()` is libuv's. A program for Windows has one entry for each processor, so that their number is right (HiGHS asks for it when it makes an optimizer on Windows); the model, the speed and the times
 # are not known, and are "unknown" and 0. For other systems it stays the call of libuv, which a program is refused for.
-@device_override function Base.Sys.cpu_info()
+@override function Base.Sys.cpu_info()
     program_system() isa Windows || return libuv_cpu_info()
     n = Int(@symbolcall GetActiveProcessorCount(0xffff::UInt16)::UInt32) # (all processor groups)
     return Base.Sys.CPUinfo[Base.Sys.CPUinfo("unknown", Int32(0), UInt64(0), UInt64(0), UInt64(0), UInt64(0), UInt64(0)) for _ in 1:n]

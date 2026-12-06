@@ -8,7 +8,7 @@
 # references, so the bytes are the same.
 module StaticRuntimeSerializationExt
 
-using StaticRuntime: StaticRuntime, @device_override
+using StaticRuntime: StaticRuntime, @override
 using Serialization: Serialization, Serializer
 
 # `serialize_mod_names(s, m)` for the module `m`, as the writing of its parts: the UUID of the package and the name, and the
@@ -29,10 +29,10 @@ end
     return Expr(:block, mod_names_code(M)..., nothing)
 end
 
-@device_override @inline Serialization.serialize_mod_names(s::Serializer, m::Module) = serialize_mod_names_of(s, Val(m))
+@override @inline Serialization.serialize_mod_names(s::Serializer, m::Module) = serialize_mod_names_of(s, Val(m))
 
 # `serialize(s, m)` of a module
-@device_override @inline function Serialization.serialize(s::Serializer, m::Module)
+@override @inline function Serialization.serialize(s::Serializer, m::Module)
     Serialization.writetag(s.io, Serialization.MODULE_TAG)
     serialize_mod_names_of(s, Val(m))
     Serialization.writetag(s.io, Serialization.EMPTYTUPLE_TAG)
@@ -88,11 +88,11 @@ end
     return :(serialize_type_data_of(s, Val($(QuoteNode(T)))))
 end
 
-@device_override @inline Serialization.serialize_type(s::Serializer, t::DataType, ref::Bool = false) = serialize_type_of(s, Val(t), ref)
-@device_override @inline Serialization.serialize(s::Serializer, t::DataType) = serialize_datatype_of(s, Val(t))
+@override @inline Serialization.serialize_type(s::Serializer, t::DataType, ref::Bool = false) = serialize_type_of(s, Val(t), ref)
+@override @inline Serialization.serialize(s::Serializer, t::DataType) = serialize_datatype_of(s, Val(t))
 
 # (`typeof(x)` has to be known: without `@nospecialize`, which the methods of Julia's have)
-@device_override @inline function Serialization.serialize_cycle_header(s::Serializer, x)
+@override @inline function Serialization.serialize_cycle_header(s::Serializer, x)
     Serialization.serialize_cycle(s, x) && return true
     Serialization.serialize_type(s, typeof(x), true)
     return false
@@ -114,12 +114,12 @@ const SERTAG_KEYS = Any[k for k in Serialization.TAGS[1:Serialization.NSERTAG_KE
     return chain
 end
 
-@device_override @inline Serialization.sertag(v) = sertag_of(v)
+@override @inline Serialization.sertag(v) = sertag_of(v)
 
 # The table of the objects that are written (`cycle_table`) has keys that hold any object (an `IdKey`), whose `objectid` has
 # to be for any type of value: a program that has not been told the types that they have stops (no method of
 # `static_objectid`). What the table looks at is whether it is the same object, so the address of it is hashed.
-@device_override Base.hash(k::Serialization.IdKey, h::UInt) = hash(UInt(ccall(:jl_value_ptr, Ptr{Cvoid}, (Any,), k.val)), h)
+@override Base.hash(k::Serialization.IdKey, h::UInt) = hash(UInt(ccall(:jl_value_ptr, Ptr{Cvoid}, (Any,), k.val)), h)
 
 # the fields of an object of the type `T` (a loop over them, which Julia's has, is not unrolled: `isdefined(x, i)` for a number
 # that is not known is a call of the runtime)
@@ -138,7 +138,7 @@ end
     return body
 end
 
-@device_override function Serialization.serialize_any(s::Serializer, x)
+@override function Serialization.serialize_any(s::Serializer, x)
     tag = Serialization.sertag(x)
     if tag > 0
         return Serialization.write_as_tag(s.io, tag)
@@ -825,7 +825,7 @@ end
 
 # `deserialize(s)` is a read over the types that the program has (for Julia's reader the types of the stream are made when
 # it runs: here they are looked up in those)
-@device_override Serialization.deserialize(s::Serializer) = StaticRuntime.call_over_noted(:deserialize, read_noted_value, s)
+@override Serialization.deserialize(s::Serializer) = StaticRuntime.call_over_noted(:deserialize, read_noted_value, s)
 
 # `serialize(io, x)` of a program: the types that it writes are the types that it can read (what the type holds too)
 @generated function note_serialized(::Type{T}) where {T}
@@ -837,7 +837,7 @@ end
     return body
 end
 
-@device_override function Serialization.serialize(io::IO, x)
+@override function Serialization.serialize(io::IO, x)
     note_serialized(typeof(x))
     ss = Serializer(io)
     Serialization.writeheader(ss)

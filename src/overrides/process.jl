@@ -345,28 +345,28 @@ end
 
 spawn_success(proc::Base.Process) = proc.exitcode == 0 && proc.termsignal == 0
 
-@device_override function Base.run(cmds::Base.AbstractCmd, args...; wait::Bool = true)
+@override function Base.run(cmds::Base.AbstractCmd, args...; wait::Bool = true)
     (isempty(args) && wait) || error("`run` of a command with streams as arguments, or with `wait = false`, is not supported in a compiled program: use `pipeline` for the redirects")
     proc, _ = spawn_and_wait(cmds, false)
     spawn_success(proc) || Base.pipeline_error(proc)
     return proc
 end
 
-@device_override function Base.success(cmds::Base.AbstractCmd)
+@override function Base.success(cmds::Base.AbstractCmd)
     proc, _ = spawn_and_wait(cmds, false)
     return spawn_success(proc)
 end
 
-@device_override function Base.read(cmds::Base.AbstractCmd)
+@override function Base.read(cmds::Base.AbstractCmd)
     proc, out = spawn_and_wait(cmds, true)
     spawn_success(proc) || Base.pipeline_error(proc)
     return out
 end
 
-@device_override Base.read(cmds::Base.AbstractCmd, ::Type{String}) = String(Base.read(cmds))
+@override Base.read(cmds::Base.AbstractCmd, ::Type{String}) = String(Base.read(cmds))
 
 # (the `Process` of a command that has ended has no handle of libuv to close)
-@device_override Base.uvfinalize(proc::Base.Process) = nothing
+@override Base.uvfinalize(proc::Base.Process) = nothing
 
 ## `cmd_gen`, which is what `` `...` `` makes of the words: Base splats tuples of any length (`arg_gen(arg...)`), which a compiled program can't. A word is a
 ## tuple of pieces (`"a$x.txt"` is `("a", x, ".txt")`), each of which gives the strings that are put together, with every combination of
@@ -403,5 +403,5 @@ function cmd_gen_static(parsed::Tuple{Tuple{Base.Cmd},Vararg{Tuple}})
     return Base.Cmd(Base.Cmd(args), cmd.ignorestatus, cmd.flags, cmd.env, cmd.dir, cmd.cpus, cmd.uid, cmd.gid)
 end
 
-@device_override Base.cmd_gen(parsed::Tuple) = cmd_gen_static(parsed)
-@device_override Base.cmd_gen(parsed::Tuple{Vararg{Tuple{Vararg{Union{String,SubString{String}}}}}}) = cmd_gen_static(parsed)
+@override Base.cmd_gen(parsed::Tuple) = cmd_gen_static(parsed)
+@override Base.cmd_gen(parsed::Tuple{Vararg{Tuple{Vararg{Union{String,SubString{String}}}}}}) = cmd_gen_static(parsed)

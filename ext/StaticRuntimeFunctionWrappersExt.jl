@@ -10,15 +10,15 @@
 
 module StaticRuntimeFunctionWrappersExt
 
-using StaticRuntime: @device_override
+using StaticRuntime: @override
 using FunctionWrappers: FunctionWrappers, FunctionWrapper
 
 # (no pointer to a function of the runtime: it is not used)
-@device_override FunctionWrappers.gen_fptr(::Type, ::Type, ::Type) = Ptr{Cvoid}(0)
+@override FunctionWrappers.gen_fptr(::Type, ::Type, ::Type) = Ptr{Cvoid}(0)
 
 # (the arguments are converted to the types of the signature, and the result to its type, as the wrapper does before and
 # after its call)
-@device_override @inline function (f::FunctionWrapper{Ret,Args})(args...) where {Ret,Args}
+@override @inline function (f::FunctionWrapper{Ret,Args})(args...) where {Ret,Args}
     obj = getfield(f, :obj)
     return FunctionWrappers.convert_ret(Ret, obj[](convert_arguments(Args, args)...))
 end

@@ -4,7 +4,7 @@
 
 module StaticRuntimeDelimitedFilesExt
 
-using StaticRuntime: @device_override
+using StaticRuntime: @override
 using DelimitedFiles: DelimitedFiles
 
 # the lines that have something in them, from the line after the first `skipstart`
@@ -44,9 +44,9 @@ end
 contents(input::AbstractString) = read(input, String)
 contents(input::IO) = read(input, String)
 
-@device_override DelimitedFiles.readdlm(input, T::Type; skipstart::Int = 0) =
+@override DelimitedFiles.readdlm(input, T::Type; skipstart::Int = 0) =
     read_matrix(T, contents(input), nothing, skipstart)
-@device_override DelimitedFiles.readdlm(input, dlm::AbstractChar, T::Type; skipstart::Int = 0) =
+@override DelimitedFiles.readdlm(input, dlm::AbstractChar, T::Type; skipstart::Int = 0) =
     read_matrix(T, contents(input), Char(dlm), skipstart)
 
 end

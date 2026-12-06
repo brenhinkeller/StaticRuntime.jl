@@ -28,14 +28,14 @@ struct Silenced end
 silenced_value() = per_program(Base.ScopedValues.ScopedValue{Bool}, Silenced)
 silenced() = something(Base.ScopedValues.get(silenced_value()), Some(false))
 
-@device_override Base.CoreLogging.current_logger_for_env(level::LogLevel, group, _module) =
+@override Base.CoreLogging.current_logger_for_env(level::LogLevel, group, _module) =
     level.level >= Info.level && !(silenced() || log_state().silent) ? StaticLogger() : nothing
 
-@device_override function Base.CoreLogging.with_logger(f::Function, logger::Base.CoreLogging.NullLogger)
+@override function Base.CoreLogging.with_logger(f::Function, logger::Base.CoreLogging.NullLogger)
     value = silenced_value()
     return Base.ScopedValues.@with value => true f()
 end
-@device_override Base.CoreLogging.global_logger(logger::Base.CoreLogging.NullLogger) = (log_state().silent = true; logger)
+@override Base.CoreLogging.global_logger(logger::Base.CoreLogging.NullLogger) = (log_state().silent = true; logger)
 
 # Any other logger would have no effect (the macros do not ask which logger there is), so that messages that it hides, or
 # sends elsewhere, would be written: compiling warns, and the program stops if it comes to it.
@@ -46,14 +46,14 @@ end
     # have a type, and would be refused with an error that does not say why)
     return :(Base.compilerbarrier(:const, true) && error($message); nothing)
 end
-@device_override Base.CoreLogging.with_logger(f::Function, logger::AbstractLogger) = (unsupported_logger(typeof(logger)); f())
-@device_override Base.CoreLogging.global_logger(logger::AbstractLogger) = (unsupported_logger(typeof(logger)); logger)
+@override Base.CoreLogging.with_logger(f::Function, logger::AbstractLogger) = (unsupported_logger(typeof(logger)); f())
+@override Base.CoreLogging.global_logger(logger::AbstractLogger) = (unsupported_logger(typeof(logger)); logger)
 
 Base.CoreLogging.shouldlog(::StaticLogger, level, _module, group, id) = true
 Base.CoreLogging.min_enabled_level(::StaticLogger) = Info
 
 # the file of a message in the library of Julia is shown with the directory of the library of the machine that runs it
-@device_override Base.fixup_stdlib_path(path::String) = path
+@override Base.fixup_stdlib_path(path::String) = path
 
 level_label(level::LogLevel) = level >= Error ? "Error" : level >= Warn ? "Warning" : "Info"
 
@@ -84,7 +84,7 @@ end
 
 # (Base's version has a `try` that reports an error of the logger with another message, which is a lot of code for
 # nothing)
-@device_override Base.CoreLogging.handle_message_nothrow(::StaticLogger, level::LogLevel, msg, _module, group, id, file, line; kwargs...) =
+@override Base.CoreLogging.handle_message_nothrow(::StaticLogger, level::LogLevel, msg, _module, group, id, file, line; kwargs...) =
     write_log(level, msg, file, line, kwargs)
 
 # `│   key = value` for each of the keywords, as code that is made for their names (the types of the values differ)
@@ -99,5 +99,5 @@ end
 end
 
 # an error while making the message (the `catch` of the code of the macro): said, but not what it was
-@device_override Base.CoreLogging.logging_error(::StaticLogger, level, _module, group, id, file, line, err, real::Bool = true) =
+@override Base.CoreLogging.logging_error(::StaticLogger, level, _module, group, id, file, line, err, real::Bool = true) =
     print(STDERR, "┌ Error: Exception while generating log record\n└ @ ", file, ":", line, "\n")

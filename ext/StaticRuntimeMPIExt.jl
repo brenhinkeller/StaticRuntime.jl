@@ -17,7 +17,7 @@
 module StaticRuntimeMPIExt
 
 using StaticRuntime: StaticRuntime
-using StaticRuntime: @device_override
+using StaticRuntime: @override
 using MPI: MPI
 
 # the hooks that are registered now, written as calls of each (the functions are constants, so each call is to a
@@ -34,14 +34,14 @@ end
 HookState() = HookState(false, false)
 hook_state() = StaticRuntime.per_program(HookState)
 
-@device_override function MPI.run_init_hooks()
+@override function MPI.run_init_hooks()
     hook_state().init && return nothing
     hook_state().init = true
     call_hooks(Val(:init))
     return nothing
 end
 
-@device_override function MPI.run_finalize_hooks()
+@override function MPI.run_finalize_hooks()
     hook_state().finalize && return nothing
     hook_state().finalize = true
     call_hooks(Val(:finalize))
@@ -49,7 +49,7 @@ end
 end
 
 # `MPI.Init` of MPI.jl, without the function for `atexit`
-@device_override function MPI.Init(; threadlevel = :serialized, finalize_atexit = true, errors_return = true)
+@override function MPI.Init(; threadlevel = :serialized, finalize_atexit = true, errors_return = true)
     if threadlevel isa Symbol
         threadlevel = MPI.ThreadLevel(threadlevel)
     end

@@ -31,11 +31,11 @@ What these find depends on the whole program, which is why a compilation is made
 
 Code that a binary can not run is replaced in one of two ways.
 
-**`@device_override` replaces a method** (see [Writing overrides](usage.md#Overrides)). It adds a method to this package's method table, which method lookup prefers to Base's for the argument types that it matches. It is plain Julia: every call that dispatches to that signature gets the replacement. Examples: `prod` of a tuple of integers, `print_to_string`, `time_ns`, `getproperty(::Nothing, ::Symbol)`.
+**`@override` replaces a method** (see [Writing overrides](usage.md#Overrides)). It adds a method to this package's method table, which method lookup prefers to Base's for the argument types that it matches. It is plain Julia: every call that dispatches to that signature gets the replacement. Examples: `prod` of a tuple of integers, `print_to_string`, `time_ns`, `getproperty(::Nothing, ::Symbol)`.
 
 **A redirect replaces one call** (`src/inference/redirect.jl`). A hook of inference decides, for each call as it is inferred, to treat it as a call of another function: the replacement is inferred in its place (so the code after it is inferred with what the replacement gives), and the call is written into the code before it is optimized.
 
-|                    | `@device_override`                               | redirect                                                                                       |
+|                    | `@override`                               | redirect                                                                                       |
 |:-------------------|:-------------------------------------------------|:-----------------------------------------------------------------------------------------------|
 | Decided by         | the argument types, by dispatch                  | anything inference knows of the call: constants, unions, the compilation's state (slot types, object keys) |
 | Can replace        | generic functions, which have methods            | also builtins and intrinsics (`getfield`, `tuple`, `apply_type`, `isdefined`), which have none |
@@ -46,7 +46,7 @@ Code that a binary can not run is replaced in one of two ways.
 
 The two combine: a redirect happens before methods are looked up, and the replacement is then looked up in the method table, overrides first, as any call is.
 
-Use `@device_override` when the argument types alone decide the replacement and the function is a generic one: it is simpler and needs no change to the compiler. A redirect is for what depends on more than the types of the call (whether an argument is a constant, which object it is, what the slots hold), for builtins, and for replacements that need arguments that only exist when compiling. The redirects of this package:
+Use `@override` when the argument types alone decide the replacement and the function is a generic one: it is simpler and needs no change to the compiler. A redirect is for what depends on more than the types of the call (whether an argument is a constant, which object it is, what the slots hold), for builtins, and for replacements that need arguments that only exist when compiling. The redirects of this package:
 
 | Call                                                                  | Made a call of                                   | Why                                                                         |
 |:----------------------------------------------------------------------|:-------------------------------------------------|:----------------------------------------------------------------------------|

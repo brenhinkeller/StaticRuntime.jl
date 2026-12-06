@@ -4,10 +4,10 @@
 
 module StaticRuntimeProgressMeterExt
 
-using StaticRuntime: @device_override
+using StaticRuntime: @override
 using ProgressMeter: ProgressMeter, Progress, ncalls, next!
 
-@device_override function ProgressMeter.progress_map(args...; mapfun = map, progress = Progress(ncalls(mapfun, args...)),
+@override function ProgressMeter.progress_map(args...; mapfun = map, progress = Progress(ncalls(mapfun, args...)),
                                                      channel_bufflen = 0, kwargs...)
     isempty(args) && return mapfun(; kwargs...)
     f = first(args)

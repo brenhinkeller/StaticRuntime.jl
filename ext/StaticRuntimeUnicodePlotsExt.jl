@@ -3,7 +3,7 @@
 
 module StaticRuntimeUnicodePlotsExt
 
-using StaticRuntime: @device_override
+using StaticRuntime: @override
 using UnicodePlots: UnicodePlots
 
 # The keywords of a plot are split, by name, into those of the plot (`PLOT_KEYS`) and the others, with `filter` of the
@@ -31,7 +31,7 @@ end
     return Expr(:tuple, kw_pairs_expr(NT, plot), kw_pairs_expr(NT, other))
 end
 
-@device_override UnicodePlots.split_plot_kw(kw::Base.Pairs{Symbol,V,I,<:NamedTuple}) where {V,I} = split_named(getfield(kw, :data))
+@override UnicodePlots.split_plot_kw(kw::Base.Pairs{Symbol,V,I,<:NamedTuple}) where {V,I} = split_named(getfield(kw, :data))
 
 # `filter(f, kw)` of the keywords of a call (`callable(hist; info, filter(p -> p.first ≢ :nbins, kw)...)`) is the
 # `filter` of a dictionary, a `Dict` made when the program runs, and what is splatted into the keywords of another call
@@ -54,7 +54,7 @@ end
     return block
 end
 
-@device_override Base.@constprop :aggressive @inline function Base.filter(f, kw::Base.Pairs{Symbol,V,I,<:NamedTuple}) where {V,I}
+@override Base.@constprop :aggressive @inline function Base.filter(f, kw::Base.Pairs{Symbol,V,I,<:NamedTuple}) where {V,I}
     return filter_named(f, getfield(kw, :data))
 end
 
@@ -63,7 +63,7 @@ end
 # is only known when the program runs (a tuple of a length that depends on the sizes). A vector keeps its dimension here
 # (what the package makes of one that has one element is a plot of a single value, not of an array that has no
 # dimensions), and the rest is as the package has it.
-@device_override function UnicodePlots.histogram(x::AbstractVector; closed = :left, vertical = false, stats = true, kw...)
+@override function UnicodePlots.histogram(x::AbstractVector; closed = :left, vertical = false, stats = true, kw...)
     len = length(x)
     nbins = get(kw, :nbins, UnicodePlots.sturges(len))
     hist = UnicodePlots.fit(UnicodePlots.Histogram, x; closed, nbins)
@@ -92,7 +92,7 @@ end
 # and the function is the color map's (the rest is as the package has it), for a matrix of `Float64`s: the limits of
 # another type are printed as that type, which `Float64`s are not, so those are left to the package (and are refused
 # when compiling).
-@device_override function UnicodePlots.heatmap(
+@override function UnicodePlots.heatmap(
         A::AbstractMatrix{T};
         xlim = UnicodePlots.KEYWORDS.xlim,
         ylim = UnicodePlots.KEYWORDS.ylim,
@@ -233,7 +233,7 @@ end
 # keywords of the plot and the grid that is drawn have types that are unions. The limits are `Float64`s here, and the
 # rest is as the package has it, for a vector of `Float64` radii (others are left to the package, as their limits are
 # printed as their own type).
-@device_override function UnicodePlots.polarplot(θ::AbstractVector, r::AbstractVector{Float64}; rlim = (0, 0), kw...)
+@override function UnicodePlots.polarplot(θ::AbstractVector, r::AbstractVector{Float64}; rlim = (0, 0), kw...)
     pkw, okw = UnicodePlots.split_plot_kw(kw)
 
     max_r = Float64(last(UnicodePlots.is_auto(rlim) ? extrema(r) : rlim))
@@ -253,7 +253,7 @@ end
     return UnicodePlots.polarplot!(plot, θ, r; rlim, okw...)
 end
 
-@device_override function UnicodePlots.polarplot!(
+@override function UnicodePlots.polarplot!(
         plot::UnicodePlots.Plot{<:UnicodePlots.Canvas},
         θ::AbstractVector,
         r::AbstractVector{Float64};
@@ -301,7 +301,7 @@ end
 # that is the default (`:identity`: `zscale` is a symbol, a function or a tuple, and the height and the matrix of the
 # points are of a type for each). The type of the limits of the colors is one of two (`(0, 0)` as integers, or the
 # extrema of the heights), so they are `Float64`s. The rest is the package's.
-@device_override function UnicodePlots.surfaceplot(
+@override function UnicodePlots.surfaceplot(
         x::AbstractVector,
         y::AbstractVector,
         A::Union{Function, AbstractMatrix};
@@ -333,7 +333,7 @@ end
     return UnicodePlots.surfaceplot!(plot, X, Y, Z, H; colormap, okw...)
 end
 
-@device_override function UnicodePlots.surfaceplot!(
+@override function UnicodePlots.surfaceplot!(
         plot::UnicodePlots.Plot{<:UnicodePlots.Canvas},
         X::AbstractMatrix,
         Y::AbstractMatrix,
@@ -374,12 +374,12 @@ end
 # carry the default of a keyword through the constructors of a plot). Only the scale that is the default is supported in
 # a program: the symbol is then a function that is one type, and the canvas, the plot and what is done with them have
 # the types that they have.
-@device_override UnicodePlots.scale_callback(scale::Symbol) = scale === :identity ? identity : error("only the `:identity` scale of an axis is supported in a compiled program")
+@override UnicodePlots.scale_callback(scale::Symbol) = scale === :identity ? identity : error("only the `:identity` scale of an axis is supported in a compiled program")
 
 # The limits of an axis are `Float64`s, or the integers that were given (`lims` as `(0, 0)` when the plot is not given
 # any): a value of one of two types, which is the type of the origin of the canvas, of the keywords that the canvas is
 # made with, and so of a call that the compiler can only make when the program runs. They are all `Float64` here.
-@device_override function UnicodePlots.extend_limits(vec::AbstractVector, lims, scale::Union{Symbol,Function})
+@override function UnicodePlots.extend_limits(vec::AbstractVector, lims, scale::Union{Symbol,Function})
     scale = UnicodePlots.scale_callback(scale)
     mi, ma = UnicodePlots.as_float(extrema(lims))
     if iszero(mi) && iszero(ma)
@@ -411,7 +411,7 @@ end
 # the default): a scheme of another type is an error.
 const COLORSCHEME = typeof(UnicodePlots.ColorSchemes.colorschemes[:viridis])
 
-@device_override function UnicodePlots.colormap_callback(cmap::Symbol)
+@override function UnicodePlots.colormap_callback(cmap::Symbol)
     cdata = UnicodePlots.ColorSchemes.colorschemes[cmap]::COLORSCHEME
     return (z, minz, maxz) -> begin
         isfinite(z) || return UnicodePlots.INVALID_COLOR

@@ -3,7 +3,7 @@
 
 # `sleep` is a timer of libuv, which needs the event loop. Here it is the tasks that are scheduled, run, and then
 # `nanosleep` (started again with the time that is left if a signal interrupts it)
-@device_override function Base.sleep(sec::Real)
+@override function Base.sleep(sec::Real)
     sec >= 0 || throw(ArgumentError("sleep time must be nonnegative, got $sec"))
     isnan(sec) && throw(ArgumentError("sleep time must not be NaN"))
     yield() # (the tasks that are scheduled run while the program sleeps: see `tasks.jl`)
@@ -32,7 +32,7 @@ end
 # takes it. A lock keeps which task holds it, and how many times. Taking a lock that another task holds can't wait: the
 # holder is lower on the stack than the task that runs, and is not resumed before that one returns. So it is an error.
 # (Base's `lock` pulls in the whole task scheduler, to wait.)
-@device_override function Base.trylock(l::ReentrantLock)
+@override function Base.trylock(l::ReentrantLock)
     task = current_task()
     holder = @atomic :monotonic l.locked_by
     if holder === nothing
@@ -46,12 +46,12 @@ end
     return true
 end
 
-@device_override function Base.lock(l::ReentrantLock)
+@override function Base.lock(l::ReentrantLock)
     trylock(l) || error("deadlock: a lock is held by a task that can't go on before the one that takes it returns (the tasks of a program run one at a time, each to its end)")
     return nothing
 end
 
-@device_override function Base.unlock(l::ReentrantLock)
+@override function Base.unlock(l::ReentrantLock)
     (@atomic :monotonic l.locked_by) === current_task() ||
         error(l.reentrancy_cnt == 0x00000000 ? "unlock count must match lock count" : "unlock from wrong thread")
     l.reentrancy_cnt -= 0x00000001
@@ -59,17 +59,17 @@ end
     return nothing
 end
 
-@device_override Base.islocked(l::ReentrantLock) = (@atomic :monotonic l.locked_by) !== nothing
+@override Base.islocked(l::ReentrantLock) = (@atomic :monotonic l.locked_by) !== nothing
 
 # (a condition that waits gives its lock up, however many times it is held, and takes it again)
-@device_override function Base.unlockall(l::ReentrantLock)
+@override function Base.unlockall(l::ReentrantLock)
     n = l.reentrancy_cnt
     l.reentrancy_cnt = 0x00000001
     unlock(l)
     return n
 end
 
-@device_override function Base.relockall(l::ReentrantLock, n::UInt32)
+@override function Base.relockall(l::ReentrantLock, n::UInt32)
     lock(l)
     l.reentrancy_cnt = n
     return nothing
@@ -77,29 +77,29 @@ end
 
 # The clocks (`jl_hrtime` and `jl_clock_now` are libjulia's, which is not there): those of StaticTools, which are `clock_gettime` of libc, and the
 # performance counter and the file time of the system on Windows
-@device_override Base.time_ns() = StaticTools.time_ns()
+@override Base.time_ns() = StaticTools.time_ns()
 
-@device_override Base.time() = StaticTools.realtime_ns() / 1e9
+@override Base.time() = StaticTools.realtime_ns() / 1e9
 
 # There is one thread
-@device_override Base.Threads.nthreads() = 1
-@device_override Base.Threads.maxthreadid() = 1 # (`OncePerThread`, and a package's per-thread scratch with it, asks)
+@override Base.Threads.nthreads() = 1
+@override Base.Threads.maxthreadid() = 1 # (`OncePerThread`, and a package's per-thread scratch with it, asks)
 
 # A program has no backtraces (they are made of the frames of the stack of Julia, and of its tables of the code): the ones that are asked for are empty, as the
 # backtrace of an uncaught exception is (see `docs/src/limits.md`), so that `catch_backtrace()` and `stacktrace()` of a program that logs them compile
-@device_override Base.backtrace() = Union{Ptr{Cvoid},Base.InterpreterIP}[]
-@device_override Base.catch_backtrace() = Union{Ptr{Cvoid},Base.InterpreterIP}[]
-@device_override Base.stacktrace() = Base.StackTraces.StackFrame[]
-@device_override Base.stacktrace(c_funcs::Bool) = Base.StackTraces.StackFrame[]
-@device_override Base.stacktrace(trace::Vector) = Base.StackTraces.StackFrame[]
-@device_override Base.stacktrace(trace::Vector, c_funcs::Bool) = Base.StackTraces.StackFrame[]
-@device_override Base.show_backtrace(io::IO, t::Vector) = nothing # (no frames: nothing to show; the table of the frames of Julia's code is not in the program)
-@device_override Base.current_exceptions(; backtrace::Bool = true) = Base.ExceptionStack(NamedTuple{(:exception, :backtrace)}[])
-@device_override Base.current_exceptions(task::Task; backtrace::Bool = true) = Base.ExceptionStack(NamedTuple{(:exception, :backtrace)}[])
+@override Base.backtrace() = Union{Ptr{Cvoid},Base.InterpreterIP}[]
+@override Base.catch_backtrace() = Union{Ptr{Cvoid},Base.InterpreterIP}[]
+@override Base.stacktrace() = Base.StackTraces.StackFrame[]
+@override Base.stacktrace(c_funcs::Bool) = Base.StackTraces.StackFrame[]
+@override Base.stacktrace(trace::Vector) = Base.StackTraces.StackFrame[]
+@override Base.stacktrace(trace::Vector, c_funcs::Bool) = Base.StackTraces.StackFrame[]
+@override Base.show_backtrace(io::IO, t::Vector) = nothing # (no frames: nothing to show; the table of the frames of Julia's code is not in the program)
+@override Base.current_exceptions(; backtrace::Bool = true) = Base.ExceptionStack(NamedTuple{(:exception, :backtrace)}[])
+@override Base.current_exceptions(task::Task; backtrace::Bool = true) = Base.ExceptionStack(NamedTuple{(:exception, :backtrace)}[])
 
 # The time of day: `jl_gettimeofday` is a function of libjulia; `gettimeofday` is that of the C library (so
 # `Dates.now()` and `today()` work: the zone is that of the machine that runs the program, from `localtime_r`)
-@device_override function Base.Libc.TimeVal()
+@override function Base.Libc.TimeVal()
     if program_system() isa Windows # (its `struct timeval` has 32-bit fields: what `gettimeofday` writes is not a `TimeVal`)
         ns = StaticTools.realtime_ns()
         return Base.Libc.TimeVal(Int64(ns ÷ UInt64(1_000_000_000)), Int64(ns % UInt64(1_000_000_000) ÷ UInt64(1000)))
@@ -113,22 +113,22 @@ end
 # `disable_sigint(f)` (HiGHS calls its solver in it) defers what Julia does on a SIGINT (an `InterruptException`) with a
 # count in the state of the thread, which a program does not have: a program has no handler that turns a SIGINT into an
 # exception (it is ended by it, as a C program is), so there is nothing to defer
-@device_override Base.sigatomic_begin() = nothing
+@override Base.sigatomic_begin() = nothing
 
-@device_override Base.sigatomic_end() = nothing
+@override Base.sigatomic_end() = nothing
 
 # Deprecation warnings (`Base.depwarn`, which packages call from the methods that are deprecated) look at the options of
 # the Julia that runs (`JLOptions()`, `--depwarn`), which a program does not have; and are not shown by default: nothing
 # is done
-@device_override Base.depwarn(msg, funcsym; force::Bool = false) = nothing
+@override Base.depwarn(msg, funcsym; force::Bool = false) = nothing
 
-@device_override Base.depwarn_if_not_pure(args...) = nothing # (the deprecated properties of types, `Type.name`, which `@deprecate` reads)
+@override Base.depwarn_if_not_pure(args...) = nothing # (the deprecated properties of types, `Type.name`, which `@deprecate` reads)
 
 # `exit(code)` ends the program with the status `code`, through the C library (which runs the functions of `atexit` and
 # flushes the streams); Julia's tells the runtime, and runs them itself
-@device_override Base.exit(code::Integer) = ccall(:exit, Union{}, (Cint,), Cint(code))
+@override Base.exit(code::Integer) = ccall(:exit, Union{}, (Cint,), Cint(code))
 
-@device_override Base.exit() = ccall(:exit, Union{}, (Cint,), Cint(0))
+@override Base.exit() = ccall(:exit, Union{}, (Cint,), Cint(0))
 
 # `atexit(f)`: the functions are run when the program ends, last registered first, as in Julia. The first `atexit` of
 # the program registers one function of the C library (`atexit`), which runs them: it is run by the C library when
@@ -175,22 +175,22 @@ end
     end
 end
 
-@device_override Base.atexit(f::Function) = static_atexit(f)
+@override Base.atexit(f::Function) = static_atexit(f)
 
 # `@time`, `@timed` and `@timev` (and `time_print`): the time is measured, and what Julia counts of the collector and the
 # compiler is not: the heap does not count the bytes of each allocation, and nothing is compiled when the program runs. So
 # the counters are zero, and `@time` writes only the seconds (`  0.000012 seconds`), and `@timed` has `bytes = 0`,
 # `gctime = 0`, `compile_time = 0`. (`@allocated` needs the bytes, and is not supported; `@allocations` is -1.)
 @generated zero_gc_num() = Expr(:call, Base.GC_Num, (:(zero($(fieldtype(Base.GC_Num, i)))) for i in 1:fieldcount(Base.GC_Num))...)
-@device_override Base.gc_num() = zero_gc_num()
-@device_override Base.cumulative_compile_timing(b::Bool) = nothing
-@device_override Base.cumulative_compile_time_ns() = (UInt64(0), UInt64(0))
-@device_override Base.Threads.lock_profiling(b::Bool) = nothing
+@override Base.gc_num() = zero_gc_num()
+@override Base.cumulative_compile_timing(b::Bool) = nothing
+@override Base.cumulative_compile_time_ns() = (UInt64(0), UInt64(0))
+@override Base.Threads.lock_profiling(b::Bool) = nothing
 # The number of allocations is not zero but -1, which `@allocations` returns to the program: 0 would be taken to be an answer
 # (`@allocations f() == 0` would be true for a function that allocates), and -1 can only be taken to be none. `time_print`
 # does not write what is counted.
-@device_override Base.gc_alloc_count(diff::Base.GC_Diff) = -1
-@device_override function Base.time_print(io::IO, elapsedtime, bytes = 0, gctime = 0, allocs = 0, lock_conflicts = 0, compile_time = 0, recompile_time = 0, newline = false; msg::Union{String,Nothing} = nothing)
+@override Base.gc_alloc_count(diff::Base.GC_Diff) = -1
+@override function Base.time_print(io::IO, elapsedtime, bytes = 0, gctime = 0, allocs = 0, lock_conflicts = 0, compile_time = 0, recompile_time = 0, newline = false; msg::Union{String,Nothing} = nothing)
     timestr = Base.Ryu.writefixed(Float64(elapsedtime / 1e9), 6)
     if msg isa String
         print(io, msg, ": ")
@@ -226,7 +226,7 @@ function dl_flags(flags::UInt32)
     return f
 end
 
-@device_override function Runtime.Libdl.dlopen(s::AbstractString, flags::Integer = Runtime.Libdl.default_rtld_flags; throw_error::Bool = true)
+@override function Runtime.Libdl.dlopen(s::AbstractString, flags::Integer = Runtime.Libdl.default_rtld_flags; throw_error::Bool = true)
     program_system() isa Windows && return windows_dlopen(s, throw_error)
     f = dl_flags(UInt32(flags))
     h = ccall(:dlopen, Ptr{Cvoid}, (Cstring, Cint), s, f)
@@ -240,7 +240,7 @@ end
     return h
 end
 
-@device_override function Runtime.Libdl.dlsym(hnd::Ptr, s::Union{Symbol,AbstractString}; throw_error::Bool = true)
+@override function Runtime.Libdl.dlsym(hnd::Ptr, s::Union{Symbol,AbstractString}; throw_error::Bool = true)
     hnd == C_NULL && throw(ArgumentError("NULL library handle"))
     program_system() isa Windows && return windows_dlsym(hnd, s, throw_error)
     p = ccall(:dlsym, Ptr{Cvoid}, (Ptr{Cvoid}, Cstring), hnd, s)
@@ -251,10 +251,10 @@ end
     return p
 end
 
-@device_override Runtime.Libdl.dlclose(p::Ptr) = program_system() isa Windows ? windows_dlclose(p) : 0 == ccall(:dlclose, Cint, (Ptr{Cvoid},), p)
+@override Runtime.Libdl.dlclose(p::Ptr) = program_system() isa Windows ? windows_dlclose(p) : 0 == ccall(:dlclose, Cint, (Ptr{Cvoid},), p)
 
 # the path of a `LazyLibrary`, as the compiler has it (see `host_dlpath` in `runtime/libraries.jl`)
-@device_override Runtime.Libdl.dlpath(lib::Runtime.Libdl.LazyLibrary) = Runtime.host_dlpath(lib)
+@override Runtime.Libdl.dlpath(lib::Runtime.Libdl.LazyLibrary) = Runtime.host_dlpath(lib)
 
 # `OncePerProcess` (what a library has to set itself up the first time that it is used: SuiteSparse, ...) and `OncePerThread`: Base's take a lock, wait for a task that is running the initializer, and tell
 # the system of packages that the value is made (`jl_set_precompile_field_replace`). Here a task that asks while another runs the initializer can't wait for it (that one is lower on the stack), so it
@@ -265,7 +265,7 @@ end
     error("deadlock: the initializer of a `OncePerProcess` or `OncePerThread` is run by a task that can't go on before the one that asks for the value returns")
 end
 
-@device_override @inline function (once::Base.OncePerProcess{T,F})() where {T,F}
+@override @inline function (once::Base.OncePerProcess{T,F})() where {T,F}
     state = @atomic once.state
     if state != 0x01
         state == 0x00 || once_not_ready(state)
@@ -282,7 +282,7 @@ end
 end
 
 # (there is one thread, so one value)
-@device_override function Base.getindex(once::Base.OncePerThread{T,F}, tid::Integer) where {T,F}
+@override function Base.getindex(once::Base.OncePerThread{T,F}, tid::Integer) where {T,F}
     tid == 1 || throw(ArgumentError("thread id outside of allocated range"))
     if length(@atomic once.ss) == 0
         values = AtomicMemory{T}(undef, 1)
@@ -311,14 +311,14 @@ end
 end
 
 # `rethrow()` with no exception (outside a `catch`, or in a task that was started from one) is an error, as in Julia
-@device_override @noinline function Base.rethrow()
+@override @noinline function Base.rethrow()
     ccall(:jl_current_exception, Ptr{Cvoid}, (Ptr{Cvoid},), C_NULL) == C_NULL && error("rethrow() not allowed outside a catch block")
     ccall(:jl_rethrow, Union{}, ())
 end
 
 # The entropy of the system: `Random.RandomDevice` (and with it `uuid4()`) reads the entropy of the system with `Libc.getrandom!`, which is libuv's
 # `uv_random`. `getentropy` gives at most 256 bytes at a call.
-@device_override function Libc.getrandom!(A::Union{Array,Base.RefValue})
+@override function Libc.getrandom!(A::Union{Array,Base.RefValue})
     p = Ptr{UInt8}(pointer_from_objref(A))
     A isa Array && (p = Ptr{UInt8}(pointer(A)))
     n = sizeof(A)
@@ -360,7 +360,7 @@ function free_memory_bytes()
         return UInt64(ccall(:sysconf, Clong, (Cint,), 86)) * UInt64(ccall(:sysconf, Clong, (Cint,), 30)) # (`_SC_AVPHYS_PAGES`)
     end
 end
-@device_override Base.Sys.total_physical_memory() = physical_memory()
-@device_override Base.Sys.total_memory() = physical_memory()
-@device_override Base.Sys.free_physical_memory() = free_memory_bytes()
-@device_override Base.Sys.free_memory() = free_memory_bytes()
+@override Base.Sys.total_physical_memory() = physical_memory()
+@override Base.Sys.total_memory() = physical_memory()
+@override Base.Sys.free_physical_memory() = free_memory_bytes()
+@override Base.Sys.free_memory() = free_memory_bytes()

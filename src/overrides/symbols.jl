@@ -27,21 +27,21 @@ symbol_pointer(s::Symbol) = Ptr{UInt8}(Base.pointer_from_objref(s)) + 3 * sizeof
 
 symbol_length(s::Symbol) = Int(@symbolcall strlen(symbol_pointer(s)::Ptr{UInt8})::Int64)
 
-@device_override Base.unsafe_convert(::Type{Ptr{UInt8}}, s::Symbol) = symbol_pointer(s)
+@override Base.unsafe_convert(::Type{Ptr{UInt8}}, s::Symbol) = symbol_pointer(s)
 
-@device_override Base.unsafe_convert(::Type{Ptr{Int8}}, s::Symbol) = Ptr{Int8}(symbol_pointer(s))
+@override Base.unsafe_convert(::Type{Ptr{Int8}}, s::Symbol) = Ptr{Int8}(symbol_pointer(s))
 
-@device_override Base._str_sizehint(s::Symbol) = symbol_length(s)
+@override Base._str_sizehint(s::Symbol) = symbol_length(s)
 
-@device_override function Base.__unsafe_string!(out, s::Symbol, offs::Integer)
+@override function Base.__unsafe_string!(out, s::Symbol, offs::Integer)
     n = symbol_length(s)
     GC.@preserve s out unsafe_copyto!(pointer(out, offs), symbol_pointer(s), n)
     return n
 end
 
-@device_override Base.print(io::IO, s::Symbol) = (unsafe_write(io, symbol_pointer(s), UInt(symbol_length(s))); nothing)
+@override Base.print(io::IO, s::Symbol) = (unsafe_write(io, symbol_pointer(s), UInt(symbol_length(s))); nothing)
 
-@device_override Base.write(io::IO, s::Symbol) = Int(unsafe_write(io, symbol_pointer(s), UInt(symbol_length(s))))
+@override Base.write(io::IO, s::Symbol) = Int(unsafe_write(io, symbol_pointer(s), UInt(symbol_length(s))))
 
 # the list of the symbols of the binary, as { count, address of each symbol (sorted by name)... }, or null (the linker
 # makes it if the program calls `static_symbol`; a weak reference, so that this still links without)
@@ -165,10 +165,10 @@ end
 Base.@assume_effects :foldable @consistent_override function Core.Symbol(s::String)
     GC.@preserve s return static_symbol(Ptr{UInt8}(pointer(s)), sizeof(s))
 end
-@device_override function Core.Symbol(a::Vector{UInt8})
+@override function Core.Symbol(a::Vector{UInt8})
     GC.@preserve a return static_symbol(pointer(a), length(a))
 end
-@device_override function Base.Symbol(s::SubString{String})
+@override function Base.Symbol(s::SubString{String})
     GC.@preserve s return static_symbol(Ptr{UInt8}(pointer(s)), sizeof(s))
 end
 
@@ -402,8 +402,8 @@ end
 # `values(nt)` is `Tuple(nt)`, a call that is made when the program runs for a `NamedTuple` whose field types are not
 # all concrete (a value of the type `Any`, or a union, that was read from a `RefValue{Any}`: Makie's compute graph calls
 # its functions with `values(inputs)...`). The fields are the elements of the tuple, one by one, with their types.
-@device_override @inline Base.values(nt::NamedTuple{names}) where {names} = ntuple(i -> getfield(nt, i), Val(length(names)))
+@override @inline Base.values(nt::NamedTuple{names}) where {names} = ntuple(i -> getfield(nt, i), Val(length(names)))
 
 # `get(nt, name, default)` is the same chain that ends in the default.
 @generated namedtuple_get(x::NamedTuple, name::Symbol, default) = field_chain(x, :default)
-@device_override @inline Base.get(nt::NamedTuple, name::Symbol, default) = namedtuple_get(nt, name, default)
+@override @inline Base.get(nt::NamedTuple, name::Symbol, default) = namedtuple_get(nt, name, default)

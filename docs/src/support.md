@@ -490,10 +490,13 @@ Two things that these packages do are done by extensions: `FunctionWrappers` kee
 
 `JuMP` with `HiGHS` works for a model made with `direct_model(HiGHS.Optimizer())`, 
 and `MathOptInterface`'s functions called on a `HiGHS.Optimizer` itself (tests in `test/packages/jump.jl`): 
-variables, constraints, the objective, `optimize!`, `termination_status`, `objective_value` and `value`. 
+variables (scalar, in vectors, integer and binary), constraints (also by index, `[i = 1:n]`, and with `sum` over a range), `@expression`, linear
+and quadratic objectives, `optimize!`, `termination_status`, `primal_status`, `objective_value`, `value`, `dual` and `shadow_price`. 
 HiGHS is a library that the program opens at the path that it has when compiling. 
 Not yet supported: `Model(HiGHS.Optimizer)`, whose backend is a `CachingOptimizer` of MOI's bridges 
-(they find the types of the bridges when the program runs), and a program that has a model of each kind.
+(they find the types of the bridges when the program runs), a program that has a model of each kind, and a constraint that is
+written as a broadcast, `@constraint(m, x .<= b)` or `@constraint(m, A * x .<= b)` (write one constraint for each row, by index, instead:
+`@constraint(m, [i = 1:n], sum(A[i, j] * x[j] for j in 1:m) <= b[i])`).
 
 ## MPI
 

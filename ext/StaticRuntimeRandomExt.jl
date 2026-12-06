@@ -9,7 +9,7 @@
 module StaticRuntimeRandomExt
 
 using StaticRuntime: StaticRuntime
-using StaticRuntime: @device_override
+using StaticRuntime: @override
 using StaticRuntime.StaticTools: @symbolcall
 using Random: Random, TaskLocalRNG
 
@@ -32,7 +32,7 @@ function entropy_state()
     return (s0, s1, s2, s3, s0 + 3s1 + 5s2 + 7s3)
 end
 
-@device_override @inline function Random.getstate(::TaskLocalRNG)
+@override @inline function Random.getstate(::TaskLocalRNG)
     s = random_state().words
     if (s[1] | s[2] | s[3] | s[4]) == 0x0000000000000000
         s = entropy_state()
@@ -41,7 +41,7 @@ end
     return s
 end
 
-@device_override @inline function Random.setstate!(x::TaskLocalRNG, (s0, s1, s2, s3, s4))
+@override @inline function Random.setstate!(x::TaskLocalRNG, (s0, s1, s2, s3, s4))
     old = random_state().words
     # `nothing` leaves the splitmix state as it is
     random_state().words = (s0, s1, s2, s3, s4 === nothing ? old[5] : s4)
@@ -52,6 +52,6 @@ end
 # task), for `@testset` to restore. Record it in an object of the program (one for all tasks).
 struct TlsSeed end
 StaticRuntime.new_program_object(::Type{Random.Xoshiro}, c) = Random.Xoshiro(0, 0, 0, 0, 0)
-@device_override Random.get_tls_seed() = StaticRuntime.per_program(Random.Xoshiro, TlsSeed)
+@override Random.get_tls_seed() = StaticRuntime.per_program(Random.Xoshiro, TlsSeed)
 
 end # module

@@ -9,7 +9,7 @@ using InteractiveUtils: subtypes
 # `cross_target("x86_64-w64-mingw32")` uses, and a Windows host's own programs)
 using Mingw_jll: Mingw_jll
 using Pkg: Pkg
-# StaticCompiler's own entry points (and `@device_override`) are replaced by ones of ours that use our method table
+# StaticCompiler's own entry points (and `@override`) are replaced by ones of ours that use our method table
 @reexport using StaticCompiler: StaticTarget
 @reexport using StaticTools
 
@@ -24,7 +24,7 @@ public System, MacOS, Linux, Windows, WebAssembly, Posix, program_system, progra
 # The runtime that is linked into programs (a module of its own), our method table, and our LLVM passes
 include("runtime/runtime.jl")
 using .Runtime: attempt, rethrow_interrupt, link_runtime!, UnsupportedCodeError, LibraryCallError
-include("method_table.jl")   # our method table, `@device_override`, and the parameters of our compilations
+include("method_table.jl")   # our method table, `@override`, and the parameters of our compilations
 include("llvm.jl")           # the type tags of the objects that a program allocates, and the LLVM pipeline of our compilations: vectorizers, tags
 
 # The overrides of Base that make what it does compile, by what they are for
@@ -330,7 +330,7 @@ The argument `types` may be specified as a tuple of types, or as the equivalent 
   in Julia for those that have them (and `:system` or `:bundle` for the rest), the default for the targets that can't load a library (WebAssembly, another system or architecture than the host's), or `:error`, which allows none and fails with a [`LibraryCallError`](@ref) (see [Libraries: `BigInt`, `BigFloat`, `Regex`, JLLs and libraries of your own](@ref)).
 * `gc` says whether the program has a garbage collector: `:auto` (the default, where the collector is available) has one only if the program needs it, `true` always, `false` never, and a number (`gc = 100`) is `true` that also collects every that many allocations, for finding bugs in the collector (see [Memory and the garbage collector](@ref)).
 * `optimize = true` optimizes the program once more after it is linked, which can make recursion and allocation faster, and `small = true` makes a smaller file, by leaving out what the program does not look at (see [Binary size](@ref)).
-* `method_table` is the table of overrides that is compiled with ([`StaticRuntime.method_table`](@ref) by default, see [`@device_override`](@ref)).
+* `method_table` is the table of overrides that is compiled with ([`StaticRuntime.method_table`](@ref) by default, see [`@override`](@ref)).
 """
 compile_executable(f::Function; kwargs...) = compile_executable(f, NoArguments; kwargs...)
 compile_executable(f::Function, types::Tuple, args...; kwargs...) = compile_executable(f, Base.to_tuple_type(types), args...; kwargs...)
@@ -463,7 +463,7 @@ end
 
 export compile_script, compile_script_string, cross_target
 export compile_executable, compile_shlib, static_code_llvm, static_code_typed, static_code_native,
-       static_llvm_module, @device_override, @consistent_override
+       static_llvm_module, @override, @device_override, @consistent_override
 export UnsupportedCodeError, LibraryCallError, InferenceError, add_dispatch_candidates!, add_family_candidates!, add_deserialize_types!, @assume, @assume_field, @assume_field_embedded
 export StaticIO, StaticFile, STDIN, STDOUT, STDERR
 export static_result, static_status, static_status_batch, undefined_symbols, allocation_sites, @static_test

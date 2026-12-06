@@ -7,7 +7,7 @@
 module StaticRuntimeSparseArraysExt
 
 using StaticRuntime: StaticRuntime
-using StaticRuntime: @device_override
+using StaticRuntime: @override
 using SparseArrays: SparseArrays
 using SparseArrays: LibSuiteSparse
 const ishermitian = SparseArrays.LinearAlgebra.ishermitian
@@ -38,7 +38,7 @@ end
 
 common_cache(::Type{T}) where {T} = StaticRuntime.per_program(CommonCache{T})
 
-@device_override function CHOLMOD.getcommon(::Type{T}) where {T<:Union{Int32,Int64}}
+@override function CHOLMOD.getcommon(::Type{T}) where {T<:Union{Int32,Int64}}
     LibSuiteSparse.init_suitesparse()
     cache = common_cache(T)
     common = cache.common
@@ -49,7 +49,7 @@ common_cache(::Type{T}) where {T} = StaticRuntime.per_program(CommonCache{T})
     return common::Common
 end
 
-@device_override function CHOLMOD.check_status(common::Common)
+@override function CHOLMOD.check_status(common::Common)
     status = common[].status
     if status < 0
         common[].status = CHOLMOD.CHOLMOD_OK
@@ -61,6 +61,6 @@ end
 # `eltype(A) <: Union{Integer, Complex{<:Integer}}` makes the type that is the `Union` when the program runs (a
 # `Complex{T} where T<:Integer` has a type variable in it)
 Base.@assume_effects :foldable integer_eltype(::Type{T}) where {T} = T <: Union{Integer,Complex{<:Integer}}
-@device_override SparseArrays._hermitian_solve(A::SparseArrays.AbstractSparseMatrixCSC) = !integer_eltype(eltype(A)) && ishermitian(A)
+@override SparseArrays._hermitian_solve(A::SparseArrays.AbstractSparseMatrixCSC) = !integer_eltype(eltype(A)) && ishermitian(A)
 
 end

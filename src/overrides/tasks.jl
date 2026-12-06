@@ -54,13 +54,13 @@ end
     return t
 end
 
-@device_override Base.current_task() = (t = scheduler().current; t === nothing ? main_task() : t)
+@override Base.current_task() = (t = scheduler().current; t === nothing ? main_task() : t)
 
-@device_override function Core.Task(f, reserved_stack::Int)
+@override function Core.Task(f, reserved_stack::Int)
     note_callback(Tuple{}, f)
     return make_task(f, Core.current_scope(), Base.ThreadSynchronizer())
 end
-@device_override Core.Task(f) = Core.Task(f, 0)
+@override Core.Task(f) = Core.Task(f, 0)
 
 # (the fields of the state of a task are atomic)
 task_state(t::Task) = @atomic :acquire t._state
@@ -68,13 +68,13 @@ set_state!(t::Task, state::UInt8) = (@atomic :release t._state = state; nothing)
 task_started(t::Task) = (@atomic :acquire t.last_started_running_at) != UInt64(0)
 set_started!(t::Task) = (@atomic :release t.last_started_running_at = UInt64(1); nothing)
 
-@device_override Base.istaskstarted(t::Task) = task_started(t)
+@override Base.istaskstarted(t::Task) = task_started(t)
 
 # (the thread pool of a task made by `Threads.@spawn`)
-@device_override Base.Threads._spawn_set_thrpool(t::Task, tp::Symbol) = nothing
+@override Base.Threads._spawn_set_thrpool(t::Task, tp::Symbol) = nothing
 
 # scheduling: the task waits in the queue; one that is woken is the one that waits in `wait()` below
-@device_override function Base.enq_work(t::Task)
+@override function Base.enq_work(t::Task)
     (task_state(t) === 0x00) || error("schedule: Task not runnable")
     push!(scheduler().runqueue, t)
     return t
@@ -138,7 +138,7 @@ end
 # `wait()`: the task that calls it is not run again until something schedules it. Here the tasks that are scheduled are
 # run, in order, until it is one of them: the value that it was scheduled with is what `wait` gives (or the error, if it
 # was scheduled with one)
-@device_override function Base.wait()
+@override function Base.wait()
     me = current_task()
     skipped = 0
     while true
@@ -172,24 +172,24 @@ end
     end
 end
 
-@device_override function Base.yield()
+@override function Base.yield()
     Base.enq_work(current_task())
     wait()
     return nothing
 end
 
 # `yield(t)`: `t` runs first
-@device_override function Base.yield(t::Task, @nospecialize(x = nothing))
+@override function Base.yield(t::Task, @nospecialize(x = nothing))
     (task_state(t) === 0x00) || error("yield: Task not runnable")
     pushfirst!(scheduler().runqueue, t)
     setfield!(t, :result, x)
     yield()
     return nothing
 end
-@device_override Base.yieldto(t::Task, @nospecialize(x = nothing)) = (yield(t, x); nothing)
+@override Base.yieldto(t::Task, @nospecialize(x = nothing)) = (yield(t, x); nothing)
 
 # `errormonitor`: the error of a task that fails is said when it ends (or now, if it has)
-@device_override function Base.errormonitor(t::Task)
+@override function Base.errormonitor(t::Task)
     state = task_state(t)
     if state === 0x00
         push!(scheduler().monitored, t)
@@ -201,22 +201,22 @@ end
 
 # (there is one thread, and a task is on it: the code of Base that sticks a task to the thread of the task that made it
 # is not reached, and is not compiled)
-@device_override Base.Threads.threadid(::Task) = 1
-@device_override Base.GC.in_finalizer() = false
+@override Base.Threads.threadid(::Task) = 1
+@override Base.GC.in_finalizer() = false
 
 # (a spin lock may not be held across a `yield`, so it is never contended and does nothing; Base's disables the finalizers,
 # with a field of the thread that the tasks here do not have)
-@device_override Base.lock(::Base.Threads.SpinLock) = nothing
-@device_override Base.unlock(::Base.Threads.SpinLock) = nothing
-@device_override Base.trylock(::Base.Threads.SpinLock) = true
-@device_override Base.islocked(::Base.Threads.SpinLock) = false
-@device_override Base.assert_havelock(::Base.Threads.SpinLock) = nothing
-@device_override Base.GC.disable_finalizers() = nothing
-@device_override Base.GC.enable_finalizers() = nothing
+@override Base.lock(::Base.Threads.SpinLock) = nothing
+@override Base.unlock(::Base.Threads.SpinLock) = nothing
+@override Base.trylock(::Base.Threads.SpinLock) = true
+@override Base.islocked(::Base.Threads.SpinLock) = false
+@override Base.assert_havelock(::Base.Threads.SpinLock) = nothing
+@override Base.GC.disable_finalizers() = nothing
+@override Base.GC.enable_finalizers() = nothing
 
 # the end of a `@sync`: the tasks that were made in it are waited for (a `Channel{Any}` of what was scheduled; only
 # tasks are here), and those that failed are the exceptions of a `CompositeException`
-@device_override function Base.sync_end(c::Channel{Any})
+@override function Base.sync_end(c::Channel{Any})
     exceptions = Any[]
     while isready(c)
         r = take!(c)
@@ -237,7 +237,7 @@ end
 # the channel holds what is put in it, however much, and `take!` waits (for a task that puts, and runs). What is put is
 # taken in the same order, and what a program prints is as it is if the tasks print only where they take or where they
 # put, and not both.
-@device_override function Base.put_buffered(c::Channel, v)
+@override function Base.put_buffered(c::Channel, v)
     lock(c)
     try
         Base.check_channel_state(c)
@@ -250,9 +250,9 @@ end
     end
     return v
 end
-@device_override Base.put_unbuffered(c::Channel, v) = Base.put_buffered(c, v)
+@override Base.put_unbuffered(c::Channel, v) = Base.put_buffered(c, v)
 
-@device_override function Base.take_unbuffered(c::Channel{T}) where {T}
+@override function Base.take_unbuffered(c::Channel{T}) where {T}
     lock(c)
     try
         while isempty(c.data)
@@ -275,5 +275,5 @@ static_objectid(x::Base.ScopedValues.AbstractScopedValue) = int64hash(UInt64(UIn
 
 # Bumper.jl looks up the current task to find its default buffer: it is one buffer for all, which the tasks use as a stack, as they are run (each within the one that waits)
 @static if isdefined(StaticTools, :Bumper)
-    @device_override StaticTools.Bumper.Internals.get_task() = 0
+    @override StaticTools.Bumper.Internals.get_task() = 0
 end

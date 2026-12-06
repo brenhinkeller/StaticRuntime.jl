@@ -24,11 +24,11 @@ const E_NOENT, E_ACCES, E_EXIST, E_XDEV, E_NOTDIR, E_ISDIR, E_INVAL = 2, 13, 17,
 @inline errno_eloop(::MacOS) = 62
 @inline errno_eloop(::Union{Linux,WebAssembly}) = 40
 @inline errno_eloop(::Windows) = 114
-@device_override Base.Libc.errno() = unsafe_load(errno_pointer())
-@device_override Base.Libc.errno(e::Integer) = (unsafe_store!(errno_pointer(), Cint(e)); nothing)
-@device_override Base.Libc.getpid() = ccall(:getpid, Int32, ())
-@device_override Base.Libc.strerror(e::Integer) = unsafe_string(ccall(:strerror, Cstring, (Cint,), e))
-@device_override Base.Libc.strerror() = unsafe_string(ccall(:strerror, Cstring, (Cint,), unsafe_load(errno_pointer())))
+@override Base.Libc.errno() = unsafe_load(errno_pointer())
+@override Base.Libc.errno(e::Integer) = (unsafe_store!(errno_pointer(), Cint(e)); nothing)
+@override Base.Libc.getpid() = ccall(:getpid, Int32, ())
+@override Base.Libc.strerror(e::Integer) = unsafe_string(ccall(:strerror, Cstring, (Cint,), e))
+@override Base.Libc.strerror() = unsafe_string(ccall(:strerror, Cstring, (Cint,), unsafe_load(errno_pointer())))
 
 ## the calls of the system, one for each: what the C library has on macOS and Linux, and on Windows the wide function of it or of Windows (`windows.jl`). Where a function is different on a system than on the others, the difference
 ## is here, so that the code that uses them is the same. (`program_system() isa Windows` is a constant while a program is compiled: the call for the other systems is not in a program for Windows, and the call for Windows is not in the others.)
@@ -111,20 +111,20 @@ function stat_checked(st)
     (code == 0 || code == E_NOENT || code == E_NOTDIR || code == E_ACCES || code == E_INVAL || code == errno_eloop()) && return st
     fs_error("stat", st.desc, code)
 end
-@device_override Base.Filesystem.stat(path::AbstractString) = stat_checked(stat_struct(path, stat_call))
-@device_override Base.Filesystem.lstat(path::AbstractString) = stat_checked(stat_struct(path, lstat_call))
-@device_override Base.ispath(path::String) = sys_access(path, 0) == 0
+@override Base.Filesystem.stat(path::AbstractString) = stat_checked(stat_struct(path, stat_call))
+@override Base.Filesystem.lstat(path::AbstractString) = stat_checked(stat_struct(path, lstat_call))
+@override Base.ispath(path::String) = sys_access(path, 0) == 0
 
 ## directories and files
 
 # whether a file can be read, written or run, as `access` says it
 file_access(path::String, mode::Integer) = sys_access(path, mode) == 0
-@device_override Base.Filesystem.isreadable(path::String) = file_access(path, 4)
-@device_override Base.Filesystem.iswritable(path::String) = file_access(path, 2)
-@device_override Base.Filesystem.isexecutable(path::AbstractString) = file_access(String(path), 1)
+@override Base.Filesystem.isreadable(path::String) = file_access(path, 4)
+@override Base.Filesystem.iswritable(path::String) = file_access(path, 2)
+@override Base.Filesystem.isexecutable(path::AbstractString) = file_access(String(path), 1)
 
 # `touch`: the file is made if it is not there, and its times are set to now
-@device_override function Base.touch(path::AbstractString)
+@override function Base.touch(path::AbstractString)
     path = String(path)
     close(open(path, "a"))
     status = sys_touch(path)
@@ -132,7 +132,7 @@ file_access(path::String, mode::Integer) = sys_access(path, mode) == 0
     return path
 end
 
-@device_override function Base.mkdir(path::AbstractString; mode::Integer = 0o777)
+@override function Base.mkdir(path::AbstractString; mode::Integer = 0o777)
     path = String(path)
     sys_mkdir(path, mode) == 0 || fs_error("mkdir", path)
     return path
@@ -149,7 +149,7 @@ opendir_plain(dir) = ccall(:opendir, Ptr{Cvoid}, (Cstring,), dir)
 readdir_plain(handle) = ccall(:readdir, Ptr{UInt8}, (Ptr{Cvoid},), handle)
 @inline opendir_call(dir) = program_system() isa MacOS && program_arch() === :x86_64 ? opendir_inode64(dir) : opendir_plain(dir)
 @inline readdir_call(handle) = program_system() isa MacOS && program_arch() === :x86_64 ? readdir_inode64(handle) : readdir_plain(handle)
-@device_override function Base.readdir(dir::AbstractString; join::Bool = false, sort::Bool = true)
+@override function Base.readdir(dir::AbstractString; join::Bool = false, sort::Bool = true)
     dir = String(dir)
     if program_system() isa Windows
         names = windows_readdir_names(dir)
@@ -171,9 +171,9 @@ readdir_plain(handle) = ccall(:readdir, Ptr{UInt8}, (Ptr{Cvoid},), handle)
     sort && sort!(entries)
     return entries
 end
-@device_override Base.readdir(; join::Bool = false, sort::Bool = true) = readdir(pwd(); join, sort)
+@override Base.readdir(; join::Bool = false, sort::Bool = true) = readdir(pwd(); join, sort)
 
-@device_override function Base.rm(path::AbstractString; force::Bool = false, recursive::Bool = false, allow_delayed_delete::Bool = true)
+@override function Base.rm(path::AbstractString; force::Bool = false, recursive::Bool = false, allow_delayed_delete::Bool = true)
     path = String(path)
     st = lstat(path)
     if !ispath(st)
@@ -193,14 +193,14 @@ end
     return nothing
 end
 
-@device_override function Base.rename(oldpath::AbstractString, newpath::AbstractString)
+@override function Base.rename(oldpath::AbstractString, newpath::AbstractString)
     oldpath, newpath = String(oldpath), String(newpath)
     sys_rename(oldpath, newpath) == 0 || fs_error("rename", oldpath)
     return newpath
 end
 
 # `chmod`, `symlink` and `readlink` (Base calls libjulia's and libuv's functions of the same name)
-@device_override function Base.chmod(path::AbstractString, mode::Integer; recursive::Bool = false)
+@override function Base.chmod(path::AbstractString, mode::Integer; recursive::Bool = false)
     path = String(path)
     sys_chmod(path, mode) == 0 || fs_error("chmod", path)
     if recursive && isdir(path)
@@ -210,11 +210,11 @@ end
     end
     return path
 end
-@device_override function Base.symlink(target::AbstractString, link::AbstractString; dir_target::Bool = false)
+@override function Base.symlink(target::AbstractString, link::AbstractString; dir_target::Bool = false)
     ccall(:symlink, Cint, (Cstring, Cstring), String(target), String(link)) == 0 || fs_error("symlink", link)
     return nothing
 end
-@device_override function Base.readlink(path::AbstractString)
+@override function Base.readlink(path::AbstractString)
     path = String(path)
     size = 256
     while true
@@ -228,7 +228,7 @@ end
 
 # The entries of a directory as `DirEntry`s (what `walkdir` reads): of a kind that is not known (`UV_DIRENT_UNKNOWN`), so
 # that `isdir` and `islink` of one ask `stat`, as Base does for a file system that does not say
-@device_override function Base.Filesystem.readdir(dir::AbstractString, ::Type{Base.Filesystem.DirEntry}; sort::Bool = true)
+@override function Base.Filesystem.readdir(dir::AbstractString, ::Type{Base.Filesystem.DirEntry}; sort::Bool = true)
     dir = String(dir)
     return [Base.Filesystem.DirEntry(dir, name, Cint(0)) for name in readdir(dir; sort)]
 end
@@ -255,10 +255,10 @@ function copy_tree(src::String, dst::String, force::Bool)
     end
     return dst
 end
-@device_override Base.cp(src::AbstractString, dst::AbstractString; force::Bool = false, follow_symlinks::Bool = false) = copy_tree(String(src), String(dst), force)
+@override Base.cp(src::AbstractString, dst::AbstractString; force::Bool = false, follow_symlinks::Bool = false) = copy_tree(String(src), String(dst), force)
 
 # `mv`: a `rename`, and a copy and removal where that can't be done (another device)
-@device_override function Base.mv(src::AbstractString, dst::AbstractString; force::Bool = false)
+@override function Base.mv(src::AbstractString, dst::AbstractString; force::Bool = false)
     src, dst = String(src), String(dst)
     if ispath(dst) && !force
         throw(ArgumentError(string("'", dst, "' exists. `force=true` is required to remove '", dst, "' before moving.")))
@@ -278,20 +278,20 @@ end
     return dst
 end
 
-@device_override function Base.pwd()
+@override function Base.pwd()
     program_system() isa Windows && return windows_pwd()
     buffer = zeros(UInt8, 4096)
     p = GC.@preserve buffer ccall(:getcwd, Ptr{UInt8}, (Ptr{UInt8}, Csize_t), pointer(buffer), 4096)
     p == C_NULL && fs_error("pwd", "")
     return GC.@preserve buffer unsafe_string(pointer(buffer))
 end
-@device_override function Base.cd(dir::AbstractString)
+@override function Base.cd(dir::AbstractString)
     dir = String(dir)
     sys_chdir(dir) == 0 || fs_error("cd", dir)
     return nothing
 end
-@device_override Base.cd() = cd(homedir())
-@device_override function Base.cd(f::Function, dir::AbstractString)
+@override Base.cd() = cd(homedir())
+@override function Base.cd(f::Function, dir::AbstractString)
     old = pwd()
     cd(dir)
     try
@@ -302,7 +302,7 @@ end
 end
 
 # the name of the computer
-@device_override function Base.gethostname()
+@override function Base.gethostname()
     program_system() isa Windows && return windows_hostname()
     buffer = zeros(UInt8, 256)
     status = GC.@preserve buffer ccall(:gethostname, Cint, (Ptr{UInt8}, Csize_t), pointer(buffer), 255)
@@ -310,7 +310,7 @@ end
     return unsafe_string(pointer(buffer))
 end
 
-@device_override function Base.realpath(path::AbstractString)
+@override function Base.realpath(path::AbstractString)
     path = String(path)
     program_system() isa Windows && return windows_realpath(path)
     p = ccall(:realpath, Ptr{UInt8}, (Cstring, Ptr{UInt8}), path, C_NULL)
@@ -322,11 +322,11 @@ end
 
 ## where things are, and temporary files
 
-@device_override Base.homedir() = program_system() isa Windows ? (h = get(ENV, "USERPROFILE", ""); isempty(h) ? "C:\\" : h) : (h = get(ENV, "HOME", ""); isempty(h) ? "/" : h)
-@device_override Base.tempdir() = program_system() isa Windows ? windows_tempdir() : (t = get(ENV, "TMPDIR", ""); isempty(t) ? "/tmp" : (endswith(t, "/") && length(t) > 1 ? t[1:end-1] : t))
+@override Base.homedir() = program_system() isa Windows ? (h = get(ENV, "USERPROFILE", ""); isempty(h) ? "C:\\" : h) : (h = get(ENV, "HOME", ""); isempty(h) ? "/" : h)
+@override Base.tempdir() = program_system() isa Windows ? windows_tempdir() : (t = get(ENV, "TMPDIR", ""); isempty(t) ? "/tmp" : (endswith(t, "/") && length(t) > 1 ? t[1:end-1] : t))
 
 # (a name that does not exist, made as `mkstemp` makes one)
-@device_override function Base.tempname(parent::AbstractString = tempdir(); max_tries::Int = 100, cleanup::Bool = true)
+@override function Base.tempname(parent::AbstractString = tempdir(); max_tries::Int = 100, cleanup::Bool = true)
     program_system() isa Windows && return windows_tempname(String(parent))
     template = string(joinpath(String(parent), "jl_"), "XXXXXX")
     fd = GC.@preserve template ccall(:mkstemp, Cint, (Ptr{UInt8},), pointer(template))
@@ -335,7 +335,7 @@ end
     ccall(:unlink, Cint, (Cstring,), template)
     return template
 end
-@device_override function Base.mktemp(parent::AbstractString = tempdir(); cleanup::Bool = true)
+@override function Base.mktemp(parent::AbstractString = tempdir(); cleanup::Bool = true)
     program_system() isa Windows && return windows_mktemp(String(parent))
     template = Vector{UInt8}(string(joinpath(String(parent), "jl_"), "XXXXXX\0"))
     fd = GC.@preserve template ccall(:mkstemp, Cint, (Ptr{UInt8},), pointer(template))
@@ -344,7 +344,7 @@ end
     fp = ccall(:fdopen, Ptr{Cvoid}, (Cint, Cstring), fd, "r+")
     return path, StaticFile(fp)
 end
-@device_override function Base.mktemp(f::Function, parent::AbstractString = tempdir(); cleanup::Bool = true)
+@override function Base.mktemp(f::Function, parent::AbstractString = tempdir(); cleanup::Bool = true)
     path, io = mktemp(parent)
     try
         return f(path, io)
@@ -353,14 +353,14 @@ end
         rm(path; force = true)
     end
 end
-@device_override function Base.mktempdir(parent::AbstractString = tempdir(); prefix::AbstractString = "jl_", cleanup::Bool = true)
+@override function Base.mktempdir(parent::AbstractString = tempdir(); prefix::AbstractString = "jl_", cleanup::Bool = true)
     program_system() isa Windows && return windows_mktempdir(String(parent), String(prefix))
     template = Vector{UInt8}(string(joinpath(String(parent), String(prefix)), "XXXXXX\0"))
     p = GC.@preserve template ccall(:mkdtemp, Ptr{UInt8}, (Ptr{UInt8},), pointer(template))
     p == C_NULL && fs_error("mktempdir", String(copy(template)))
     return String(template[1:end-1])
 end
-@device_override function Base.mktempdir(f::Function, parent::AbstractString = tempdir(); prefix::AbstractString = "jl_", cleanup::Bool = true)
+@override function Base.mktempdir(f::Function, parent::AbstractString = tempdir(); prefix::AbstractString = "jl_", cleanup::Bool = true)
     path = mktempdir(parent; prefix)
     try
         return f(path)
@@ -371,18 +371,18 @@ end
 
 ## the environment
 
-@device_override function Base.setindex!(::Base.EnvDict, value, name::AbstractString)
+@override function Base.setindex!(::Base.EnvDict, value, name::AbstractString)
     name, value = String(name), String(value)
     sys_setenv(name, value) == 0 || fs_error("setenv", name)
     return value
 end
-@device_override function Base.delete!(::Base.EnvDict, name::AbstractString)
+@override function Base.delete!(::Base.EnvDict, name::AbstractString)
     sys_unsetenv(String(name))
     return nothing
 end
 
 # Reading: Base has these (`getindex`, `get`, `haskey` of `ENV` are made of them) for the host's system when it is compiled, and on a Windows host they call functions of Windows by the names that the program does not have
-@device_override function Base.access_env(onError::Function, var::AbstractString)
+@override function Base.access_env(onError::Function, var::AbstractString)
     if program_system() isa Windows
         value = windows_getenv(var)
         return value === nothing ? onError(var) : value
@@ -390,7 +390,7 @@ end
     val = ccall(:getenv, Cstring, (Cstring,), var)
     return val == C_NULL ? onError(var) : unsafe_string(val)
 end
-@device_override Base._hasenv(s::AbstractString) = program_system() isa Windows ? windows_getenv(s) !== nothing : ccall(:getenv, Cstring, (Cstring,), s) != C_NULL
+@override Base._hasenv(s::AbstractString) = program_system() isa Windows ? windows_getenv(s) !== nothing : ccall(:getenv, Cstring, (Cstring,), s) != C_NULL
 
 # Going through the environment: the entries are `NAME=value`, in the array that the C library keeps (on Windows a block that Windows keeps, and the names are in upper case, as Julia has them there). Base has this for the host's system
 # when it is compiled, and what it calls is not what the target has.
@@ -399,7 +399,7 @@ function environ_entries()
     program_system() isa WebAssembly && return Ptr{Ptr{UInt8}}(1)
     return unsafe_load(cglobal(:environ, Ptr{Ptr{UInt8}}))
 end
-@device_override function Base.iterate(::Base.EnvDict, i = 0)
+@override function Base.iterate(::Base.EnvDict, i = 0)
     if program_system() isa Windows
         # (`i` is where the next entry is in the block; the name of a hidden variable, `=C:=...`, starts with `=`)
         while true
@@ -436,10 +436,10 @@ function memrchr_loop(a, b, i::Int)
     end
     return nothing
 end
-@device_override Base.memrchr(a::Base.DenseUInt8, b::UInt8, i::Int) = memrchr_loop(a, b, i)
-@device_override Base.memrchr(a::Base.DenseInt8, b::Int8, i::Int) = memrchr_loop(a, b, i)
+@override Base.memrchr(a::Base.DenseUInt8, b::UInt8, i::Int) = memrchr_loop(a, b, i)
+@override Base.memrchr(a::Base.DenseInt8, b::Int8, i::Int) = memrchr_loop(a, b, i)
 
 ## `Threads.@threads`: the program has one thread, so the loop runs on it, in order (a loop that has no race gives what it gives with more)
 
-@device_override Base.Threads.threading_run(fun, static) = (fun(1); nothing)
-@device_override Base.Threads.threadpoolsize(pool::Symbol = :default) = 1
+@override Base.Threads.threading_run(fun, static) = (fun(1); nothing)
+@override Base.Threads.threadpoolsize(pool::Symbol = :default) = 1

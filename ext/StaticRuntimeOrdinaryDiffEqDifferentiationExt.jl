@@ -5,10 +5,10 @@
 
 module StaticRuntimeOrdinaryDiffEqDifferentiationExt
 
-using StaticRuntime: @device_override
+using StaticRuntime: @override
 using OrdinaryDiffEqDifferentiation: OrdinaryDiffEqDifferentiation as Differentiation, AutoForwardDiff
 
-@device_override function Differentiation._prepare_ADType_fwd(autodiff_alg::AutoForwardDiff, prob, u0::Array, tag)
+@override function Differentiation._prepare_ADType_fwd(autodiff_alg::AutoForwardDiff, prob, u0::Array, tag)
     chunk = Differentiation.OrdinaryDiffEqCore._get_fwd_chunksize_int(autodiff_alg)
     return AutoForwardDiff{chunk == 0 ? 1 : chunk}(tag)
 end

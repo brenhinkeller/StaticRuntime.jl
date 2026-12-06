@@ -7,7 +7,7 @@
 # unmapped before the program ends (the array is not owned by anything that could do it).
 module StaticRuntimeMmapExt
 
-using StaticRuntime: @device_override
+using StaticRuntime: @override
 using Mmap: Mmap
 
 # the flags of `open` of each system (`O_RDONLY` is 0, `O_RDWR` is 2)
@@ -58,16 +58,16 @@ function mmap_file(path::String, ::Type{Array{T,N}}, dims::NTuple{N,Integer}, of
     return unsafe_wrap(Array, Ptr{T}(ptr + skip), dims)
 end
 
-@device_override function Mmap.mmap(file::AbstractString, ::Type{Array{T,N}}, dims::NTuple{N,Integer}, offset::Integer = 0; grow::Bool = true, shared::Bool = true) where {T,N}
+@override function Mmap.mmap(file::AbstractString, ::Type{Array{T,N}}, dims::NTuple{N,Integer}, offset::Integer = 0; grow::Bool = true, shared::Bool = true) where {T,N}
     return mmap_file(String(file), Array{T,N}, dims, offset, grow, shared)
 end
 
-@device_override function Mmap.mmap(file::AbstractString, ::Type{Array{T,N}}, len::Integer, offset::Integer = 0; grow::Bool = true, shared::Bool = true) where {T,N}
+@override function Mmap.mmap(file::AbstractString, ::Type{Array{T,N}}, len::Integer, offset::Integer = 0; grow::Bool = true, shared::Bool = true) where {T,N}
     return mmap_file(String(file), Array{T,N}, (Int(len),), offset, grow, shared)
 end
 
 # (without a size: the file from the offset to its end, in elements of `T`)
-@device_override function Mmap.mmap(file::AbstractString, ::Type{Vector{T}} = Vector{UInt8}; grow::Bool = true, shared::Bool = true) where {T}
+@override function Mmap.mmap(file::AbstractString, ::Type{Vector{T}} = Vector{UInt8}; grow::Bool = true, shared::Bool = true) where {T}
     return mmap_file(String(file), Vector{T}, (div(Int(filesize(file)), Base.aligned_sizeof(T)),), 0, grow, shared)
 end
 

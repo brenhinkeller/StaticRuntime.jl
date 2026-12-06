@@ -1,9 +1,9 @@
 # The method table of this package, and the parameters of our compilations.
 #
 # StaticCompiler compiles with an overlay method table (`StaticCompiler.method_table`), whose overrides include
-# replacements of Base's error helpers with functions that print and exit (from its `quirks.jl`): they prevent errors
+# replacements of Base's error helpers with functions that print and exit (from its `overrides.jl`): they prevent errors
 # from being caught. A compilation uses exactly one overlay table (overlays do not stack), with Base as the fallback, so
-# this package has a table of its own, holding only its overrides (`@device_override`), and compiles with it by default:
+# this package has a table of its own, holding only its overrides (`@override`), and compiles with it by default:
 # Julia's own error helpers, which throw, are used. Pass `method_table = StaticCompiler.method_table` for
 # StaticCompiler's.
 
@@ -41,34 +41,47 @@ new_program_object(::Type{T}, c) where {T} = T()
 @doc """
     StaticRuntime.method_table
 
-The overlay method table of this package, which `@device_override` adds methods to, and which the functions
+The overlay method table of this package, which `@override` adds methods to, and which the functions
 that compile (`compile_executable` and the others) use by default.
 """ method_table
 
 """
-    @device_override old_bad_method(args...) = new_good_method(args...)
+    @override old_bad_method(args...) = new_good_method(args...)
 
-Override a method that can't be compiled statically (`old_bad_method`) with one that can, in the
-method table of StaticRuntime, which is the one used by the functions of this package
-(`compile_executable`, ...). Unlike `StaticCompiler.@device_override`, this does not affect
-compilation with StaticCompiler's own functions.
+Override a non-static-compilable method (e.g. `old_bad_method(::Type1, ::Type2)`)
+with a more compileable replacement, in the StaticRuntime method table.
 
-The compiler takes the new method as one that may give something else than the old one (it is
-`Base.Experimental.@overlay`). See [`@consistent_override`](@ref) for one that gives the same.
+It is important to note that overrides replace any existing method that they match, 
+even if the existing method was more specific.
+For example an `@overide foo(x::Number)` will be preferred during compilation 
+not only to any existing `foo(x::Number)`, but even to an existing more specific method such as `foo(x::Float64)`.
+
+Implemented via `Base.Experimental.@overlay`, onto the `StaticCompiler.method_table`.
+See `Base.Experimental.@overlay` for more information.
 """
-macro device_override(ex)
+macro override(ex)
     return esc(:($Base.Experimental.@overlay($(GlobalRef(@__MODULE__, :method_table)), $ex)))
 end
 
 """
-    @consistent_override old_method(args...) = new_method(args...)
+    @device_override old_bad_method(args...) = new_good_method(args...)
 
-Like [`@device_override`](@ref), for a new method that gives what the old one gives for the same arguments
-(`Base.Experimental.@consistent_overlay`). That is a promise that nothing checks: where the arguments are
-constants, the compiler may run the *old* method to find the result, so the new method has to be right in
-the same way, and the old one has to be something that can run in the compiler (`numargs` of SciMLBase, which
-asks for the methods of a function, can't). Use it only where it is needed: for the compiler to fold the call
-to a constant, or to see that it has no effects.
+Deprecated in favor of [`@override`](@ref) and [`@consistent_override`](@ref), 
+but kept as an alias forwarding to [`@override`](@ref) so that most all code that uses it keeps working.
+"""
+macro device_override(ex)
+    @warn "`@device_override` is deprecated: use `@override`" _file = String(__source__.file) _line = __source__.line maxlog = 1
+    return esc(Expr(:macrocall, GlobalRef(@__MODULE__, Symbol("@override")), __source__, ex))
+end
+
+"""
+    @consistent_override old_bad_method(args...) = new_good_method(args...)
+
+Like [`@override`](@ref), but with the additional promise that your replacement is `:consistent` with the original method,
+including that its return values must be egal, and that the manner of termination is the same 
+(i.e., if one throws an error, the other must too; only the type of error may differ).
+    
+Use only where needed; for example, for constant-folding.
 """
 macro consistent_override(ex)
     return esc(:($Base.Experimental.@consistent_overlay($(GlobalRef(@__MODULE__, :method_table)), $ex)))

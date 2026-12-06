@@ -105,5 +105,5 @@ end
     return @inbounds a.plain_break[Int(grapheme_type(a, c1)) * a.ntypes + Int(grapheme_type(a, c2)) + 1]
 end
 
-@device_override @inline Base.Unicode.isgraphemebreak!(state::Ref{Int32}, c1::AbstractChar, c2::AbstractChar) = automaton_break!(GRAPHEMES, state, c1, c2)
-@device_override @inline Base.Unicode.isgraphemebreak(c1::AbstractChar, c2::AbstractChar) = automaton_break(GRAPHEMES, c1, c2)
+@override @inline Base.Unicode.isgraphemebreak!(state::Ref{Int32}, c1::AbstractChar, c2::AbstractChar) = automaton_break!(GRAPHEMES, state, c1, c2)
+@override @inline Base.Unicode.isgraphemebreak(c1::AbstractChar, c2::AbstractChar) = automaton_break(GRAPHEMES, c1, c2)

@@ -48,15 +48,15 @@ end
 # What StaticTools asks for the system that the code is made for (the streams, `printf`, `dlopen`, `usleep`): the system of the target, a constant of the compilation that is folded
 # (StaticTools answers with the host's otherwise: a package version that has these functions)
 @static if isdefined(StaticTools, :target_iswindows)
-    @device_override StaticTools.target_iswindows() = program_system() isa Windows
-    @device_override StaticTools.target_isapple() = program_system() isa MacOS
-    @device_override StaticTools.target_isbsd() = program_system() isa MacOS
+    @override StaticTools.target_iswindows() = program_system() isa Windows
+    @override StaticTools.target_isapple() = program_system() isa MacOS
+    @override StaticTools.target_isbsd() = program_system() isa MacOS
 end
 @static if isdefined(StaticTools, :target_isucrt)
-    @device_override StaticTools.target_isucrt() = program_system() isa Windows{:ucrt}
+    @override StaticTools.target_isucrt() = program_system() isa Windows{:ucrt}
 end
-@device_override StaticTools.printf_raw(fmt::Ptr{UInt8}, args::Vararg{StaticTools.CArgument, N}) where {N} = c_printf(fmt, args...)
-@device_override StaticTools.fprintf_raw(fp::Ptr{StaticTools.FILE}, fmt::Ptr{UInt8}, args::Vararg{StaticTools.CArgument, N}) where {N} = c_fprintf(fp, fmt, args...)
+@override StaticTools.printf_raw(fmt::Ptr{UInt8}, args::Vararg{StaticTools.CArgument, N}) where {N} = c_printf(fmt, args...)
+@override StaticTools.fprintf_raw(fp::Ptr{StaticTools.FILE}, fmt::Ptr{UInt8}, args::Vararg{StaticTools.CArgument, N}) where {N} = c_fprintf(fp, fmt, args...)
 
 ## `print`, `println` and `show` without an `IO` write to the standard output. In Base they use
 ## `stdout`, Base's global.
@@ -75,7 +75,7 @@ const Printable = Union{AbstractString, Number, AbstractChar, Symbol, Nothing, M
 
 # `print(io, xs...)` of Base, with the loop over the arguments (of different types) unrolled, see
 # `print_to_string` in `strings.jl`; more arguments than one: Base's other methods are for one
-@device_override function Base.print(io::IO, x1, x2, xs...)
+@override function Base.print(io::IO, x1, x2, xs...)
     lock(io)
     print_each(io, x1, x2, xs...)
     unlock(io)
@@ -84,24 +84,24 @@ end
 
 # print(x) and print(x1, x2): Base has no other methods with these numbers of arguments that
 # are not for an `IO` first, but for `print(x1, x2)` those are many, so only for what is not an `IO`
-@device_override Base.print(x) = print(STDOUT, x)
+@override Base.print(x) = print(STDOUT, x)
 
-@device_override Base.print(x1::Printable, x2) = print(STDOUT, x1, x2)
+@override Base.print(x1::Printable, x2) = print(STDOUT, x1, x2)
 
-@device_override Base.print(x1, x2, x3, xs...) = print_implicit(x1, x2, x3, xs...)
+@override Base.print(x1, x2, x3, xs...) = print_implicit(x1, x2, x3, xs...)
 
 print_implicit(io::IO, xs...) = print(io, xs...)
 
 print_implicit(x, xs...) = print(STDOUT, x, xs...)
 
 # println: Base's `println(io::IO, xs...) = print(io, xs..., "\n")` for an `IO` first
-@device_override Base.println() = print(STDOUT, "\n")
+@override Base.println() = print(STDOUT, "\n")
 
-@device_override Base.println(x) = println_implicit(x)
+@override Base.println(x) = println_implicit(x)
 
-@device_override Base.println(x1, x2) = println_implicit(x1, x2)
+@override Base.println(x1, x2) = println_implicit(x1, x2)
 
-@device_override Base.println(x1, x2, x3, xs...) = println_implicit(x1, x2, x3, xs...)
+@override Base.println(x1, x2, x3, xs...) = println_implicit(x1, x2, x3, xs...)
 
 println_implicit(io::IO) = print(io, "\n")
 
@@ -111,7 +111,7 @@ println_implicit(x) = print(STDOUT, x, "\n")
 
 println_implicit(x, xs...) = print(STDOUT, x, xs..., "\n")
 
-@device_override Base.show(x) = show(STDOUT, x)
+@override Base.show(x) = show(STDOUT, x)
 
 ## Printing several values to a string
 
@@ -119,7 +119,7 @@ println_implicit(x, xs...) = print(STDOUT, x, xs..., "\n")
 # over its arguments as `for i in 1:nfields(xs); print(s, xs[i]); end`. When the arguments have
 # different types, the type of `xs[i]` depends on `i`, which is not known when compiling, so every
 # call becomes a dynamic dispatch. Recursing over the tuple gives each element its own type.
-@device_override function Base.print_to_string(xs...)
+@override function Base.print_to_string(xs...)
     isempty(xs) && return ""
     s = IOBuffer(sizehint = sizehint_sum(xs...))
     print_each(BufIO(s), xs...) # (a `BufIO`: the methods of `show` below are for it)
@@ -143,7 +143,7 @@ end
 # methods of Base are used as they were: those for strings and characters are more specific.)
 for n in 2:12
     args = [Symbol(:x, i) for i in 1:n]
-    @eval @device_override function Base.string($(args...))
+    @eval @override function Base.string($(args...))
         s = IOBuffer()
         io = BufIO(s) # (the methods of `show` below are for a `BufIO`, as in `print_to_string` above)
         $([:(print(io, $a)) for a in args]...)
@@ -161,14 +161,14 @@ end
 # argument of its own is a value of the type `Any`, which is a call that is resolved over the registered types.)
 for n in 0:3
     xs = [Symbol(:x, i) for i in 1:n]
-    @eval @device_override Base.@constprop :aggressive @inline function Base.sprint(f::Function, $(xs...); context=nothing, sizehint::Integer=0)
+    @eval @override Base.@constprop :aggressive @inline function Base.sprint(f::Function, $(xs...); context=nothing, sizehint::Integer=0)
         s = IOBuffer(sizehint=sizehint)
         f(sprint_context(BufIO(s), context), $(xs...))
         return Base.takestring!(s)
     end
 end
 
-@device_override Base.@constprop :aggressive @inline function Base.sprint(f::Function, args...; context=nothing, sizehint::Integer=0)
+@override Base.@constprop :aggressive @inline function Base.sprint(f::Function, args...; context=nothing, sizehint::Integer=0)
     s = IOBuffer(sizehint=sizehint)
     f(sprint_context(BufIO(s), context), args...)
     return Base.takestring!(s)
@@ -176,7 +176,7 @@ end
 
 # `repr(x; context = :compact => true)` is Base's own method, which calls `sprint`: the pair is a constant where `repr`
 # is called, and is not one in a method that is not inlined (the type of the stream is made from it)
-@device_override Base.@constprop :aggressive @inline Base.repr(x; context=nothing) = sprint(show, x; context=context)
+@override Base.@constprop :aggressive @inline Base.repr(x; context=nothing) = sprint(show, x; context=context)
 
 # (`@constprop :aggressive`: the properties are constants where `sprint` is called, and have to be known here to make
 # the type of the stream)
@@ -231,7 +231,7 @@ host_text(f, x) = host_string(f, x)
 # and what `host_string` would be is not compiled: it is Julia's `sprint` and `show` of a type, `show_datatype` and
 # `show_typeparams` and all that they call, which a program does not have. (Folded where the type is known: see `host_text` in
 # dispatch.jl.)
-@device_override host_text(f, x) = f === show ? runtime_show_text(x) : host_string(f, x)
+@override host_text(f, x) = f === show ? runtime_show_text(x) : host_string(f, x)
 runtime_show_text(x::DataType) = runtime_type_text(x)
 runtime_show_text(x) = x isa DataType ? runtime_type_text(x) : error("the text of what is not a type that is known when compiling is not made when the program runs")
 
@@ -289,7 +289,7 @@ Base.show(io::ShowStream, ::Colon) = (print(io, "Colon()"); nothing)
     return Base.typeinfo_implicit(T)
 end
 
-@device_override Base._typeinfo_implicit(::Type{T}) where {T} = static_implicit(T)
+@override Base._typeinfo_implicit(::Type{T}) where {T} = static_implicit(T)
 
 @generated function typeinfo_prefix_static(::Type{TI}, X::XT) where {TI,XT}
     typeinfo = XT <: TI ? TI : Any
@@ -351,7 +351,7 @@ end
 # and of the keywords (`var"true"`), is made when linking (`define_symbol_names!`), as for `show`; a plain name that is
 # not there is itself. (So a keyword that only the program makes, `Symbol("true")` in a program that has no `:true`, is
 # written as it is, where Base writes `var"true"`.)
-@device_override function Base.show_sym(io::IO, sym::Symbol; allow_macroname = false)
+@override function Base.show_sym(io::IO, sym::Symbol; allow_macroname = false)
     text = symbol_text(sym, embedded_symbol_names())
     if text != 0
         unsafe_write(io, Ptr{UInt8}(text), UInt(@symbolcall strlen(Ptr{UInt8}(text)::Ptr{UInt8})::Int64))
@@ -464,12 +464,12 @@ end
 # Base shows a matrix with `_show_nonempty(io, inferencebarrier(X), ...)`, which makes the matrix a value of the type
 # `Any` for the compiler (so that the code is compiled once for all arrays, and not for each type of them): a dynamic
 # call. The same without the barrier.
-@device_override Base.show_nd(io::IO, a::AbstractArray, print_matrix::Function, show_full::Bool) =
+@override Base.show_nd(io::IO, a::AbstractArray, print_matrix::Function, show_full::Bool) =
     Base._show_nd(io, a, print_matrix, show_full, map(Base.unitrange, axes(a)))
 
-@device_override Base._show_nonempty(io::IO, X::AbstractMatrix, prefix::String) = Base._show_nonempty(io, X, prefix, false, axes(X))
+@override Base._show_nonempty(io::IO, X::AbstractMatrix, prefix::String) = Base._show_nonempty(io, X, prefix, false, axes(X))
 
-@device_override function Base._show_nonempty(io::IO, X::AbstractArray, prefix::String)
+@override function Base._show_nonempty(io::IO, X::AbstractArray, prefix::String)
     print(io, prefix)
     Base.show_nd(io, X, (io, slice) -> Base._show_nonempty(io, slice, prefix, true, axes(slice)), false)
 end
@@ -479,11 +479,11 @@ end
 # `display(x)` of Julia shows `x` with the first of the displays that can: with nothing else, the `TextDisplay` of the
 # standard output, which writes the `text/plain` form of `x` and a newline. (The list of displays is a `Vector` of an
 # abstract type, which can't be resolved when compiling.)
-@device_override Base.display(@nospecialize x) = (show(STDOUT, MIME"text/plain"(), x); println(STDOUT); nothing)
+@override Base.display(@nospecialize x) = (show(STDOUT, MIME"text/plain"(), x); println(STDOUT); nothing)
 
 # `print_matrix` makes the matrix a value of the type `Any` for the compiler (`inferencebarrier`), as `show` does (see
 # above)
-@device_override Base.print_matrix(io::IO, X::AbstractVecOrMat, pre::AbstractString = " ", sep::AbstractString = "  ", post::AbstractString = "",
+@override Base.print_matrix(io::IO, X::AbstractVecOrMat, pre::AbstractString = " ", sep::AbstractString = "  ", post::AbstractString = "",
                                    hdots::AbstractString = "  \u2026  ", vdots::AbstractString = "\u22ee", ddots::AbstractString = "  \u22f1  ",
                                    hmod::Integer = 5, vmod::Integer = 5) =
     Base._print_matrix(io, X, pre, sep, post, hdots, vdots, ddots, hmod, vmod, Base.unitrange(axes(X, 1)), Base.unitrange(axes(X, 2)))
@@ -494,7 +494,7 @@ end
 # other methods are Base's.) Each is what the regular expression of Base matches, in the comment.
 
 # `^(.*?)((?:[\.eEfF].*)?)$`: up to the first `.`, `e`, `E`, `f` or `F`, and the rest
-@device_override function Base.alignment(io::IO, x::Real)
+@override function Base.alignment(io::IO, x::Real)
     s = sprint(show, x, context = Base.nocolor(io), sizehint = 0)
     i = findfirst(c -> c in ".eEfF", s)
     i === nothing && return (textwidth(s), 0)
@@ -503,7 +503,7 @@ end
 
 # `^(.*[^ef][\+\-])(.*)$`: up to the last `+` or `-` that has a character before it that is not `e` or `f` (the sign of
 # the imaginary part, and not that of an exponent), and the rest
-@device_override function Base.alignment(io::IO, x::Complex)
+@override function Base.alignment(io::IO, x::Complex)
     s = sprint(show, x, context = Base.nocolor(io), sizehint = 0)
     i = findlast(c -> c in "+-", s)
     while i !== nothing
@@ -515,7 +515,7 @@ end
 end
 
 # `^(.*?/)(/.*)$`: up to and with the first of the two slashes of the first `//`, and the rest
-@device_override function Base.alignment(io::IO, x::Rational)
+@override function Base.alignment(io::IO, x::Rational)
     s = sprint(show, x, context = Base.nocolor(io), sizehint = 0)
     i = findfirst("//", s)
     i === nothing && return (textwidth(s), 0)
@@ -525,7 +525,7 @@ end
 # The placeholder that structured matrices (`Diagonal`, `UpperTriangular`, ...) show for the elements that are not
 # stored (`⋅`) is as wide as what would have been there: Base measures that with `textwidth(ANSIIterator(s))`, which
 # skips the codes of colors with a regular expression. The streams here have no colors, so it is the width of `s`.
-@device_override function Base.replace_with_centered_mark(s::AbstractString; c::AbstractChar = '⋅')
+@override function Base.replace_with_centered_mark(s::AbstractString; c::AbstractChar = '⋅')
     N = textwidth(s)
     return N == 0 ? string(c) : join(setindex!([" " for i in 1:N], string(c), ceil(Int, N / 2)))
 end
@@ -569,7 +569,7 @@ disable_escape(color::Symbol) = symbol_text(Val(:DISABLE_TEXT_STYLE), color, "\e
 
 disable_escape(color::Int) = "\e[39m"
 
-@device_override function Base.output_color_string(buf::IOBuffer, str::String, @nospecialize(color::Union{Int, Symbol}),
+@override function Base.output_color_string(buf::IOBuffer, str::String, @nospecialize(color::Union{Int, Symbol}),
         bold::Bool, italic::Bool, underline::Bool, blink::Bool, reverse::Bool, hidden::Bool)
     bold && color === :bold && (color = :nothing)
     italic && color === :italic && (color = :nothing)
@@ -589,13 +589,13 @@ disable_escape(color::Int) = "\e[39m"
     return takestring!(buf)
 end
 
-@device_override Base.get_have_color() = stream_has_color(Int32(1))
+@override Base.get_have_color() = stream_has_color(Int32(1))
 
 # Whether the terminal has 24-bit color is asked when the program runs, of the environment as Base asks it
 # (`ttyhastruecolor`) except for the terminfo of the terminal: the variables `COLORTERM`, `VTE_VERSION`,
 # `XTERM_VERSION`, `TERMINAL_PROGRAM`, `KONSOLE_*` and `TERM`. (A terminal that says only in its terminfo is taken to
 # have 256 colors.)
-@device_override function Base.get_have_truecolor()
+@override function Base.get_have_truecolor()
     get(ENV, "COLORTERM", "") in ("truecolor", "24bit") && return true
     program_system() isa Windows && return true # (the console of Windows has it from version 10.0.14931 on, which Base asks: an older one is not looked for)
     something(tryparse(Int, get(ENV, "VTE_VERSION", "")), 0) >= 3600 && return true
@@ -608,7 +608,7 @@ end
 # `printstyled` of a stream, and without one (that is `stdout`). The method for a stream is Base's `printstyled(io::IO,
 # msg...)`, which `printstyled(msg...)` here would replace (a method of our table is the one that is called, whatever
 # the other methods are), so it is written out, as `print_implicit` is for `print`.
-@device_override Base.printstyled(msg...; kwargs...) = printstyled_implicit(msg...; kwargs...)
+@override Base.printstyled(msg...; kwargs...) = printstyled_implicit(msg...; kwargs...)
 
 printstyled_implicit(io::IO, msg...; bold::Bool=false, italic::Bool=false, underline::Bool=false, blink::Bool=false, reverse::Bool=false, hidden::Bool=false, color::Union{Int,Symbol}=:normal) =
     Base.with_output_color(print, color, io, msg...; bold=bold, italic=italic, underline=underline, blink=blink, reverse=reverse, hidden=hidden)
@@ -620,18 +620,18 @@ printstyled_implicit(msg...; kwargs...) = printstyled_implicit(STDOUT, msg...; k
 # Base prints an `AnnotatedString` with `ansi_write_`, which calls `ansi_write` (that StyledStrings has methods of, for
 # the styles) in the world of the running task (`invoke_in_world`), which is a call that the program makes when it runs.
 # A program is made with the methods that there are when compiling: the call is made directly.
-@device_override Base.AnnotatedDisplay.ansi_write_(f::Function, io::IO, @nospecialize(x)) = Base.AnnotatedDisplay.ansi_write(f, io, x)
+@override Base.AnnotatedDisplay.ansi_write_(f::Function, io::IO, @nospecialize(x)) = Base.AnnotatedDisplay.ansi_write(f, io, x)
 
-@device_override Base.AnnotatedDisplay.show_annot_(io::IO, @nospecialize(x)) = (Base.AnnotatedDisplay.show_annot(io, x); nothing)
+@override Base.AnnotatedDisplay.show_annot_(io::IO, @nospecialize(x)) = (Base.AnnotatedDisplay.show_annot(io, x); nothing)
 
-@device_override Base.AnnotatedDisplay.show_annot_(io::IO, m::MIME, @nospecialize(x)) = (Base.AnnotatedDisplay.show_annot(io, m, x); nothing)
+@override Base.AnnotatedDisplay.show_annot_(io::IO, m::MIME, @nospecialize(x)) = (Base.AnnotatedDisplay.show_annot(io, m, x); nothing)
 
 # `annotatedstring(xs...)` (what `styled"..."` with interpolation, `join`, `*` and `repeat` of annotated strings make)
 # goes through the arguments with a loop over a tuple of values of different types, that asks `x isa
 # SubString{<:AnnotatedString}` of each: with the type of the element not known, that makes a type when the program
 # runs. It is a call for each argument (the type of each is known), and an annotation is made from its parts, as `(;
 # label, value)` is not for a value of the type `Any`.
-@device_override function Base.annotatedstring(xs...)
+@override function Base.annotatedstring(xs...)
     isempty(xs) && return Base.AnnotatedString("")
     buf = IOBuffer()
     s = IOContext(buf, :color => true)
@@ -682,9 +682,9 @@ end
 # The names that a `Union` can be printed by (`Union{Float16, Float32, Float64}` for `Base.IEEEFloat`) are looked for in every module that is loaded, which a program does not have. Where the type is known when compiling,
 # its text is Julia's, made then. This is the code that `show` of a `Type` has for one that is not: it is compiled for each type of stream that reaches it, and with many packages loaded, of which `Plots` is one,
 # each took the optimizer more than 10 seconds (the intersections of types with all that the modules have).
-@device_override Base.show_unionaliases(io::IO, x::Union) = false
+@override Base.show_unionaliases(io::IO, x::Union) = false
 
 # The hints that packages register for error messages (`register_error_hint`) are for the REPL: they are kept in an
 # `IdDict` by the type of the exception, which is not in a program. Without this, `showerror` of a `BoundsError`, a
 # `DomainError` and others does not compile.
-@device_override Base.Experimental.show_error_hints(io, ex, args...) = nothing
+@override Base.Experimental.show_error_hints(io, ex, args...) = nothing

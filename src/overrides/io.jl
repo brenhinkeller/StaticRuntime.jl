@@ -75,7 +75,7 @@ Base.iswritable(::StaticIO{S}) where {S} = S !== :stdin
 # Whether a standard stream takes colors, which is how Julia decides (`julia script.jl` has color on a terminal, and not in a file or a pipe): it is a terminal (`isatty`), `TERM` is not `dumb`, and `NO_COLOR` is not set
 # to anything (https://no-color.org). It is asked when the program runs, each time (a descriptor can be redirected to a file, or a terminal, before). A program for WebAssembly has none: the host has no terminal to ask.
 stream_has_color(fd::Int32) = false # (what the Julia that compiles says: it does not ask a terminal of its own, which is not the program's)
-@device_override function stream_has_color(fd::Int32)
+@override function stream_has_color(fd::Int32)
     program_system() isa WebAssembly && return false
     isempty(get(ENV, "NO_COLOR", "")) || return false
     tty = program_system() isa Windows ? win_isatty(fd) : (@symbolcall isatty(fd::Int32)::Int32)
@@ -167,7 +167,7 @@ combination: the file is opened with `open` of the system, with the flags that t
 (`fdopen`). `lock` is accepted and does nothing (there is one thread). Close it with `close`; `open(f, path, ...)` does, after
 calling `f(io)`.
 """
-@device_override Base.open(path::AbstractString, mode::AbstractString) = open_file(path, mode)
+@override Base.open(path::AbstractString, mode::AbstractString) = open_file(path, mode)
 
 # the flags of `open` of each system (the access is `O_RDONLY` 0, `O_WRONLY` 1 or `O_RDWR` 2)
 @inline o_append() = o_append(program_system())
@@ -200,7 +200,7 @@ function open_file_with_flags(path::AbstractString, read::Bool, write::Bool, cre
     return StaticFile(fp)
 end
 
-@device_override function Base.open(path::AbstractString; lock = true, read::Union{Bool,Nothing} = nothing, write::Union{Bool,Nothing} = nothing,
+@override function Base.open(path::AbstractString; lock = true, read::Union{Bool,Nothing} = nothing, write::Union{Bool,Nothing} = nothing,
                                     create::Union{Bool,Nothing} = nothing, truncate::Union{Bool,Nothing} = nothing, append::Union{Bool,Nothing} = nothing)
     f = Base.open_flags(; read, write, create, truncate, append)
     return open_file_with_flags(path, f.read, f.write, f.create, f.truncate, f.append)
@@ -270,9 +270,9 @@ write_all(io) = 0
 
 write_all(io, x, rest...) = write(io, x) + write_all(io, rest...)
 
-@device_override Base.write(io::IO, x1, x2, xs...) = write_all(io, x1, x2, xs...)
+@override Base.write(io::IO, x1, x2, xs...) = write_all(io, x1, x2, xs...)
 
-@device_override function Base.write(path::AbstractString, x, xs...)
+@override function Base.write(path::AbstractString, x, xs...)
     io = open_file(path, "w")
     n = write_all(io, x, xs...)
     close(io)
@@ -287,20 +287,20 @@ function readlines_of(io::IO)
     return lines
 end
 
-@device_override Base.readlines(io::IO) = readlines_of(io)
+@override Base.readlines(io::IO) = readlines_of(io)
 
-@device_override Base.readlines() = readlines_of(STDIN)
+@override Base.readlines() = readlines_of(STDIN)
 
-@device_override function Base.readlines(path::AbstractString)
+@override function Base.readlines(path::AbstractString)
     io = open_file(path, "r")
     lines = readlines_of(io)
     close(io)
     return lines
 end
 
-@device_override Base.readline() = readline(STDIN)
+@override Base.readline() = readline(STDIN)
 
-@device_override function Base.readline(path::AbstractString)
+@override function Base.readline(path::AbstractString)
     io = open_file(path, "r")
     line = readline(io)
     close(io)
@@ -330,14 +330,14 @@ Base.eltype(::Type{<:StaticEachLine}) = String
 
 Base.IteratorSize(::Type{<:StaticEachLine}) = Base.SizeUnknown()
 
-@device_override Base.eachline() = StaticEachLine(STDIN, false)
+@override Base.eachline() = StaticEachLine(STDIN, false)
 
-@device_override Base.eachline(io::IO) = StaticEachLine(io, false)
+@override Base.eachline(io::IO) = StaticEachLine(io, false)
 
-@device_override Base.eachline(path::AbstractString) = StaticEachLine(open_file(path, "r"), true)
+@override Base.eachline(path::AbstractString) = StaticEachLine(open_file(path, "r"), true)
 
 # The size of a file, by opening it (Base uses `stat`, which is not available)
-@device_override function Base.filesize(path::AbstractString)
+@override function Base.filesize(path::AbstractString)
     io = open_file(path, "r")
     size = filesize(io)
     close(io)
@@ -489,6 +489,6 @@ Base.IOContext(io::ShowStream, ::ShowStream) = io
 # Base shows some things into a buffer first, with the context of the stream that it shows to (`IOContext(IOBuffer(),
 # io)`, as the imaginary part of a `Complex` is): the buffer is written to through a `BufIO`, so that what is written to
 # it is shown by the methods that are for those streams (and the context is static)
-@device_override Base.IOContext(io::IOBuffer, context::ShowStream) = IOContext(BufIO(io), context)
+@override Base.IOContext(io::IOBuffer, context::ShowStream) = IOContext(BufIO(io), context)
 
 typeinfo_io(io::ShowStream, ::Type{T}) where {T} = with_property(io, Val(:typeinfo), Val(T))

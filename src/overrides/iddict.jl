@@ -55,13 +55,13 @@ end
 
 eq_slots(n::Int) = max(16, 1 << (8 * sizeof(Int) - leading_zeros(max(n, 1) - 1)))
 
-@device_override function Base.rehash!(d::IdDict, newsz::Integer = length(d.ht) % UInt)
+@override function Base.rehash!(d::IdDict, newsz::Integer = length(d.ht) % UInt)
     d.ht = eq_rehash(d.ht, eq_slots(max(Int(newsz) >> 1, 2 * d.count)))
     d.ndel = 0
     return d
 end
 
-@device_override function Base.setindex!(d::IdDict{K,V}, val, key) where {K,V}
+@override function Base.setindex!(d::IdDict{K,V}, val, key) where {K,V}
     key isa K || throw(Base.KeyTypeError(K, key))
     val isa V || (val = convert(V, val)::V)
     k = eq_find(d.ht, key)
@@ -79,23 +79,23 @@ end
     return d
 end
 
-@device_override function Base.get(d::IdDict{K,V}, key, default) where {K,V}
+@override function Base.get(d::IdDict{K,V}, key, default) where {K,V}
     k = eq_find(d.ht, key)
     return k == 0 ? default : d.ht[k+1]::V
 end
 
-@device_override function Base.getindex(d::IdDict{K,V}, key) where {K,V}
+@override function Base.getindex(d::IdDict{K,V}, key) where {K,V}
     k = eq_find(d.ht, key)
     k == 0 && throw(KeyError(key))
     return d.ht[k+1]::V
 end
 
-@device_override function Base.get(default::Base.Callable, d::IdDict{K,V}, key) where {K,V}
+@override function Base.get(default::Base.Callable, d::IdDict{K,V}, key) where {K,V}
     k = eq_find(d.ht, key)
     return k == 0 ? default() : d.ht[k+1]::V
 end
 
-@device_override function Base.get!(d::IdDict{K,V}, key, default) where {K,V}
+@override function Base.get!(d::IdDict{K,V}, key, default) where {K,V}
     k = eq_find(d.ht, key)
     k != 0 && return d.ht[k+1]::V
     val = isa(default, V) ? default : convert(V, default)::V
@@ -103,7 +103,7 @@ end
     return val
 end
 
-@device_override function Base.get!(default::Base.Callable, d::IdDict{K,V}, key) where {K,V}
+@override function Base.get!(default::Base.Callable, d::IdDict{K,V}, key) where {K,V}
     k = eq_find(d.ht, key)
     k != 0 && return d.ht[k+1]::V
     val = default()
@@ -112,7 +112,7 @@ end
     return val
 end
 
-@device_override function Base.pop!(d::IdDict{K,V}, key, default) where {K,V}
+@override function Base.pop!(d::IdDict{K,V}, key, default) where {K,V}
     k = eq_find(d.ht, key)
     k == 0 && return default
     val = d.ht[k+1]::V
@@ -124,7 +124,7 @@ end
 end
 
 # (the iteration of Base: the index of the key slot after `i`, or -1)
-@device_override function Base._oidd_nextind(a::Memory{Any}, i)
+@override function Base._oidd_nextind(a::Memory{Any}, i)
     k = Int(i) + 1
     while k < length(a)
         isassigned(a, k) && a[k] !== EQ_DELETED && return k - 1
@@ -148,9 +148,9 @@ function idset_find(list::Memory{Any}, max::Int, key)
     return 0
 end
 
-@device_override Base.haskey(s::Base.IdSet, @nospecialize(key)) = idset_find(s.list, s.max, key) != 0
+@override Base.haskey(s::Base.IdSet, @nospecialize(key)) = idset_find(s.list, s.max, key) != 0
 
-@device_override function Base.push!(s::Base.IdSet, @nospecialize(x))
+@override function Base.push!(s::Base.IdSet, @nospecialize(x))
     i = idset_find(s.list, s.max, x)
     if i != 0
         s.list[i] = x
@@ -167,7 +167,7 @@ end
     return s
 end
 
-@device_override function Base._pop!(s::Base.IdSet, @nospecialize(x))
+@override function Base._pop!(s::Base.IdSet, @nospecialize(x))
     i = idset_find(s.list, s.max, x)
     i == 0 && return -1
     Base.unsetindex!(s.list, i)

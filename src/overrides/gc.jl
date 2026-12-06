@@ -8,10 +8,10 @@
 heap_command(command::Int, arg::Int = 0) = UInt(@symbolcall static_alloc(command::Int, arg::Int)::Ptr{UInt8})
 
 # `GC.gc()` collects (when the program was compiled with `gc = true`: otherwise nothing is freed, and it does nothing)
-@device_override Base.GC.gc(full::Bool = true) = (heap_command(Runtime.Heap.COLLECT); nothing)
+@override Base.GC.gc(full::Bool = true) = (heap_command(Runtime.Heap.COLLECT); nothing)
 
 # `GC.enable(false)` stops collections until `GC.enable(true)`; the answer is whether they were on
-@device_override Base.GC.enable(on::Bool) = heap_command(on ? Runtime.Heap.ENABLE : Runtime.Heap.DISABLE) != 0
+@override Base.GC.enable(on::Bool) = heap_command(on ? Runtime.Heap.ENABLE : Runtime.Heap.DISABLE) != 0
 
 """
     gc_live_bytes()
@@ -122,7 +122,7 @@ end
 end
 
 # (a function that is a pointer to a C function is `ijl_gc_add_ptr_finalizer`, in the runtime)
-@device_override function Base.finalizer(f::Function, o::T) where {T}
+@override function Base.finalizer(f::Function, o::T) where {T}
     Base.ismutabletype(T) || error("objects of type ", T, " cannot be finalized")
     finalizer_site(f, o)
     return o

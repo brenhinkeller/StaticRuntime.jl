@@ -6,7 +6,7 @@
 
 module StaticRuntimeSocketsExt
 
-using StaticRuntime: @device_override, program_system, MacOS, Linux
+using StaticRuntime: @override, program_system, MacOS, Linux
 using StaticTools: @symbolcall
 using Sockets: Sockets, TCPSocket, IPAddr, IPv4, IPv6, InetAddr, DNSError
 
@@ -77,7 +77,7 @@ function big_endian(::Type{T}, p::Ptr{UInt8}) where {T}
     return x
 end
 
-@device_override function Sockets.getalladdrinfo(host::String)
+@override function Sockets.getalladdrinfo(host::String)
     hints = zeros(UInt8, 48) # a `struct addrinfo` of which only the type of socket is set
     hints[9] = SOCK_STREAM % UInt8
     list = Ref{Ptr{UInt8}}(C_NULL)
@@ -103,7 +103,7 @@ end
     return addresses
 end
 
-@device_override function Sockets.getaddrinfo(host::String, T::Type{<:IPAddr})
+@override function Sockets.getaddrinfo(host::String, T::Type{<:IPAddr})
     for address in Sockets.getalladdrinfo(host)
         address isa T && return address
     end
@@ -111,13 +111,13 @@ end
 end
 
 # (the first, of either kind, as Julia has it)
-@device_override function Sockets.getaddrinfo(host::AbstractString)
+@override function Sockets.getaddrinfo(host::AbstractString)
     addresses = Sockets.getalladdrinfo(String(host))
     isempty(addresses) && throw(DNSError(host, Int32(Base.UV_EAI_NONAME)))
     return addresses[1]::Union{IPv4,IPv6}
 end
 
-@device_override function Base.show(io::IO, err::DNSError)
+@override function Base.show(io::IO, err::DNSError)
     reason = err.code == Base.UV_EAI_NONAME ? "unknown node or service (EAI_NONAME)" : "temporary failure (EAI_AGAIN)"
     print(io, "DNSError: ", err.host, ", ", reason)
 end
@@ -147,13 +147,13 @@ function connect_to(ip::IPAddr, port::UInt16)
     return finalizer(close, socket_object(fd))
 end
 
-@device_override Sockets.connect(ip::IPv4, port::Integer) = connect_to(ip, UInt16(port))
-@device_override Sockets.connect(ip::IPv6, port::Integer) = connect_to(ip, UInt16(port))
-@device_override Sockets.connect(host::AbstractString, port::Integer) = Sockets.connect(Sockets.getaddrinfo(String(host)), port)
-@device_override Sockets.connect(port::Integer) = connect_to(Sockets.localhost, UInt16(port))
-@device_override Sockets.connect(address::InetAddr) = Sockets.connect(address.host, address.port)
+@override Sockets.connect(ip::IPv4, port::Integer) = connect_to(ip, UInt16(port))
+@override Sockets.connect(ip::IPv6, port::Integer) = connect_to(ip, UInt16(port))
+@override Sockets.connect(host::AbstractString, port::Integer) = Sockets.connect(Sockets.getaddrinfo(String(host)), port)
+@override Sockets.connect(port::Integer) = connect_to(Sockets.localhost, UInt16(port))
+@override Sockets.connect(address::InetAddr) = Sockets.connect(address.host, address.port)
 
-@device_override function Base.close(s::TCPSocket)
+@override function Base.close(s::TCPSocket)
     s.status == Base.StatusClosed && return nothing
     @symbolcall close(descriptor(s)::Int32)::Int32
     s.status = Base.StatusClosed
@@ -182,14 +182,14 @@ function receive!(s::TCPSocket)
     end
 end
 
-@device_override Base.eof(s::TCPSocket) = bytesavailable(s.buffer) == 0 && !receive!(s)
+@override Base.eof(s::TCPSocket) = bytesavailable(s.buffer) == 0 && !receive!(s)
 
-@device_override function Base.read(s::TCPSocket, ::Type{UInt8})
+@override function Base.read(s::TCPSocket, ::Type{UInt8})
     eof(s) && throw(EOFError())
     return read(s.buffer, UInt8)
 end
 
-@device_override function Base.unsafe_read(s::TCPSocket, p::Ptr{UInt8}, n::UInt)
+@override function Base.unsafe_read(s::TCPSocket, p::Ptr{UInt8}, n::UInt)
     while n > 0
         eof(s) && throw(EOFError())
         k = min(n, UInt(bytesavailable(s.buffer)))
@@ -200,9 +200,9 @@ end
     return nothing
 end
 
-@device_override Base.readavailable(s::TCPSocket) = (eof(s); take!(s.buffer))
+@override Base.readavailable(s::TCPSocket) = (eof(s); take!(s.buffer))
 
-@device_override function Base.read(s::TCPSocket)
+@override function Base.read(s::TCPSocket)
     result = UInt8[]
     while !eof(s)
         append!(result, take!(s.buffer))
@@ -210,7 +210,7 @@ end
     return result
 end
 
-@device_override function Base.readbytes!(s::TCPSocket, a::Vector{UInt8}, nb::Int)
+@override function Base.readbytes!(s::TCPSocket, a::Vector{UInt8}, nb::Int)
     count = 0
     while count < nb && !eof(s)
         byte = read(s.buffer, UInt8)
@@ -221,7 +221,7 @@ end
 end
 
 # (what `readline` and `readuntil` of a byte are made of)
-@device_override function Base.copyuntil(out::IO, s::TCPSocket, c::UInt8; keep::Bool = false)
+@override function Base.copyuntil(out::IO, s::TCPSocket, c::UInt8; keep::Bool = false)
     while !eof(s)
         byte = read(s.buffer, UInt8)
         byte == c && (keep && write(out, byte); break)
@@ -232,7 +232,7 @@ end
 
 ## Writing
 
-@device_override function Base.unsafe_write(s::TCPSocket, p::Ptr{UInt8}, n::UInt)
+@override function Base.unsafe_write(s::TCPSocket, p::Ptr{UInt8}, n::UInt)
     s.status == Base.StatusClosed && throw(Base.IOError("stream is closed or unusable", 0))
     sent = 0
     while sent < n
@@ -247,12 +247,12 @@ end
     return Int(n)
 end
 
-@device_override function Base.write(s::TCPSocket, byte::UInt8)
+@override function Base.write(s::TCPSocket, byte::UInt8)
     one = Ref(byte)
     GC.@preserve one unsafe_write(s, Base.unsafe_convert(Ptr{UInt8}, one), UInt(1))
     return 1
 end
 
-@device_override Base.flush(s::TCPSocket) = nothing # (nothing is held back)
+@override Base.flush(s::TCPSocket) = nothing # (nothing is held back)
 
 end

@@ -4,7 +4,7 @@
 
 module StaticRuntimeDownloadsExt
 
-using StaticRuntime: @device_override
+using StaticRuntime: @override
 using Downloads: Downloads, RequestError, Response
 using Downloads.Curl.LibCURL: LibCURL, libcurl
 using Downloads.Curl: Curl
@@ -57,7 +57,7 @@ function fetch_to_file(url::String, path::String, headers, timeout::Float64)
     return path
 end
 
-@device_override function Downloads.download(url::AbstractString, output::Union{AbstractString,Nothing} = nothing;
+@override function Downloads.download(url::AbstractString, output::Union{AbstractString,Nothing} = nothing;
                                              headers = Pair{String,String}[], timeout::Real = Inf)
     path = output === nothing ? tempname() : String(output)
     existed = ispath(path)

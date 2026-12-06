@@ -7,9 +7,9 @@
 
 module StaticRuntimeSciMLBaseExt
 
-using StaticRuntime: @device_override, method_arities
+using StaticRuntime: @override, method_arities
 using SciMLBase: SciMLBase
 
-@device_override SciMLBase.numargs(f) = method_arities(f)
+@override SciMLBase.numargs(f) = method_arities(f)
 
 end

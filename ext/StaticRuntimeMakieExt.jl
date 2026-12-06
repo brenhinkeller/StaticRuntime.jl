@@ -3,18 +3,18 @@
 
 module StaticRuntimeMakieExt
 
-using StaticRuntime: StaticRuntime, @device_override, add_callback!, call_callback
+using StaticRuntime: StaticRuntime, @override, add_callback!, call_callback
 using Makie: Makie, Scene, SSAO, Attributes
 
 ## Scenes, attributes and themes
 
 # The finalizer of a `Scene` frees what the screens of a backend hold: there are no screens that the program has not
 # closed
-@device_override Base.finalizer(f::Function, scene::Scene) = scene
+@override Base.finalizer(f::Function, scene::Scene) = scene
 
 # The pairs of the attributes: the value is of any type, and `Pair(key, value)` takes the type of the pair from the type
 # of the value
-@device_override function Base.iterate(x::Attributes, state...)
+@override function Base.iterate(x::Attributes, state...)
     s = iterate(keys(x), state...)
     s === nothing && return nothing
     return (Pair{Symbol,Any}(s[1], x[s[1]]), s[2])
@@ -23,7 +23,7 @@ end
 # The defaults of the `SSAO` are the attributes of the theme, with values of the types of its fields. The theme for a
 # key may be given as anything (`theme` is inferred as a union with `Nothing`, `Observable` and `NamedTuple`), and the
 # call of the constructor with each of them is not one that can be split
-@device_override function Makie.SSAO(; radius = nothing, bias = nothing, blur = nothing)
+@override function Makie.SSAO(; radius = nothing, bias = nothing, blur = nothing)
     defaults = Makie.theme(nothing, :SSAO)::Attributes
     _radius = isnothing(radius) ? defaults.radius[]::Float32 : radius
     _bias = isnothing(bias) ? defaults.bias[]::Float32 : bias
@@ -41,8 +41,8 @@ function theme_gap(key::Symbol, default::Float64)
     haskey(t, key) || return default
     return convert(Float64, Makie.to_value(t[key])::Real)
 end
-@device_override Makie.GridLayoutBase.get_default_colgap()::Float64 = theme_gap(:colgap, Float64(Makie.GridLayoutBase.DEFAULT_COLGAP[]))
-@device_override Makie.GridLayoutBase.get_default_rowgap()::Float64 = theme_gap(:rowgap, Float64(Makie.GridLayoutBase.DEFAULT_ROWGAP[]))
+@override Makie.GridLayoutBase.get_default_colgap()::Float64 = theme_gap(:colgap, Float64(Makie.GridLayoutBase.DEFAULT_COLGAP[]))
+@override Makie.GridLayoutBase.get_default_rowgap()::Float64 = theme_gap(:rowgap, Float64(Makie.GridLayoutBase.DEFAULT_ROWGAP[]))
 
 ## Compute graphs made before the program (`prepare!`)
 
@@ -452,7 +452,7 @@ end
 
 # (an edge that gives its inputs as its outputs, which a node of another graph is connected with: the method of the
 # package for it, which the one below would be used in place of)
-@device_override function CP.resolve!(edge::CP.TypedEdge{IT,OT,typeof(CP.compute_identity)}) where {IT,OT<:NamedTuple}
+@override function CP.resolve!(edge::CP.TypedEdge{IT,OT,typeof(CP.compute_identity)}) where {IT,OT<:NamedTuple}
     for i in eachindex(edge.inputs_dirty)
         edge.output_nodes[i].dirty |= edge.inputs_dirty[i]
     end
@@ -467,7 +467,7 @@ end
     return :(NamedTuple{N,Tuple{$((eltype(fieldtype(RT, i)) for i in 1:length(N))...)}}(($((:(outputs[$i][]) for i in 1:length(N))...),)))
 end
 
-@device_override @noinline function CP.resolve!(edge::CP.TypedEdge{<:Any,<:NamedTuple})
+@override @noinline function CP.resolve!(edge::CP.TypedEdge{<:Any,<:NamedTuple})
     if any(edge.inputs_dirty)
         dirty = CP._get_named_change(edge.inputs, edge.inputs_dirty)
         result = edge.callback(map(getindex, edge.inputs), dirty, typed_outputs(edge.outputs))
@@ -501,7 +501,7 @@ end
     return Expr(:block, (:(set_one_result!(edge.outputs[$i], edge.output_nodes[$i], result[$i])) for i in 1:fieldcount(OT))..., :(return nothing))
 end
 
-@device_override CP.set_result!(edge::CP.TypedEdge{<:Any,<:NamedTuple}, result::Tuple) = set_results!(edge, result)
+@override CP.set_result!(edge::CP.TypedEdge{<:Any,<:NamedTuple}, result::Tuple) = set_results!(edge, result)
 
 # What a function that is given to `map!` gives is of any type where inference does not know it (`lighting_mode` gives
 # the `shading`, which is an `Any`, or a `ShadingAlgorithm`), and the tuple that is made of it is made of the runtime
@@ -510,7 +510,7 @@ end
 # what storing it in the `RefValue` does (`nothing` and a `RefValue` are as they are: see `set_result!`).
 narrow_result(::Type{T}, x) where {T} = x === nothing ? x : x isa Base.RefValue ? x : convert(T, x)
 
-@device_override function (x::CP.MapFunctionWrapper{true})(inputs, @nospecialize(changed), cached)
+@override function (x::CP.MapFunctionWrapper{true})(inputs, @nospecialize(changed), cached)
     result = x.user_func(values(inputs)...)
     cached isa NamedTuple || return (result,)
     return (narrow_result(fieldtype(typeof(cached), 1), result),)
@@ -519,7 +519,7 @@ end
 # (the tuple that has the types of the outputs: `Tuple{fieldtypes(...)...}` of the named tuple that `last` is)
 @generated output_tuple(::Type{NT}) where {NT<:NamedTuple} = Tuple{fieldtypes(NT)...}
 
-@device_override function (x::CP.MapFunctionWrapper{false})(inputs, @nospecialize(changed), cached)
+@override function (x::CP.MapFunctionWrapper{false})(inputs, @nospecialize(changed), cached)
     result = x.user_func(values(inputs)...)
     (cached isa NamedTuple && result isa Tuple) || return result
     R = output_tuple(typeof(cached))
@@ -530,12 +530,12 @@ end
 # The first resolve of an edge makes its `TypedEdge`, with types that are made when it runs (`NamedTuple{names}`,
 # `Base.invokelatest`). The edges of a program are resolved when it is compiled (`name_outputs!` is called after that),
 # so that the call is not one that the program makes.
-@device_override CP.TypedEdge(edge::CP.ComputeEdge) = error("an edge of a compute graph is resolved for the first time when the program runs: resolve the graph when it is compiled")
+@override CP.TypedEdge(edge::CP.ComputeEdge) = error("an edge of a compute graph is resolved for the first time when the program runs: resolve the graph when it is compiled")
 
 # `update!(graph; name = value, ...)` makes a `Pair{Symbol,Any}` of each, which holds a value of any type (its field is
 # an `Any` that anything that makes one stores in), and the values are read from them as an `Any`. The keywords are the
 # values with their types, and are set as they are.
-@device_override function CP.update!(attr::CP.ComputeGraph; kwargs...)
+@override function CP.update!(attr::CP.ComputeGraph; kwargs...)
     return lock(attr.lock) do
         for (key, value) in kwargs
             haskey(attr.inputs, key) || error("Attribute ", key, " not found in ComputeGraph")
@@ -549,7 +549,7 @@ end
 # The value of an input is of any type, and `input.value = value` is a call of `setproperty!` that Julia chooses a
 # method of by the type of the value (`Input` has methods for an `Observable` and a `Computed`, which are errors), which
 # is a call that is made when the program runs. The field is set here, with what these do for any other type.
-@device_override function Base.setindex!(input::CP.Input, @nospecialize(value))
+@override function Base.setindex!(input::CP.Input, @nospecialize(value))
     CP.is_same(input.value, value) && return value
     setfield!(input, :value, value)
     CP.mark_dirty!(input)
@@ -560,7 +560,7 @@ end
 # (the package writes the value of these two as `@nospecialize`, so that they are compiled once, for a value of the type
 # `Any`: a value that is then compared with the one that the input has (`is_same`), a call over the pairs of all the
 # types that a value can have. They are written again here for the type of each value.)
-@device_override function Base.setproperty!(attr::CP.ComputeGraph, key::Symbol, value)
+@override function Base.setproperty!(attr::CP.ComputeGraph, key::Symbol, value)
     return lock(attr.lock) do
         CP._setproperty!(attr, key, value)
         foreach(notify, attr.obs_to_update)
@@ -568,7 +568,7 @@ end
     end
 end
 
-@device_override function CP._setproperty!(attr::CP.ComputeGraph, key::Symbol, value)
+@override function CP._setproperty!(attr::CP.ComputeGraph, key::Symbol, value)
     input = attr.inputs[key]::CP.Input{CP.ComputeGraph} # (the dictionary has the type `Input`, which has no fields that are of one type)
     CP.is_same(input.value, value) && return value
     CP.mark_dirty!(input)
@@ -596,7 +596,7 @@ function (s::StagedInputFunction)(x)
     return result
 end
 
-@device_override function CP.resolve!(input::CP.Input{CP.ComputeGraph})
+@override function CP.resolve!(input::CP.Input{CP.ComputeGraph})
     input.dirty || return nothing
     call_callback(InputFunction, input.f, input.value) # (the function of an input is one of those of the inputs of the graph: `prepare!` says which)
     input.dirty = false
@@ -612,14 +612,14 @@ end
 # then (`Observable{eltype(val.value)}`): a type that is made when the program runs. The observables of a program are
 # the ones that were asked for when it was compiled (`get_observable!(graph, name)`, or `on(f, graph[name])`), and what
 # is asked for later is one of these.
-@device_override CP.get_observable!(attr::CP.ComputeGraph, key::Symbol; use_deepcopy = true) = attr.observables[key]
+@override CP.get_observable!(attr::CP.ComputeGraph, key::Symbol; use_deepcopy = true) = attr.observables[key]
 
 ## Plotting helpers
 
 # What CairoMakie draws lines with (and scatter, for the attributes of each point). The package's message for arguments
 # of lengths that do not fit says their types (`map(typeof, args)`), which are values in a tuple there, known only when
 # the program runs, and a type is not something that a program can print then. The same, with the lengths only.
-@device_override @generated function Makie.broadcast_foreach_index(f, indices, args...)
+@override @generated function Makie.broadcast_foreach_index(f, indices, args...)
     N = length(args)
     return quote
         lengths = Base.Cartesian.@ntuple $N i -> Makie.attr_broadcast_length(args[i])
@@ -643,7 +643,7 @@ end
 # The bounding box of a segment of a path (what a `BezierPath` is made with, and what drawing a shape that is clipped
 # makes): the package makes its corners as `Point(mi...)` of a `Vector`, a point of as many dimensions as the vector has
 # elements, which is known when the program runs. The segments are 2-dimensional (`Point2d`): the same, with the two.
-@device_override function Makie.bbox(b::Makie.BezierSegment)
+@override function Makie.bbox(b::Makie.BezierSegment)
     p0 = b.from
     p1 = b.c1
     p2 = b.c2
@@ -687,7 +687,7 @@ end
 # The curves of an arc: the package makes them a `Vector{Any}` (`[LineTo(p), curves...]`, of two types of commands,
 # which `vect` promotes to `Any`), which the path converts to its `Vector{PathCommand}` element by element, each of any
 # type. The same, as the vector of the path.
-@device_override function Makie.elliptical_arc_to_beziers(arc::Makie.EllipticalArc)
+@override function Makie.elliptical_arc_to_beziers(arc::Makie.EllipticalArc)
     delta_a = abs(arc.a2 - arc.a1)
     n_beziers = ceil(Int, delta_a / 0.5pi)
     angles = range(arc.a1, arc.a2; length = n_beziers + 1)
@@ -711,9 +711,9 @@ end
 # (the commands of a path that is scaled or moved: the package collects them with the type of what it finds, which
 # `collect` widens as it goes, a type that is made when the program runs; they are converted to `PathCommand` by the
 # path, which is what they are made as here, as `rotate` of the package does)
-@device_override Makie.scale(bp::Makie.BezierPath, s::Real) = Makie.BezierPath(Makie.PathCommand[Makie.scale(x::Makie.PathCommand, Makie.Vec2d(s, s)) for x in bp.commands])
-@device_override Makie.scale(bp::Makie.BezierPath, v::Makie.VecTypes{2}) = Makie.BezierPath(Makie.PathCommand[Makie.scale(x::Makie.PathCommand, v) for x in bp.commands])
-@device_override Makie.translate(bp::Makie.BezierPath, v::Makie.VecTypes{2}) = Makie.BezierPath(Makie.PathCommand[Makie.translate(x::Makie.PathCommand, v) for x in bp.commands])
+@override Makie.scale(bp::Makie.BezierPath, s::Real) = Makie.BezierPath(Makie.PathCommand[Makie.scale(x::Makie.PathCommand, Makie.Vec2d(s, s)) for x in bp.commands])
+@override Makie.scale(bp::Makie.BezierPath, v::Makie.VecTypes{2}) = Makie.BezierPath(Makie.PathCommand[Makie.scale(x::Makie.PathCommand, v) for x in bp.commands])
+@override Makie.translate(bp::Makie.BezierPath, v::Makie.VecTypes{2}) = Makie.BezierPath(Makie.PathCommand[Makie.translate(x::Makie.PathCommand, v) for x in bp.commands])
 
 ## Fonts
 #

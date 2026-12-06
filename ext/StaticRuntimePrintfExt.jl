@@ -11,7 +11,7 @@
 # that what they write is the same.
 module StaticRuntimePrintfExt
 
-using StaticRuntime: @device_override
+using StaticRuntime: @override
 using Printf: Printf
 
 const DYNAMIC_FORMAT_ERROR = "format specifiers that take the width or precision from an argument (`*`) are not supported in compiled code"
@@ -43,7 +43,7 @@ function format_specs(buf, pos, f, formats::Tuple{Any,Vararg}, args::Tuple{Any,V
     return format_specs(buf, pos, f, Base.tail(formats), Base.tail(args), i + 1, escapechar)
 end
 
-@device_override function Printf.format(buf::Vector{UInt8}, pos::Integer, f::Printf.Format, args...)
+@override function Printf.format(buf::Vector{UInt8}, pos::Integer, f::Printf.Format, args...)
     pos, escapechar = copy_literal(buf, pos, f, 1, false)
     return format_specs(buf, pos, f, f.formats, args, 1, escapechar)
 end
@@ -57,7 +57,7 @@ function plength_specs(formats::Tuple{Any,Vararg}, args::Tuple{Any,Vararg})
     return Base.checked_add(Printf.plength(spec, first(args)), plength_specs(Base.tail(formats), Base.tail(args)))
 end
 
-@device_override Printf.computelen(substringranges, formats, args) =
+@override Printf.computelen(substringranges, formats, args) =
     Base.checked_add(sum(length, substringranges), plength_specs(formats, args))
 
 end # module

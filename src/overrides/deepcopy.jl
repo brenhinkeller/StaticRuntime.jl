@@ -35,8 +35,8 @@ function static_deepcopy end
 # `copy_struct`)
 struct DeepcopyInProgress end
 function copy_struct end
-@device_override Base.deepcopy_internal(x, stackdict::IdDict) = static_deepcopy(x, stackdict)
-@device_override function Base.deepcopy(x)
+@override Base.deepcopy_internal(x, stackdict::IdDict) = static_deepcopy(x, stackdict)
+@override function Base.deepcopy(x)
     isbitstype(typeof(x)) && return x
     return static_deepcopy(x, IdDict())::typeof(x)
 end

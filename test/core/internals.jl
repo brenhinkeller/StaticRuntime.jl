@@ -11,7 +11,7 @@
             mod = static_llvm_module(domain_error, Tuple{Int}; method_table = table)
             try string(mod) finally SC.LLVM.dispose(mod) end
         end
-        return occursin("requires a complex input", ir) # the message of the override in quirks.jl
+        return occursin("requires a complex input", ir) # the message of the override in overrides.jl
     end
     @test !uses_quirk(StaticRuntime.method_table)
     @test uses_quirk(SC.method_table)

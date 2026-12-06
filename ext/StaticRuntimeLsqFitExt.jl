@@ -7,7 +7,7 @@
 
 module StaticRuntimeLsqFitExt
 
-using StaticRuntime: @device_override
+using StaticRuntime: @override
 using LsqFit: LsqFit, LsqFitResult, ForwardDiff, AutoForwardDiff, AutoFiniteDiff
 using LinearAlgebra: mul!, norm
 
@@ -126,9 +126,9 @@ end
 @inline by_name(solve, name::Symbol) = (how = derivatives(name); how isa AutoForwardDiff ? solve(how) : solve(how))
 
 # `lmfit(f, p0, wt)` of a model that returns its residuals, and `lmfit(f!, p0, wt, r)` of one that writes them
-@device_override LsqFit.lmfit(f::Function, p0::AbstractArray, wt::AbstractArray; kwargs...) = fit(f, p0, wt; kwargs...)
+@override LsqFit.lmfit(f::Function, p0::AbstractArray, wt::AbstractArray; kwargs...) = fit(f, p0, wt; kwargs...)
 
-@device_override function LsqFit.lmfit(f!::Function, p0::AbstractArray, wt::AbstractArray, r::AbstractArray; kwargs...)
+@override function LsqFit.lmfit(f!::Function, p0::AbstractArray, wt::AbstractArray, r::AbstractArray; kwargs...)
     residuals(p) = (F = similar(r, eltype(p)); f!(F, p); F)
     return fit(residuals, p0, wt; kwargs...)
 end

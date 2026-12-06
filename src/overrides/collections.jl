@@ -75,7 +75,7 @@ end
 end
 
 # `splice!` of a vector, written with `deleteat!` and `insert!` (Base's has a tuple of unknown type in it)
-@device_override function Base.splice!(a::Vector, i::Integer, ins = Base._default_splice)
+@override function Base.splice!(a::Vector, i::Integer, ins = Base._default_splice)
     v = a[i]
     deleteat!(a, i)
     k = 0
@@ -86,7 +86,7 @@ end
     return v
 end
 
-@device_override function Base.splice!(a::Vector, r::AbstractUnitRange{<:Integer}, ins = Base._default_splice)
+@override function Base.splice!(a::Vector, r::AbstractUnitRange{<:Integer}, ins = Base._default_splice)
     v = a[r]
     deleteat!(a, r)
     k = 0
@@ -107,7 +107,7 @@ end
 # array of `Union{}` (what `copy` makes when the type is not known) and what used it was a call without a method. The
 # matrix is not hidden here: inference of `getindex` of the matrix gives the type itself, and the assertion says it as
 # before.
-@device_override Base.Broadcast._bc_eltype(x, i) = Base.Broadcast._broadcast_getindex(x, i)::eltype(x)
+@override Base.Broadcast._bc_eltype(x, i) = Base.Broadcast._broadcast_getindex(x, i)::eltype(x)
 
 ## `eltype` of a tuple type
 #
@@ -119,7 +119,7 @@ end
 # was made with it had a type that no value has, and the code after it was taken to be unreachable. The answer is a fact
 # about the type, so it is given as it is found when compiling, for the type that the tuple is of.
 if isdefined(Base, :_compute_eltype)
-    @device_override @generated function Base._compute_eltype(t)
+    @override @generated function Base._compute_eltype(t)
         T = t isa DataType && t <: Type && length(t.parameters) == 1 && t.parameters[1] isa Type ? t.parameters[1] : nothing
         T === nothing && return :(Any) # (the type is not known when compiling: `Any` is every eltype's bound)
         return QuoteNode(Base._compute_eltype(T))
@@ -132,21 +132,21 @@ end
 # `Nothing` (and `Missing`) the call is split by the type, and each part has a type that is known: the error where it is
 # `nothing`, the field where it is a `Node`.
 for T in (Nothing, Missing)
-    @eval @device_override Base.getproperty(x::$T, f::Symbol) = throw(Base.FieldError($T, f))
-    @eval @device_override Base.setproperty!(x::$T, f::Symbol, v) = throw(Base.FieldError($T, f))
+    @eval @override Base.getproperty(x::$T, f::Symbol) = throw(Base.FieldError($T, f))
+    @eval @override Base.setproperty!(x::$T, f::Symbol, v) = throw(Base.FieldError($T, f))
 end
 
 # `unsafe_wrap(Array, pointer, dims)`: an `Array` over data that the program does not own (what a C library gave), made
 # of a `Memory` of that data (`jl_ptr_to_genericmemory`, in the runtime), as Julia's own is made of one in
 # `jl_ptr_to_array`, which is not in the binary. The data is never freed with the array (`own = true` is not supported:
 # the library that allocated it has the function that frees it).
-@device_override function Base.unsafe_wrap(::Union{Type{Array},Type{Array{T}},Type{Array{T,N}}}, p::Ptr{T}, dims::NTuple{N,Int}; own::Bool = false) where {T,N}
+@override function Base.unsafe_wrap(::Union{Type{Array},Type{Array{T}},Type{Array{T,N}}}, p::Ptr{T}, dims::NTuple{N,Int}; own::Bool = false) where {T,N}
     own && error("unsafe_wrap with `own = true` is not supported in compiled programs: free the data with the function of the library that allocated it")
     mem = Base.unsafe_wrap(Memory{T}, p, prod(dims))
     return Base.wrap(Array, mem, dims)
 end
 
-@device_override function Base.unsafe_wrap(::Union{Type{Array},Type{Array{T}},Type{Array{T,1}}}, p::Ptr{T}, d::Integer; own::Bool = false) where {T}
+@override function Base.unsafe_wrap(::Union{Type{Array},Type{Array{T}},Type{Array{T,1}}}, p::Ptr{T}, d::Integer; own::Bool = false) where {T}
     own && error("unsafe_wrap with `own = true` is not supported in compiled programs: free the data with the function of the library that allocated it")
     mem = Base.unsafe_wrap(Memory{T}, p, d)
     return Base.wrap(Array, mem, (Int(d),))
@@ -158,7 +158,7 @@ end
 # functions of a chain and reads them by an index that the compiler does not know (`getfield(fs, i)`, a runtime call).
 # The call of the outer function on the result of the inner one is the same, and is what each `ComposedFunction` of a
 # chain is.
-@device_override (c::ComposedFunction)(x...; kw...) = c.outer(c.inner(x...; kw...))
+@override (c::ComposedFunction)(x...; kw...) = c.outer(c.inner(x...; kw...))
 
 ## `Dict` of pairs of different types
 #
@@ -210,7 +210,7 @@ end
     return Expr(:block, statements..., Symbol(:d, current))
 end
 
-@device_override Base.Dict(ps::Pair...) = static_dict_pairs(ps)
+@override Base.Dict(ps::Pair...) = static_dict_pairs(ps)
 
 # `mapslices(f, A; dims = 1)` with the dimensions constants: Base's is compiled for any number, where which dimensions are sliced is not known when it is compiled, the
 # index of a slice is a tuple of `Colon`s and numbers of unknown positions, and what it makes of that needs the runtime. This is it with the dimensions in the type

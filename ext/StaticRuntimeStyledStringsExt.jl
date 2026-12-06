@@ -9,7 +9,7 @@
 # `addface!` and the file `faces.toml` of the user, when the program runs, are not supported.
 module StaticRuntimeStyledStringsExt
 
-using StaticRuntime: @device_override
+using StaticRuntime: @override
 using StyledStrings: StyledStrings, Face, SimpleColor, RGBTuple, FACES
 using Base: AnnotatedString, AnnotatedChar, eachregion
 
@@ -49,7 +49,7 @@ end
 
 ## faces (`theme.jl`, `faces.jl` of StyledStrings, with `FACES.current[]` replaced by `named_face`)
 
-@device_override StyledStrings._mergedface(face::Symbol) = named_face(face)
+@override StyledStrings._mergedface(face::Symbol) = named_face(face)
 
 # the face that an annotation has, of the kinds of values that it has (a `Face`, a name, a list of them). One method
 # that looks at the type (a method for each would be a call that is decided when the program runs, for a value of the
@@ -87,7 +87,7 @@ function annotation_face(value)::Face
     return Face()
 end
 
-@device_override function StyledStrings.getface(annotations::Vector{@NamedTuple{label::Symbol, value::Any}})
+@override function StyledStrings.getface(annotations::Vector{@NamedTuple{label::Symbol, value::Any}})
     combined = Face()
     isempty(annotations) && return default_face()
     first = true
@@ -101,11 +101,11 @@ end
     isempty(combined.inherit) || (combined = merge(Face(), combined))
     return merge(default_face(), combined)
 end
-@device_override StyledStrings.getface(face::Face) = merge(default_face(), merge(Face(), face))
-@device_override StyledStrings.getface(face::Symbol) = StyledStrings.getface(named_face(face))
-@device_override StyledStrings.getface() = default_face()
+@override StyledStrings.getface(face::Face) = merge(default_face(), merge(Face(), face))
+@override StyledStrings.getface(face::Symbol) = StyledStrings.getface(named_face(face))
+@override StyledStrings.getface() = default_face()
 
-@device_override function Base.merge(a::Face, b::Face)
+@override function Base.merge(a::Face, b::Face)
     if isempty(b.inherit)
         aheight = a.height
         bheight = b.height
@@ -142,7 +142,7 @@ end
 
 const ANSI = StyledStrings.ANSI_STYLE_CODES
 
-@device_override function StyledStrings.termcolor(io::IO, color::SimpleColor, category::Char)
+@override function StyledStrings.termcolor(io::IO, color::SimpleColor, category::Char)
     if category == '4'
         if color.value == :background || color.value == base_color(:background)
             return print(io, "\e[", category, "9m")
@@ -193,7 +193,7 @@ function same_underline(a, b)
     return a == b
 end
 
-@device_override function StyledStrings.termstyle(io::IO, face::Face, lastface::Face = default_face())
+@override function StyledStrings.termstyle(io::IO, face::Face, lastface::Face = default_face())
     face.foreground == lastface.foreground ||
         StyledStrings.termcolor(io, face.foreground, '3')
     face.background == lastface.background ||
@@ -239,7 +239,7 @@ function same_value(a, b)
     return a === b
 end
 
-@device_override function StyledStrings.StyledMarkup.annotatedstring_optimize!(s::AnnotatedString)
+@override function StyledStrings.StyledMarkup.annotatedstring_optimize!(s::AnnotatedString)
     length(s.annotations) <= 1 && return s
     i = 1
     while i <= length(s.annotations)
@@ -352,10 +352,10 @@ function ansi_write_styled(string_writer::F, io::IO, s::SubString{<:AnnotatedStr
     end
 end
 
-@device_override Base.AnnotatedDisplay.ansi_write(f::F, io::IO, s::Union{<:AnnotatedString, SubString{<:AnnotatedString}}) where {F <: Function} =
+@override Base.AnnotatedDisplay.ansi_write(f::F, io::IO, s::Union{<:AnnotatedString, SubString{<:AnnotatedString}}) where {F <: Function} =
     ansi_write_styled(f, io, s)
 
-@device_override function Base.AnnotatedDisplay.ansi_write(::typeof(write), io::IO, c::AnnotatedChar)
+@override function Base.AnnotatedDisplay.ansi_write(::typeof(write), io::IO, c::AnnotatedChar)
     if get(io, :color, false) == true
         StyledStrings.termstyle(io, StyledStrings.getface(c), default_face())
         bytes = write(io, c.char)

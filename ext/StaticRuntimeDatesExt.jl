@@ -6,7 +6,7 @@
 module StaticRuntimeDatesExt
 
 using Dates: Dates
-using StaticRuntime: StaticRuntime, @device_override
+using StaticRuntime: StaticRuntime, @override
 using StaticRuntime: OverridesInterpreter, VTypes, julia_call, redirect
 const CC = StaticRuntime.CC
 
@@ -95,7 +95,7 @@ end
 
 @eval new_compound(periods::Vector{Dates.Period}) = $(Expr(:new, :(Dates.CompoundPeriod), :periods))
 
-@device_override function Dates.CompoundPeriod(p::Vector{Dates.Period})
+@override function Dates.CompoundPeriod(p::Vector{Dates.Period})
     list = merged(map(indexed, p))
     resize!(p, length(list))
     for (k, (i, v)) in enumerate(list)
@@ -171,7 +171,7 @@ function canonical(p::Vector{Tuple{Int,Int64}})
     return reverse!(pc)
 end
 
-@device_override function Dates.canonicalize(x::Dates.CompoundPeriod)
+@override function Dates.canonicalize(x::Dates.CompoundPeriod)
     p = canonical(map(indexed, Dates.periods(x)))
     return Dates.CompoundPeriod(Dates.Period[period_of(i, v, PERIOD_TYPES) for (i, v) in p])
 end

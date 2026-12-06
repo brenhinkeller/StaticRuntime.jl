@@ -12,7 +12,7 @@
 # A replacement of `f!` is `static_f!`, with the arguments and the results of the library's, and it checks them as the library does.
 module StaticRuntimeLinearAlgebraExt
 
-using StaticRuntime: StaticRuntime, @device_override
+using StaticRuntime: StaticRuntime, @override
 using LinearAlgebra: LinearAlgebra, BLAS, Schur, LAPACK, BlasFloat, BlasInt, Tridiagonal, SymTridiagonal
 using LinearAlgebra: LAPACKException, PosDefException, checksquare, chkstride1, I, tril, triu
 using LinearAlgebra.LAPACK: chktrans, chkside, chkuplo, chkdiag
@@ -21,24 +21,24 @@ using LinearAlgebra.LAPACK: chktrans, chkside, chkuplo, chkdiag
 # is none, so the length of the tuple is not known and its splat is a dynamic call. Here such a band has the memory of the diagonal again, which is not empty where the answer is used.
 band_id(band::Vector, diagonal::Vector) = Base.dataids(isempty(band) ? diagonal : band)[1]
 
-@device_override Base.dataids(S::SymTridiagonal{<:Any, <:Vector}) = (band_id(S.dv, S.dv), band_id(S.ev, S.dv))
+@override Base.dataids(S::SymTridiagonal{<:Any, <:Vector}) = (band_id(S.dv, S.dv), band_id(S.ev, S.dv))
 
-@device_override function Base.dataids(M::Tridiagonal{<:Any, <:Vector})
+@override function Base.dataids(M::Tridiagonal{<:Any, <:Vector})
     du2 = isdefined(M, :du2) ? band_id(M.du2, M.d) : band_id(M.d, M.d)
     return (band_id(M.dl, M.d), band_id(M.d, M.d), band_id(M.du, M.d), du2)
 end
 
-@device_override function LinearAlgebra.schur!(A::StridedMatrix{<:Union{Float32, Float64, ComplexF32, ComplexF64}})
+@override function LinearAlgebra.schur!(A::StridedMatrix{<:Union{Float32, Float64, ComplexF32, ComplexF64}})
     result = LAPACK.gees!('V', A)
     return Schur(result[1], result[2], result[3])
 end
 
-@device_override function LinearAlgebra._ordschur!(T::StridedMatrix{Ty}, Z::StridedMatrix{Ty}, select::Union{Vector{Bool}, BitVector}) where {Ty<:BlasFloat}
+@override function LinearAlgebra._ordschur!(T::StridedMatrix{Ty}, Z::StridedMatrix{Ty}, select::Union{Vector{Bool}, BitVector}) where {Ty<:BlasFloat}
     result = LAPACK.trsen!(convert(Vector{BlasInt}, select), T, Z)
     return (result[1], result[2], result[3])
 end
 
-@device_override function LinearAlgebra.ordschur(schur::Schur, select::Union{Vector{Bool}, BitVector})
+@override function LinearAlgebra.ordschur(schur::Schur, select::Union{Vector{Bool}, BitVector})
     result = LinearAlgebra._ordschur(schur.T, schur.Z, select)
     return Schur(result[1], result[2], result[3])
 end

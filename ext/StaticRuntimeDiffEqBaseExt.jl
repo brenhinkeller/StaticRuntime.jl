@@ -5,11 +5,11 @@
 
 module StaticRuntimeDiffEqBaseExt
 
-using StaticRuntime: @device_override
+using StaticRuntime: @override
 using DiffEqBase: DiffEqBase
 using SciMLBase: SciMLBase
 
-@device_override DiffEqBase.promote_f(f::F, ::Val{SciMLBase.AutoSpecialize}, u0, p, t, rest::Vararg{Any,N}) where {F,N} =
+@override DiffEqBase.promote_f(f::F, ::Val{SciMLBase.AutoSpecialize}, u0, p, t, rest::Vararg{Any,N}) where {F,N} =
     DiffEqBase.promote_f(f, Val(SciMLBase.FullSpecialize), u0, p, t, rest...)
 
 end

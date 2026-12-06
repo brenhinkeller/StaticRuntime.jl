@@ -10,12 +10,12 @@
 
 module StaticRuntimeObservablesExt
 
-using StaticRuntime: StaticRuntime, @device_override, note_callback, call_callback
+using StaticRuntime: StaticRuntime, @override, note_callback, call_callback
 using Observables: Observables, Observable, AbstractObservable, ObserverFunction, to_value, appendinputs!
 
 # `observable[] = val`: the value is converted to the type of the observable (the field is of the type `T`), and the
 # listeners are called
-@device_override function Base.setindex!(observable::Observable{T}, val) where {T}
+@override function Base.setindex!(observable::Observable{T}, val) where {T}
     if observable.ignore_equal_values
         isequal(observable.val, val) && return
     end
@@ -25,7 +25,7 @@ end
 
 # `on`, without what is called when a listener is added (`addhandler_callbacks`, which is for tools that watch the
 # observables)
-@device_override function Observables.on(f, observable::AbstractObservable; weak::Bool = false, priority::Int = 0, update::Bool = false)::ObserverFunction
+@override function Observables.on(f, observable::AbstractObservable; weak::Bool = false, priority::Int = 0, update::Bool = false)::ObserverFunction
     Observables.register_callback(observable, priority, f)
     note_callback(value_type(observable), f)
     update && f(observable[])
@@ -75,7 +75,7 @@ function notify_key(k::StaticRuntime.ObjectKey)
     return notify_listeners(observable, getfield(observable, :val), something(StaticRuntime.known_object_keys(listener_functions, observable), ()))
 end
 
-@device_override function Base.notify(observable::Observable{T}) where {T}
+@override function Base.notify(observable::Observable{T}) where {T}
     # (where the type of the value is not known, as for an `Observable` of an abstract type, all those of the constants)
     keys = something(StaticRuntime.known_object_keys(StaticRuntime.compared_listeners, T), StaticRuntime.known_object_keys(StaticRuntime.all_compared_listeners, nothing), ())
     return notify_listeners(observable, observable[], keys)
@@ -141,7 +141,7 @@ end
 # `off`, without what is called when a listener is removed (`removehandler_callbacks`, for tools that watch the
 # observables: a list of functions of the type `Function`, which nothing in a program adds to). An overlay covers the
 # methods of Base that it fits, so the one for an `ObserverFunction` is here too
-@device_override function Observables.off(observable::AbstractObservable, f)
+@override function Observables.off(observable::AbstractObservable, f)
     callbacks = Observables.listeners(observable)
     for (i, (_, f2)) in enumerate(callbacks)
         if f === f2
@@ -151,7 +151,7 @@ end
     end
     return false
 end
-@device_override Observables.off(observable::AbstractObservable, obsfunc::ObserverFunction) = Observables.off(observable, obsfunc.f)
+@override Observables.off(observable::AbstractObservable, obsfunc::ObserverFunction) = Observables.off(observable, obsfunc.f)
 
 # What a `map!`ed observable and an `onany` call when an observable changes, with the types of the function, the result
 # and the arguments (the callbacks of the package have them as `Any`)
@@ -173,7 +173,7 @@ function (c::AnyCall)(_)
     return c.f(map(to_value, c.args)...)
 end
 
-@device_override function Base.map!(f, result::AbstractObservable, os...; update::Bool = true, priority::Int = 0)
+@override function Base.map!(f, result::AbstractObservable, os...; update::Bool = true, priority::Int = 0)
     callback = MapCall(f, result, os)
     obsfuncs = ObserverFunction[]
     for o in os
@@ -186,7 +186,7 @@ end
     return result
 end
 
-@device_override function Observables.onany(f, args...; weak::Bool = false, priority::Int = 0, update::Bool = false)
+@override function Observables.onany(f, args...; weak::Bool = false, priority::Int = 0, update::Bool = false)
     callback = AnyCall(f, args)
     obsfuncs = ObserverFunction[]
     for observable in args
