@@ -1,6 +1,7 @@
 # JuMP and MathOptInterface, solved with HiGHS (a library that the program opens, at the path that it has when compiling). What works: MOI's functions called on the optimizer
 # (`HiGHS.Optimizer`) itself, and a JuMP model made with `direct_model`, whose backend is the optimizer. Not yet: `Model(HiGHS.Optimizer)`, whose backend is a `CachingOptimizer` of
-# MOI's bridges, which work out the types of the bridges (`Dict{Any,Type}`) when the program runs, and a constraint that is written as a broadcast (`@constraint(m, A * x .<= b)`), which is not yet.
+# MOI's bridges, which work out the types of the bridges (`Dict{Any,Type}`) when the program runs. A constraint that is a broadcast (`@constraint(m, A * x .<= b)`) is
+# made by MutableArithmetics (see `ext/StaticRuntimeMutableArithmeticsExt.jl`).
 using JuMP, HiGHS
 const MOI = JuMP.MOI
 
@@ -41,6 +42,9 @@ jp_direct() = (m = direct_model(HiGHS.Optimizer()); set_silent(m); m)
         "vector variables, sum"      => () -> (m = jp_direct(); @variable(m, x[1:3] >= 0); @constraint(m, sum(x) <= 3.0 + opaque(0.0)); @objective(m, Max, x[1] + 2x[2] + 3x[3]); optimize!(m); println(round.(value.(x); digits = 4)); 0),
         "constraints by index"       => () -> (m = jp_direct(); A = [1.0 2.0; 3.0 1.0]; b = [4.0 + opaque(0.0), 6.0]; @variable(m, x[1:2] >= 0); @constraint(m, [i = 1:2], A[i, 1] * x[1] + A[i, 2] * x[2] <= b[i]); @objective(m, Max, x[1] + x[2]); optimize!(m); println(round.(value.(x); digits = 4)); 0),
         "sum over a range"           => () -> (m = jp_direct(); A = [1.0 2.0; 3.0 1.0]; b = [4.0 + opaque(0.0), 6.0]; @variable(m, x[1:2] >= 0); @constraint(m, [i = 1:2], sum(A[i, j] * x[j] for j in 1:2) <= b[i]); @objective(m, Max, sum(x)); optimize!(m); println(round.(value.(x); digits = 4)); 0),
+        "constraints by broadcast"   => () -> (m = jp_direct(); b = [4.0 + opaque(0.0), 6.0]; @variable(m, x[1:2] >= 0); @constraint(m, x .<= b); @objective(m, Max, x[1] + x[2]); optimize!(m); println(round.(value.(x); digits = 4)); 0),
+        "matrix constraint, A * x .<= b" => () -> (m = jp_direct(); A = [1.0 2.0; 3.0 1.0]; b = [4.0 + opaque(0.0), 6.0]; @variable(m, x[1:2] >= 0); @constraint(m, A * x .<= b); @objective(m, Max, x[1] + x[2]); optimize!(m); println(round.(value.(x); digits = 4)); 0),
+        "matrix constraint, .>= and .==" => () -> (m = jp_direct(); A = [1.0 2.0; 3.0 1.0]; b = [1.0 + opaque(0.0), 2.0]; @variable(m, x[1:2] >= 0); @constraint(m, A * x .>= b); @constraint(m, x[1] .== 0.5); @objective(m, Min, x[1] + x[2]); optimize!(m); println(round.(value.(x); digits = 4)); 0),
         "integer variable"           => () -> (m = jp_direct(); @variable(m, z >= 0, Int); @constraint(m, 2z <= 7.0 + opaque(0.0)); @objective(m, Max, 1.0z); optimize!(m); println(value(z)); 0),
         "binary variables"           => () -> (m = jp_direct(); @variable(m, w[1:3], Bin); @constraint(m, w[1] + w[2] + w[3] <= 2.0 + opaque(0.0)); @objective(m, Max, 3w[1] + 2w[2] + w[3]); optimize!(m); println(round.(value.(w); digits = 4)); 0),
         "quadratic objective"        => () -> (m = jp_direct(); @variable(m, x); @variable(m, y); @constraint(m, x + y >= 2.0 + opaque(0.0)); @objective(m, Min, x^2 + y^2); optimize!(m); println(round(value(x); digits = 4), " ", round(value(y); digits = 4)); 0),
