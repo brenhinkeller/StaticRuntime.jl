@@ -161,8 +161,8 @@ function static_symbol(q::Ptr{UInt8}, n::Int)::Symbol
 end
 
 # (`Symbol` of a constant is a constant, as it is in Julia: that is what `foldable` says; the compiler evaluates the
-# method of Base for it, which the overlay is a consistent replacement of, and not this one)
-Base.@assume_effects :foldable @device_override function Core.Symbol(s::String)
+# method of Base for it, which this is a consistent replacement of, and not this one: so `@consistent_override`)
+Base.@assume_effects :foldable @consistent_override function Core.Symbol(s::String)
     GC.@preserve s return static_symbol(Ptr{UInt8}(pointer(s)), sizeof(s))
 end
 @device_override function Core.Symbol(a::Vector{UInt8})

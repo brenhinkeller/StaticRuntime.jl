@@ -57,12 +57,16 @@ struct LibraryPlan
 end
 LibraryPlan() = LibraryPlan(String[], Vector{Int}[], Tuple{Int,String}[], Bool[])
 
+# what `otool` says of a file ("" for a path that is not a file: the system's own libraries, as Accelerate, are in the
+# dyld cache of macOS and not files, and `otool` would print an error for them)
+otool(flag::Cmd, path::AbstractString) = isfile(path) ? read(pipeline(`otool $flag $path`; stderr = devnull), String) : ""
+
 # whether the file is linked to libblastrampoline (UMFPACK, CHOLMOD, ... call BLAS and LAPACK through it, and it is
 # Julia that tells it where they are)
 function links_blastrampoline(path::String)
     try
         Sys.iswindows() && return any(n -> startswith(lowercase(n), "libblastrampoline"), pe_imports(path))
-        out = Sys.isapple() ? read(`otool -L $path`, String) : Sys.islinux() ? read(`ldd $path`, String) : ""
+        out = Sys.isapple() ? otool(`-L`, path) : Sys.islinux() ? read(`ldd $path`, String) : ""
         return occursin("libblastrampoline", out)
     catch e
         rethrow_interrupt(e)
@@ -128,7 +132,7 @@ function library_needs(lib, path::String, libraries::Symbol)
     names = String[]
     try
         if Sys.isapple()
-            for line in split(read(`otool -L $path`, String), '\n')[2:end]
+            for line in split(otool(`-L`, path), '\n')[2:end]
                 m = match(r"^\s+(\S+)", line)
                 m === nothing || push!(names, basename(m.captures[1]))
             end
@@ -173,7 +177,7 @@ end
 function library_install_name(path::AbstractString)
     try
         if Sys.isapple()
-            lines = split(read(`otool -D $path`, String), '\n')
+            lines = split(otool(`-D`, path), '\n')
             return length(lines) >= 2 ? basename(strip(lines[2])) : ""
         elseif Sys.islinux()
             m = match(r"SONAME\s+(\S+)", read(`objdump -p $path`, String))

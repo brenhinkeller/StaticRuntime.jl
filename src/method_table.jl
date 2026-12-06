@@ -52,7 +52,24 @@ Override a method that can't be compiled statically (`old_bad_method`) with one 
 method table of StaticRuntime, which is the one used by the functions of this package
 (`compile_executable`, ...). Unlike `StaticCompiler.@device_override`, this does not affect
 compilation with StaticCompiler's own functions.
+
+The compiler takes the new method as one that may give something else than the old one (it is
+`Base.Experimental.@overlay`). See [`@consistent_override`](@ref) for one that gives the same.
 """
 macro device_override(ex)
+    return esc(:($Base.Experimental.@overlay($(GlobalRef(@__MODULE__, :method_table)), $ex)))
+end
+
+"""
+    @consistent_override old_method(args...) = new_method(args...)
+
+Like [`@device_override`](@ref), for a new method that gives what the old one gives for the same arguments
+(`Base.Experimental.@consistent_overlay`). That is a promise that nothing checks: where the arguments are
+constants, the compiler may run the *old* method to find the result, so the new method has to be right in
+the same way, and the old one has to be something that can run in the compiler (`numargs` of SciMLBase, which
+asks for the methods of a function, can't). Use it only where it is needed: for the compiler to fold the call
+to a constant, or to see that it has no effects.
+"""
+macro consistent_override(ex)
     return esc(:($Base.Experimental.@consistent_overlay($(GlobalRef(@__MODULE__, :method_table)), $ex)))
 end

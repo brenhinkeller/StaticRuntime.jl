@@ -147,6 +147,31 @@ function CC.abstract_call_known(interp::OverridesInterpreter, f::Core.IntrinsicF
     return julia_call(interp, f, arginfo, si, vtypes, sv, max_methods)
 end
 
+"""
+    method_arities(f)
+
+The numbers of arguments of the methods of `f`, as a tuple. In a program the compiler answers it, for a function whose
+type it knows.
+"""
+method_arities(f) = Tuple(Int[m.nargs - 1 for m in methods(f)])
+
+# (not `consistent`, so that Julia does not run it itself when compiling: listing methods throws there)
+const REFLECTION_EFFECTS = CC.Effects(CC.EFFECTS_TOTAL; consistent = CC.ALWAYS_FALSE)
+
+function CC.abstract_call_known(interp::OverridesInterpreter, f::typeof(method_arities), arginfo::CC.ArgInfo, si::CC.StmtInfo,
+                                vtypes::VTypes, sv::CC.AbsIntState, max_methods::Int = CC.get_max_methods(interp, f, sv))
+    if length(arginfo.argtypes) == 2
+        t = arginfo.argtypes[2]
+        T = t isa Core.Const ? Core.Typeof(t.val) : CC.widenconst(t)
+        if T isa DataType && (Base.isconcretetype(T) || Base.isType(T))
+            matches = Base._methods_by_ftype(Tuple{T, Vararg{Any}}, nothing, -1, CC.get_inference_world(interp))
+            arities = Tuple(Int[m.method.nargs - 1 for m in matches])
+            return CC.Future(CC.CallMeta(Core.Const(arities), Union{}, REFLECTION_EFFECTS, CC.NoCallInfo()))
+        end
+    end
+    return julia_call(interp, f, arginfo, si, vtypes, sv, max_methods)
+end
+
 # `Core.stderr`, `Core.stdout` and `Core.stdin` are read as `getproperty(Core, :stderr)`,
 # which inference folds to the object that Julia has (and evaluates, without looking at what is in it): 
 # the same streams as for Base's globals.

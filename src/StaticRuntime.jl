@@ -463,7 +463,7 @@ end
 
 export compile_script, compile_script_string, cross_target
 export compile_executable, compile_shlib, static_code_llvm, static_code_typed, static_code_native,
-       static_llvm_module, @device_override
+       static_llvm_module, @device_override, @consistent_override
 export UnsupportedCodeError, LibraryCallError, InferenceError, add_dispatch_candidates!, add_family_candidates!, add_deserialize_types!, @assume, @assume_field, @assume_field_embedded
 export StaticIO, StaticFile, STDIN, STDOUT, STDERR
 export static_result, static_status, static_status_batch, undefined_symbols, allocation_sites, @static_test

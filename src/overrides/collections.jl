@@ -4,7 +4,7 @@
 # `[x, y, ...]` (`Base.vect`) fills the vector with a loop over its arguments, `X[i]`. For arguments of different
 # types (an `Any[1, "a"]`) the type of that depends on `i`, which is not known when compiling, so it is a
 # dynamic call. Recursing over the arguments gives each its own type.
-@device_override function Base.vect(X...)
+@consistent_override function Base.vect(X...)
     isempty(X) && return Vector{Any}()
     a = Vector{Base.promote_typeof(X...)}(undef, length(X))
     vect_fill!(a, 1, X...)
@@ -12,8 +12,9 @@
 end
 
 # the same for `Any[x, y, ...]`, which is `getindex(Any, x, y, ...)` (only for `Any`, where the types of the
-# elements differ; for the others, Base's method is the one that compiles well)
-@device_override function Base.getindex(::Type{Any}, vals...)
+# elements differ; for the others, Base's method is the one that compiles well). It is a `@consistent_override` as `vect` is:
+# the `NamedTuple` that code makes from the keywords that are left (`sort(::OrderedDict)`) is folded only through consistent methods
+@consistent_override function Base.getindex(::Type{Any}, vals...)
     a = Vector{Any}(undef, length(vals))
     vect_fill!(a, 1, vals...)
     return a
@@ -47,13 +48,17 @@ for n in 2:32
     @eval @inline tuple_getindex(t::$pattern, i::Int) = $chain
 end
 
-@device_override @inline Base.getindex(t::Tuple, i::Int) = tuple_getindex(t, i)
+# (`@consistent_override`, as for `vect` above and `prod` below: the only ones of this package that need it. They give what
+# Base's methods give, and code that works on tuples and their types, as `diff_names` of `NamedTuple` (`ndigits` and every
+# function with keywords call it), is folded by the compiler to a constant, which it does not do for a call that reaches a
+# method that is only an overlay)
+@consistent_override @inline Base.getindex(t::Tuple, i::Int) = tuple_getindex(t, i)
 
 # Base's `iterate` of a tuple is `@nospecialize`d, so it is compiled for any tuple, and its `t[i]` is a `getfield` with
 # an index that is not known: for a tuple that has elements stored inline next to ones that are references
 # (`Tuple{Int,Any}`, which `string(1, x)` is called with), that is not code that can be made without the runtime. This
 # one is specialized for the tuple, and so uses the `getindex` above.
-@device_override @inline Base.iterate(t::Tuple, i::Int = 1) = (1 <= i <= length(t)) ? (@inbounds(t[i]), i + 1) : nothing
+@consistent_override @inline Base.iterate(t::Tuple, i::Int = 1) = (1 <= i <= length(t)) ? (@inbounds(t[i]), i + 1) : nothing
 
 # The product of a tuple of integers (`length` of an `Array` is `prod(size(a))`) as a loop, with the same result: Base's
 # is `*(x...)` and a fold that is written out for up to 32 elements, which for a tuple whose length is not known when
@@ -61,7 +66,7 @@ end
 # an `Array` whose number of dimensions is not known) is code of 400 statements that Julia's optimizer took more than
 # ten seconds over, for each of the two folds. The loop is made into the same code for a tuple whose length is known.
 # (Not for the empty tuple, whose type has no `T`: Base's, `prod(()) = 1`.)
-@device_override function Base.prod(t::Tuple{T,Vararg{T}}) where {T<:Base.BitInteger}
+@consistent_override function Base.prod(t::Tuple{T,Vararg{T}}) where {T<:Base.BitInteger}
     p = t[1]
     for i in 2:length(t)
         p *= t[i]
