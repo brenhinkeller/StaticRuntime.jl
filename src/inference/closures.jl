@@ -492,7 +492,7 @@ is_signature(x) = x isa Tuple || (x isa DataType && x <: Tuple)
 
 # The arguments of a compilation (the function and its types come first), with the entry point that has the targets of
 # the `@cfunction`s that were found (the roots of the compilation `c`, and the functions that they call)
-function rooted_arguments(c::Compilation, args)
+function rooted_arguments(c::Compilation, @nospecialize(args))
     cl = c.closures
     isempty(cl.cfunction_roots) && return args
     length(args) >= 2 && args[1] isa Function && is_signature(args[2]) || return args

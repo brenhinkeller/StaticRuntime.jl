@@ -154,7 +154,7 @@ end
 # is compiled (`rooted`: the one that has the targets of the `@cfunction`s), without making its code: if the types of
 # the slots are others then, the pass is made again with them (`SlotsChanged`, which is thrown from there), and if they
 # are what they were, the check is made again, and says what it found.
-function early_entry_check(c, args, rooted; method_table, params, target)
+function early_entry_check(c, @nospecialize(args), @nospecialize(rooted); method_table, params, target)
     started = time()
     try
         check_entry(args[1], args[2]; method_table, params, target)
@@ -241,7 +241,7 @@ function link_step(; bounded, strict, stub_errors, allow, gc, libraries, optimiz
 end
 
 # `make(entry_args, job, kw)` makes the code of the entry point: `job` is what StaticCompiler is asked with (`method_table`, `params`, `target` (a `Target`: see cross.jl), `llvm_postprocess`, `strip`, `small`), and `kw` the other keywords.
-function front_end(make, name::Symbol, args...; program::Bool = false, foreign::Bool = false, bounded::Bool = false, product::Symbol = :executable,
+function front_end(make, name::Symbol, @nospecialize(args...); program::Bool = false, foreign::Bool = false, bounded::Bool = false, product::Symbol = :executable,
                    method_table = method_table, params = nothing, strict::Bool = true, stub_errors::Bool = true, allow = (), gc = default_gc(), target = default_target(),
                    libraries::Union{Symbol,Nothing} = nothing, small::Bool = false, optimize::Bool = default_optimize(), strip::Bool = true, llvm_postprocess = nothing, inspect_llvm = nothing,
                    split_limit::Int = DEFAULT_SPLIT_LIMIT, dispatch_limit::Int = DEFAULT_DISPATCH_LIMIT, slot_limit::Int = DEFAULT_SLOT_LIMIT, kwargs...)
@@ -253,12 +253,17 @@ function front_end(make, name::Symbol, args...; program::Bool = false, foreign::
     ours = llvm_postprocess === nothing
     postprocess = ours ? link_step(; bounded, strict, stub_errors, allow, gc, libraries, optimize, strip, replace_libs, inspect_llvm) : llvm_postprocess
     kw = NamedTuple(kwargs)
+    # (the closures below take the arguments from `entry`: a closure has the types of what it captures, so that one that captured the function of the program would be compiled again
+    # for each program, and `Ref{Any}` is the same type for all of them)
+    entry = Ref{Any}(args)
     result, c = compile_passes(; target = made_for, strict, replace_libs, split_limit, dispatch_limit, slot_limit) do c
         job_params = params === nothing ? OverridesParams(c) : params
-        entry_args = rooted_arguments(c, args)
+        entry_args = rooted_arguments(c, entry[])
         # (in the latest world once more: `rooted_arguments` defines the functions that the `@cfunction`s of the program call, which are what the code of this pass is made of)
-        Base.invokelatest(c, entry_args, job_params) do c, entry_args, job_params
-            program && length(args) >= 2 && args[1] isa Function && is_signature(args[2]) && early_entry_check(c, args, entry_args; method_table, params = job_params, target)
+        Base.invokelatest(c, Ref{Any}(entry_args), job_params) do c, entry_ref, job_params
+            entry_args = entry_ref[]
+            given = entry[]
+            program && length(given) >= 2 && given[1] isa Function && is_signature(given[2]) && early_entry_check(c, given, entry_args; method_table, params = job_params, target)
             make(entry_args, (; method_table, params = job_params, target = made_for, llvm_postprocess = postprocess, strip = !ours && strip, small), kw)
         end
     end
@@ -268,7 +273,7 @@ end
 
 # The one place that the compilation is entered in the latest world: the function that is compiled may have been defined after the call that
 # this is called from began (in a test, a script, a function that defines it), and what is called from here, which looks at the methods of it, sees them
-run_front_end(make, name::Symbol, args...; kwargs...) = Base.invokelatest(front_end, make, name, args...; kwargs...)
+run_front_end(make, name::Symbol, @nospecialize(args...); kwargs...) = Base.invokelatest(front_end, make, name, args...; kwargs...)
 
 ## The entry points of a program: the signatures that `compile_executable` is given
 #
@@ -337,7 +342,7 @@ compile_executable(f::Function, types::Tuple, args...; kwargs...) = compile_exec
 function compile_executable(f::Function, types::Type{<:Union{CommandLine,NoArguments}}, path::AbstractString = pwd(), name::AbstractString = string(nameof(f)); kwargs...)
     return compile_executable(entry_point(types, f, name), CMain, path, String(name); kwargs...)
 end
-function compile_executable(args...; output::Symbol = :executable, kwargs...)
+function compile_executable(@nospecialize(args...); output::Symbol = :executable, kwargs...)
     return run_front_end(:compile_executable, args...; program = true, foreign = true, bounded = true, product = output, kwargs...) do entry_args, job, kw
         (output === :executable ? make_executable : make_object)(entry_args...; job..., output, kw...)
     end

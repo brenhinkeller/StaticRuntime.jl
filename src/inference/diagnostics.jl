@@ -191,7 +191,7 @@ function explain_codeinfo!(path::Vector{String}, notes::Vector{String}, ci::Core
 end
 
 # Check that the entry point `f(types...)` infers to a concrete type, and say where it does not if it doesn't
-function check_entry(f, types; kwargs...)
+function check_entry(@nospecialize(f), @nospecialize(types); kwargs...)
     tt = attempt(() -> Base.to_tuple_type(types))
     tt === nothing && return
     isconcretetype(tt) || return # (StaticCompiler says that)

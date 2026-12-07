@@ -191,7 +191,7 @@ driver_flags(::Target, small, shared) = ``
 
 # The name of the entry point of an executable: it is called by name from a `main` that the toolchain or the program has, except where a C compiler links the entry point itself (`-e _name` on macOS), so an entry point that is
 # named `main` is a second `main` ("multiple definition of `main`"), which would call itself. Its symbol is then `julia_main_...` (`demangle = false`: `julia_`, the name and the types of the arguments), unless the caller chose.
-function executable_kwargs(args, kwargs::NamedTuple, target::Target)
+function executable_kwargs(@nospecialize(args), kwargs::NamedTuple, target::Target)
     haskey(kwargs, :demangle) && return kwargs
     tc = target.static.toolchain
     llvm_to_clang = get(kwargs, :llvm_to_clang, StaticCompiler.needs_ir(target.static))
@@ -245,9 +245,16 @@ function with_default_sysroot(target::Target)
     return with_static(target, StaticCompiler.StaticTarget(target.static; toolchain = tc))
 end
 
+# The arguments of `StaticCompiler.compile_executable` with the function as the list of functions that it is: it makes that list of the function itself, in a way that is compiled again for each function (`vect` and
+# `vcat` of its type), and a list of `Tuple`s is not
+function function_list(@nospecialize(args), kw)
+    (args[1] isa Function && !haskey(kw, :also_expose)) || return args
+    return (Tuple[(args[1], args[2])], args[3:end]...)
+end
+
 # the program for the target, linked: StaticCompiler's `compile_executable` with the hooks of the target (see `target_hooks`), the flags of the link that the toolchain takes, and what is linked with it and what follows
 # (the same for the host's own target and for another, which differ in the target and its toolchain)
-function make_executable(args...; target::Target, small::Bool = false, cflags = ``, output::Symbol = :executable, kwargs...)
+function make_executable(@nospecialize(args...); target::Target, small::Bool = false, cflags = ``, output::Symbol = :executable, kwargs...)
     before_link(target)
     # (the code generator is only needed where the program is made into objects here: not where the IR goes to a C compiler)
     ir = get(kwargs, :llvm_to_clang, StaticCompiler.needs_ir(target.static))
@@ -260,7 +267,7 @@ function make_executable(args...; target::Target, small::Bool = false, cflags = 
     try
         kw = merge(target_hooks(target), executable_kwargs(args, NamedTuple(kwargs), target))
         exe = try
-            StaticCompiler.compile_executable(args...; kw..., target = target.static, cflags = `$(link_flags(target, small)) $cflags $objects`)
+            StaticCompiler.compile_executable(function_list(args, kw)...; kw..., target = target.static, cflags = `$(link_flags(target, small)) $cflags $objects`)
         catch err
             link_failed(target, err)
             rethrow()
