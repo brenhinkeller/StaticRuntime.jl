@@ -97,6 +97,7 @@ function run_passes(c::Compilation, compile)
                     s.narrowed += 1
                     for k in implicated
                         delete!(s.types, k); push!(s.open, k)
+                        c.settings.why && note_open_reason!(s, k, string("pass ", pass, ": it was read by the code that failed to compile (the pass is made again without it)"))
                     end
                     trace_on() && trace("pass ", pass, ": the slots that the code that failed read are given up (", length(implicated), "): ", first(join((string(k) for k in implicated), ", "), 1500))
                     slots_retry = true
@@ -104,7 +105,7 @@ function run_passes(c::Compilation, compile)
                 elseif s.mode === :on && !isempty(s.types) && c.settings.slots_fallback && !s.fell_back
                     # (the slot types may be what failed: compile once more without them)
                     s.fell_back = true
-                    empty!(s.types); empty!(s.any_type_values); s.type_slots = false
+                    empty!(s.types); s.type_slots = false
                     s.mode = :off
                     slots_retry = true
                     failure = nothing
@@ -235,9 +236,6 @@ function pass_answers(c::Compilation)
     tv = UInt(0)
     for T in s.type_values; tv += T isa Type ? type_hash(T) : hash(T); end # (a set: the order that they were found in does not matter)
     tv = hash(s.type_slots, hash(length(s.type_values), tv))
-    av = UInt(0)
-    for T in s.any_type_values; av += T isa Type ? type_hash(T) : hash(T); end
-    tv = hash(length(s.any_type_values), hash(av, tv))
     lt = UInt(0)
     for F in cl.listener_types; lt += type_hash(F); end
     return PassAnswers(hash(length(s.thrown), hash(length(s.universe), u)), tv, hash(closures_hash(cl), hash(cl.listeners_complete, hash(length(cl.listener_types), lt))))

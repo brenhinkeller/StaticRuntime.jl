@@ -168,7 +168,7 @@ Base.@kwdef mutable struct SlotState
     mode::Symbol                                                      # from the settings; made `:off` if the types do not settle
     fell_back::Bool = false                                           # the compilation was made again without slot types
     narrowed::Int = 0                                                 # passes made again without the slot types a failure read (passes.jl)
-    passes::Int = 0
+    passes::Int = 0                                                   # the passes in which the slot types changed (`analyze_slots!`): beyond `SLOT_PASS_LIMIT` they are given up, and the compilation is made without them
     types::Dict{SlotKey,Any} = Dict{SlotKey,Any}()                    # what reads of each slot are given in this pass
     open::Set{SlotKey} = Set{SlotKey}()                               # slots given up: reads are `Any`
     universe::Set{Any} = Set{Any}()                                   # the types that a call over `Any` is made over
@@ -176,15 +176,13 @@ Base.@kwdef mutable struct SlotState
     thrown::Set{Any} = Set{Any}()                                     # the types of the exceptions that the code throws: what a `catch e` is made over
     type_slots::Bool = false                                          # some of `types` are slots of types (`Vector{Type}`)
     type_values::Vector{Any} = Any[]                                  # the types that slots of types hold
-    any_type_values::Vector{Any} = Any[]                              # the types that are stored in slots that do not hold types (a field of the type `Any`), for a call on a type that is not known
     holds_types::Dict{SlotKey,Bool} = Dict{SlotKey,Bool}()            # (whether each slot holds types, once asked)
     # found in this pass
     seen::Dict{SlotKey,Any} = Dict{SlotKey,Any}()                     # the union of what was stored in each slot
     seen_members::Dict{SlotKey,Vector{Any}} = Dict{SlotKey,Vector{Any}}() # stored types not yet in `seen` (see `note_slot_store!`)
     seen_unknown::Set{SlotKey} = Set{SlotKey}()                       # slots that something of an unknown type was stored in
-    universe_seen::Set{Any} = Set{Any}()
-    typevalues_seen::Set{Any} = Set{Any}()                            # the types that were stored in slots that do not hold types
-    thrown_seen::Set{Any} = Set{Any}()
+    universe_seen::Set{Any} = Set{Any}()                              # the types of the values that the program makes, found in this pass: those that are not in `universe` are added to it when the pass ends, and that is a change (`analyze_slots!`)
+    thrown_seen::Set{Any} = Set{Any}()                                # the types of the exceptions that the code throws, found in this pass: those that are not in `thrown` are added to it when the pass ends (what a `catch e` is made over)
     catch_seen::Bool = false                                          # a caught exception is the argument of a call that is made over what is thrown
     caught_vars::IdDict{Any,Any} = IdDict{Any,Any}()                  # for the code of a method: the slots and statements that hold a caught exception (see `is_caught_exception`)
     stored_by_slot::Dict{SlotKey,Set{Any}} = Dict{SlotKey,Set{Any}}() # (see `note_stored_type!`)
@@ -192,23 +190,24 @@ Base.@kwdef mutable struct SlotState
     scan_truncated::Bool = false                                      # a constant was too large to scan
     scan_cache::IdDict{Any,Vector{Tuple{SlotKey,Any}}} = IdDict{Any,Vector{Tuple{SlotKey,Any}}}() # what each constant holds
     # while the facts of a method are recorded (see `record_slot_facts!`)
-    facts_sink::Union{Nothing,Vector{Tuple{SlotKey,Any}}} = nothing
-    fact_mi::Any = nothing
+    facts_sink::Union{Nothing,Vector{Tuple{SlotKey,Any}}} = nothing   # `nothing`: the stores are applied to the slots; a vector: they are kept in it, as the facts of the method that is being recorded
+    fact_mi::Any = nothing                                            # the method instance that the facts are of: a store of one of its arguments is a fact of it (`:argstore`), for what its callers give it
     current_result::Any = nothing                                     # the `InferenceResult` being optimized
-    # how types flow into slots through method arguments (see `resolve_argument_stores!`), keyed by (method instance,
-    # argument)
+    # how types flow into slots through method arguments (see `resolve_argument_stores!`), keyed by (method instance, argument)
     argstores::Dict{Any,Set{Any}} = Dict{Any,Set{Any}}()              # => the slots it is stored in
     argpasses::Dict{Any,Set{Any}} = Dict{Any,Set{Any}}()              # => the (method instance, argument)s that pass theirs to it
     callargs::Dict{Any,Vector{Any}} = Dict{Any,Vector{Any}}()         # => the types that calls give it
     # for `STATIC_RUNTIME_SLOTS_WHY`
-    unknown_stores::Dict{SlotKey,Vector{String}} = Dict{SlotKey,Vector{String}}()
-    unknown_census::Vector{Tuple{SlotKey,Bool,String}} = Tuple{SlotKey,Bool,String}[]
-    store_context::Any = nothing
-    store_operand::Any = nothing
+    unknown_stores::Dict{SlotKey,Vector{String}} = Dict{SlotKey,Vector{String}}() # for each slot, up to six of the stores of a type that is not known, as text (`note_slot_store!`)
+    unknown_census::Vector{Tuple{SlotKey,Bool,String}} = Tuple{SlotKey,Bool,String}[] # each store of a type that is not known that was found in the code of any method: the slot, whether the value is an argument of the method, and where
+    open_reason::Dict{SlotKey,String} = Dict{SlotKey,String}()        # for each slot in `open`, why it was given up: the first reason, with the pass (`note_open_reason!`)
+    unknown_reason::Dict{SlotKey,String} = Dict{SlotKey,String}()     # for each slot in `seen_unknown` that it is not a store of a type that is not known that put there, in this pass: more types than a slot holds, or a store through a pointer
+    store_context::Any = nothing                                      # where the store that is being noted is: the method, the statement and its code, or a text; made into text only for the stores that are reported (`context_text`)
+    store_operand::Any = nothing                                      # the value that the store writes, as its statement has it (a `Core.Argument` is an argument of the method: see `unknown_census`)
 end
 SlotState(mode::Symbol) = SlotState(; mode)
 function begin_pass!(s::SlotState)
-    empty!(s.seen); empty!(s.seen_members); empty!(s.seen_unknown); empty!(s.universe_seen); empty!(s.typevalues_seen); empty!(s.thrown_seen); empty!(s.caught_vars); empty!(s.stored_by_slot)
+    empty!(s.seen); empty!(s.seen_members); empty!(s.seen_unknown); empty!(s.unknown_reason); empty!(s.universe_seen); empty!(s.thrown_seen); empty!(s.caught_vars); empty!(s.stored_by_slot)
     empty!(s.raw_store_types); s.scan_truncated = false
     empty!(s.argstores); empty!(s.argpasses); empty!(s.callargs); empty!(s.unknown_stores)
     return s

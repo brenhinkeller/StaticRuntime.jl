@@ -219,7 +219,6 @@ object_slot(@nospecialize(S), name) = S isa DataType && ismutabletype(S) && trac
 
 function add_object_store!(c::Compilation, key, @nospecialize(T), table::Dict)
     o = c.objects
-    note_type_values_stored!(c, T)
     T = stored_type(widen_tuple_type_values(T))
     T === Union{} && return
     c.settings.why && table === o.unattributed && !haskey(table, key) && println(stderr, "   not known store in ", key[1], ".", key[2], ": ", first(string(T), 100), "  in  ", context_text(c.slots.store_context))

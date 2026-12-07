@@ -126,6 +126,16 @@ if isdefined(Base, :_compute_eltype)
     end
 end
 
+## `typejoin` of types that are known
+#
+# `typejoin(Int, Float64, Bool)`, `promote_type` of tuples, and the `Dict` and `Vector` of values of different types are
+# `typejoin` of types, which Julia computes when the program runs: it stores the types in a `Vector{Any}` and reads them
+# from a `svec`, and inference knows none of them (they are `Any`), so a slot that holds the elements of every
+# `Vector{Any}` of the program was given up for it, and every read from one was a type that is not known. The types are
+# known when compiling, so the answer is found then, as Julia does it. (A call with a type that is not known, `DataType`,
+# is not covered by this: it is Base's.)
+@override @generated Base.typejoin(::Type{A}, ::Type{B}) where {A,B} = QuoteNode(Base.typejoin(A, B))
+
 # A field of `x::Union{Node,Nothing}` (`node.next.value`, `node.next.value = 1`) is an error where `x` is `nothing`.
 # `setproperty!` has one method for all types, which finds the type of the field with `fieldtype(typeof(x), f)`: that is
 # dynamic for a union, and so is `getfield(x, f)`, which Julia compiles as a call of the runtime. With a method for

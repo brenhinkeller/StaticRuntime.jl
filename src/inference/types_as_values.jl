@@ -59,12 +59,6 @@ type_value_declared(@nospecialize(T)) = type_value_slot(T) || (T isa DataType &&
 # `Type{<:AbstractFunction}`), or `nothing` if there are none, or too many
 function type_values_union(c::Compilation, @nospecialize(T))
     found = Any[Core.TypeEgal{X} for X in c.slots.type_values if X isa T]
-    # (the types that are stored in slots that do not hold types, a field of the type `Any`, are what a read of them is a `DataType` of, so a call on it is made over them too.
-    # If they are too many with those of the slots of types, the call is made over those as it was)
-    extra = Any[Core.TypeEgal{X} for X in c.slots.any_type_values if X isa T && !(Core.TypeEgal{X} in found)]
-    if !isempty(extra) && length(found) + length(extra) <= c.settings.split_limit
-        found = Any[found; extra]
-    end
     (isempty(found) || length(found) > c.settings.split_limit) && return nothing
     return Union{found...}
 end

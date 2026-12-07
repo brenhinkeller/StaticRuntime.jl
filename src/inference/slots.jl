@@ -250,17 +250,24 @@ function stored_type(@nospecialize(T))
     return !isconcretetype(T) && T <: Type ? Union{DataType,UnionAll,Union} : T
 end
 
-# The types that are stored in a slot that does not hold types (a field of the type `Any`: what is read from it is a `DataType`, whichever type it
-# holds). They are kept apart from those of the slots of types (`type_values`): a call on a type that is not known is made over them when those are not
-# enough (`type_values_union`)
-function note_type_values_stored!(c::Compilation, @nospecialize(T))
-    mentions_type_value(T) || return
-    s = c.slots
-    for X in collect_type_values!(Any[], stored_in_type_slot(T))
-        s.facts_sink === nothing ? push!(s.typevalues_seen, X) : push!(s.facts_sink, ((:typevalue, X, nothing), Any))
+# What is stored in a slot that does not hold types, as the slot has it. In a field (`TC.c` of the type `Any`) a type that is known is kept as that type (`Core.TypeEgal{X}`, as for a slot of
+# types): the types that a program stores in a field are a few, so a read of it is a union of a few, which is read through a check (`type_slot_field`) and gives constants, and a call on it is made over
+# them. In the elements of a container it is not (`Vector{Any}` is one slot for all of them: they would be the types of the whole program), and what is read is a `DataType`.
+function stored_keeping_type_values(key::SlotKey, @nospecialize(T))
+    if key[1] === :field && mentions_type_value(T)
+        T isa Union && return Union{(stored_keeping_type_values(key, t) for t in Base.uniontypes(T))...}
+        exact_type_value(T) && return Core.TypeEgal{type_value_parameter(T)}
     end
-    return
+    return stored_type(widen_tuple_type_values(T))
 end
+
+# the types of a union as the slot has them when it does not hold types: the kinds of type (`DataType`, `UnionAll`, `Union`) for those that are known (what a field that has more types
+# than a slot can have is given, and not given up)
+degrade_type_values(@nospecialize(U)) = Union{(exact_type_value(m) ? typeof(type_value_parameter(m)) : m for m in Base.uniontypes(U))...}
+
+# whether a slot holds types that are known: it is declared to, or it is a field that has some (see `stored_keeping_type_values`)
+holds_known_types(s::SlotState, k::SlotKey, @nospecialize(U)) =
+    get!(() -> type_value_declared(k[1] === :elem ? k[2] : fieldtype(k[2], k[3])), s.holds_types, k) || (k[1] === :field && mentions_type_value(U))
 
 function note_slot_store!(c::Compilation, key::SlotKey, @nospecialize(T); param::Bool = false, arg::Union{Nothing,Int} = nothing)
     s, settings = c.slots, c.settings
@@ -275,8 +282,7 @@ function note_slot_store!(c::Compilation, key::SlotKey, @nospecialize(T); param:
             return
         end
     else
-        note_type_values_stored!(c, T)
-        T = stored_type(widen_tuple_type_values(T))
+        T = stored_keeping_type_values(key, T)
     end
     T === Union{} && return
     key in c.registered.embedded && !closed_type(T) && return # (see `@assume_field_embedded`: the reads are checked)
@@ -313,8 +319,10 @@ function make_seen_union!(s::SlotState, key, limit::Int)
     members = get(s.seen_members, key, nothing)
     members === nothing && return
     new = Union{s.seen[key], members...}
+    key[1] === :field && Base.unionlen(new) > limit && mentions_type_value(new) && (new = degrade_type_values(new))
     if Base.unionlen(new) > limit
         push!(s.seen_unknown, key)
+        haskey(s.unknown_reason, key) || (s.unknown_reason[key] = string("more than ", limit, " types were stored in it in this pass"))
     else
         s.seen[key] = new
     end
@@ -718,8 +726,6 @@ function replay_slot_facts!(c::Compilation, ci::Core.CodeInstance)
             push!(s.raw_store_types, key[2])
         elseif k === :universe
             push!(s.universe_seen, key[2])
-        elseif k === :typevalue
-            push!(s.typevalues_seen, key[2])
         elseif k === :thrown
             push!(s.thrown_seen, key[2])
         elseif k === :truncated
@@ -937,7 +943,7 @@ function analyze_slots!(c::Compilation, interp, root)
         @debug "A constant exceeded the scan budget; slots disabled" _id = :static_slots_truncated
         trace_on() && trace("A constant exceeded the scan budget (more than ", SCAN_BUDGET, " objects); slots disabled")
         had_types = !isempty(s.types)
-        empty!(s.types); empty!(s.any_type_values); s.type_slots = false
+        empty!(s.types); s.type_slots = false
         s.mode = :off
         had_types && throw(SlotsChanged())
         return
@@ -945,7 +951,7 @@ function analyze_slots!(c::Compilation, interp, root)
     if !isempty(s.raw_store_types)
         for k in union(collect(keys(s.seen)), collect(keys(s.types)))
             declared = k[1] === :elem ? k[2] : fieldtype(k[2], k[3])
-            declared in s.raw_store_types && push!(s.seen_unknown, k)
+            declared in s.raw_store_types && (push!(s.seen_unknown, k); haskey(s.unknown_reason, k) || (s.unknown_reason[k] = string("a store through a pointer writes the declared type `", declared, "`")))
         end
     end
     s.mode === :observe && return
@@ -980,7 +986,7 @@ function analyze_slots!(c::Compilation, interp, root)
     s.passes += 1
     if s.passes > SLOT_PASS_LIMIT
         # (it does not settle: the compilation is made as if there were no slots)
-        empty!(s.types); empty!(s.any_type_values); s.type_slots = false
+        empty!(s.types); s.type_slots = false
         s.mode = :off
     end
     throw(SlotsChanged())
@@ -997,6 +1003,17 @@ function context_text(ctx)
     code = src.code
     defs = [string("%", a.id, " = ", first(string(code[a.id]), 150), " :: ", src.ssavaluetypes[a.id]) for a in st.args if a isa Core.SSAValue]
     return string(mi, " #", pc, ": ", first(string(st), 160), "   WHERE ", join(defs, " ; "))
+end
+
+# (for `STATIC_RUNTIME_SLOTS_WHY`: the first reason that a slot was given up is the one that is kept)
+note_open_reason!(s::SlotState, key::SlotKey, text::AbstractString) = (haskey(s.open_reason, key) || (s.open_reason[key] = String(text)); nothing)
+
+# why a slot has something of an unknown type in it in this pass: the reason that was noted, or the first store of a type that is not known
+function unknown_reason_text(s::SlotState, key::SlotKey)
+    r = get(s.unknown_reason, key, nothing)
+    r === nothing || return r
+    stores = get(s.unknown_stores, key, String[])
+    return isempty(stores) ? "a store of a type that is not known" : string("a store of a type that is not known: ", first(stores[1], 240))
 end
 
 # (for `STATIC_RUNTIME_SLOTS_WHY`: why the slots are given up, as text on the error output)
@@ -1024,8 +1041,16 @@ function report_why(c::Compilation)
     end
     for k in s.seen_unknown
         println(stderr, "   ", k[1], " ", k[2], " ", k[3], k in s.open ? "  (open already)" : haskey(s.types, k) ? "  (known: $(Base.unionlen(s.types[k])) types)" : "  (not known yet)")
+        haskey(s.unknown_reason, k) && println(stderr, "        ", s.unknown_reason[k])
         for w in get(s.unknown_stores, k, String[])
             println(stderr, "        ", first(w, 300))
+        end
+    end
+    # the slots that are given up (reads of them are `Any`, and calls on what they give are made over the registered types and the universe), and why
+    if !isempty(s.open)
+        println(stderr, "== slots that are given up: ", length(s.open))
+        for k in sort!(collect(s.open); by = string)
+            println(stderr, "   ", k[1], " ", k[2], " ", k[3], ": ", get(s.open_reason, k, "(the reason was not kept: it was given up before `STATIC_RUNTIME_SLOTS_WHY` was on, or by a path that does not say)"))
         end
     end
     return
@@ -1047,6 +1072,7 @@ function update_slot_types!(c::Compilation)
         elseif k in s.seen_unknown
             delete!(s.types, k)
             push!(s.open, k)
+            c.settings.why && note_open_reason!(s, k, string("pass ", s.passes, ": ", unknown_reason_text(s, k)))
             changed = true
         elseif T === Union{} || T == used # (equal, if not the same object: a union that is made again is not always the one that Julia has, and it is no change)
             continue
@@ -1057,24 +1083,25 @@ function update_slot_types!(c::Compilation)
         else
             new = Union{used, T}
             @debug "slot widened" key = k from = used added = T _id = :static_slot_changes
+            k[1] === :field && Base.unionlen(new) > c.settings.slot_limit && mentions_type_value(new) && (new = degrade_type_values(new))
             if Base.unionlen(new) > c.settings.slot_limit
                 delete!(s.types, k)
                 push!(s.open, k)
+                c.settings.why && note_open_reason!(s, k, string("pass ", s.passes, ": it came to hold more than ", c.settings.slot_limit, " types (", first(string(new), 160), ")"))
             else
                 s.types[k] = new
             end
             changed = true
         end
     end
-    s.type_slots = any(k -> get!(() -> type_value_declared(k[1] === :elem ? k[2] : fieldtype(k[2], k[3])), s.holds_types, k), keys(s.types))
+    s.type_slots = any(((k, U),) -> holds_known_types(s, k, U), s.types)
     empty!(s.type_values)
     if s.type_slots
         for (k, U) in s.types
-            get(s.holds_types, k, false) && collect_type_values!(s.type_values, U)
+            holds_known_types(s, k, U) && collect_type_values!(s.type_values, U)
         end
         unique!(s.type_values)
     end
-    empty!(s.any_type_values); append!(s.any_type_values, s.typevalues_seen)
     return changed
 end
 

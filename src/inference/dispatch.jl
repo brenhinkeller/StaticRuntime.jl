@@ -165,7 +165,7 @@ function close_abstract_arguments(c::Compilation, interp, arginfo::CC.ArgInfo, m
         # (a type that is not known (`Type`, `DataType`) in a program with slots of types: one of the types they hold, read
         # through something that loses its type, such as a tuple returned by `iterate`. The call is made over them; another type
         # is a `MethodError`)
-        if (T === DataType || T === UnionAll || type_value_slot(T)) && (depends!(c, sv, (:type_values,)); c.slots.type_slots || !isempty(c.slots.any_type_values)) # (see passes.jl)
+        if (T === DataType || T === UnionAll || type_value_slot(T)) && (depends!(c, sv, (:type_values,)); c.slots.type_slots) # (see passes.jl)
             u = type_values_union(c, T)
             if u !== nothing
                 argtypes[i] = with_methods(c, interp, arginfo, i, u, max_methods)

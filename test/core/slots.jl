@@ -247,9 +247,9 @@ ob_param(n::ObRing, y::Union{S,Nothing}) where {S} = S
 end
 
 # A type that is held by a field of the type `Any`, and read by a method that calls itself on it and loops over a vector (the shape of `MathOptInterface.instantiate` of an
-# `OptimizerWithAttributes`, `optimizer_with_attributes(HiGHS.Optimizer, "output_flag" => false)` of JuMP). The method is too large to be inlined, so the read is of the slot: a `DataType`, whichever
-# type it holds, since a field of the type `Any` does not hold types as values. The call on it is made over the types that are stored in such fields (`any_type_values`, `type_values_union`), and
-# not over the registered types, which a call with a `Missing` can only throw for.
+# `OptimizerWithAttributes`, `optimizer_with_attributes(HiGHS.Optimizer, "output_flag" => false)` of JuMP). The method is too large to be inlined, so the read is of the slot. A field of the type `Any`
+# keeps the types that are stored in it as those types (`stored_keeping_type_values`), as a slot of types does, so the read is a union of a few constants, through a check, and the call on it is made
+# over them: and not a `DataType`, which a call over the registered types can only throw for (a `Missing`, say). The elements of a container are not kept so (`Vector{Any}` is one slot for all).
 struct SHeld; c::Any; n::Vector{Int}; end
 struct SMade; x::Int; end
 SMade() = SMade(7)
@@ -265,10 +265,70 @@ struct SHeldSum; c::Any; n::Vector{Int}; end
 struct SOther; y::Int; end
 SOther() = SOther(5)
 sheld_sum(w::SHeldSum) = (o = sheld(w.c); sum(w.n); o)
+mutable struct SHeldMut; c::Any; n::Vector{Int}; end
+function sheld_mut(w::SHeldMut)
+    o = sheld(w.c)
+    for p in w.n
+        println(p)
+    end
+    return o
+end
 @testset "A type in a field of the type Any, read by a method that calls itself" begin
     check_cases([
         "held type, loop over a vector"       => () -> (o = sheld(SHeld(SMade, [opaque(1)])); println(o.x); 0),
         "held type, sum of the vector"        => () -> (o = sheld_sum(SHeldSum(SMade, [opaque(1), 2])); println(o.x); 0),
+        "held type, mutable holder"           => () -> (o = sheld_mut(SHeldMut(SMade, [opaque(1)])); println(o.x); 0),
+        "held type, field set later"          => () -> (w = SHeldMut(SMade, [opaque(1)]); w.c = SOther; o = sheld_mut(w); println(o.y); 0),
         "held types of two kinds"             => () -> (a = sheld(SHeld(SMade, [opaque(1)])); b = sheld(SHeld(SOther, [opaque(2)])); println(a.x + b.y); 0),
     ])
+end
+
+# `STATIC_RUNTIME_SLOTS_WHY=1` says, for each slot that is given up, why (the first reason is kept): a store of a type that is not known (with the first store), more types than a slot holds, a store through a
+# pointer that writes the declared type, or that the code that failed to compile read it
+const SW = StaticRuntime
+function slots_why_report(f)
+    path = tempname()
+    withenv("STATIC_RUNTIME_SLOTS_WHY" => "1") do
+        open(path, "w") do io
+            redirect_stderr(() -> f(), io)
+        end
+    end
+    return read(path, String)
+end
+@testset "Why a slot is given up" begin
+    # the texts, one for each way that a slot is given up
+    s = SW.SlotState(:on)
+    k = (:field, SBox, :v)
+    @test SW.unknown_reason_text(s, k) == "a store of a type that is not known"
+    s.unknown_stores[k] = ["Any  in  (kept from the inference of) MethodInstance for f(::Any)"]
+    @test startswith(SW.unknown_reason_text(s, k), "a store of a type that is not known: Any  in  (kept from the inference")
+    s.unknown_reason[k] = "a store through a pointer writes the declared type `Any`" # (it is what says so, and not a store)
+    @test SW.unknown_reason_text(s, k) == "a store through a pointer writes the declared type `Any`"
+    SW.note_open_reason!(s, k, "pass 1: first")
+    SW.note_open_reason!(s, k, "pass 2: second")
+    @test s.open_reason[k] == "pass 1: first" # (the first is kept)
+
+    # what the report says: each slot that is given up, and why; and one that it has no reason for
+    c = withenv("STATIC_RUNTIME_SLOTS_WHY" => "1") do
+        SW.Compilation(SW.Settings(); target = SW.default_target())
+    end
+    k1, k2, k3 = (:field, SBox, :v), (:elem, Any, nothing), (:field, SMeters, :m)
+    for k in (k1, k2, k3); push!(c.slots.open, k); end
+    c.slots.open_reason[k1] = "pass 1: a store of a type that is not known: Any  in  somewhere"
+    c.slots.open_reason[k2] = "pass 2: it came to hold more than 64 types (Union{...})"
+    text = slots_why_report(() -> SW.report_why(c))
+    @test occursin("== slots that are given up: 3", text)
+    @test occursin("field $SBox v: pass 1: a store of a type that is not known: Any  in  somewhere", text)
+    @test occursin("elem Any nothing: pass 2: it came to hold more than 64 types", text)
+    @test occursin("field $SMeters m: (the reason was not kept", text)
+    # (none given up: no such section)
+    c0 = withenv("STATIC_RUNTIME_SLOTS_WHY" => "1") do
+        SW.Compilation(SW.Settings(); target = SW.default_target())
+    end
+    @test !occursin("slots that are given up", slots_why_report(() -> SW.report_why(c0)))
+
+    # in a compilation: with a limit of two types, the slots that hold more are given up, and it says so
+    text = slots_why_report(() -> static_status(() -> (a = SBox(opaque(1)); b = SBox(2.5); c = SBox("x"); d = SBox('c'); println(a.v, b.v, c.v, d.v); 0); slot_limit = 2))
+    @test occursin("== slots that are given up:", text)
+    @test occursin("more than 2 types", text)
 end

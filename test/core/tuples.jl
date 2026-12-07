@@ -113,6 +113,22 @@ end
         "pairs of mixed, iterated"     => () -> (s = 0; for (k, v) in pairs((; a = "xx", b = "y", c = 5 + opaque(0))); s += v isa String ? length(v) : v; end; s),
     ]; batch = false)
 end
+# `typejoin` of types that are known when compiling is found then (see `Base.typejoin` in src/overrides/collections.jl), so it does not store the types in a `Vector{Any}` that every other one reads: with
+# types that are not known (`DataType`), it is Base's
+tj_text(T) = (println(T); 0)
+@testset "`typejoin` of known types" begin
+    check_cases([
+        "typejoin of two"             => () -> tj_text(typejoin(Int, Float64)),
+        "typejoin of three"           => () -> tj_text(typejoin(Int, Float64, Bool)),
+        "typejoin of tuples"          => () -> tj_text(typejoin(Tuple{Int,Float64}, Tuple{Int,Int})),
+        "typejoin that is Any"        => () -> tj_text(typejoin(Int, String)),
+        "typejoin of a Union"         => () -> tj_text(typejoin(Union{Int,Float64}, Float32)),
+        "typejoin of the types of a Union" => () -> (x = opaque(1) > 0 ? 1 : 2.5; y = opaque(1) > 0 ? Float32(1) : 2; tj_text(typejoin(typeof(x), typeof(y)))),
+        "promote_type of tuples"      => () -> tj_text(promote_type(Tuple{Int,Float32}, Tuple{Float64,Float64})),
+        "eltype of a mixed vector"    => () -> (v = [opaque(1), 2.5, Float32(3)]; println(eltype(v), " ", sum(v)); 0),
+        "typejoin stored in a Vector{Any}" => () -> (v = Any[typejoin(Int, Float64), Int]; push!(v, String); println(length(v)); 0), # (a type read back out of a `Vector{Any}` is not supported yet)
+    ])
+end
 # A tuple that has an element of a few types (`Tuple{Union{Vector{Float64},Vector{ComplexF64}},Int}`) is made and read as one of the tuples that it is made of (see `split_tuple` in src/inference/dispatch.jl):
 # returned by a function that is not inlined, stored in an array, and made by `enumerate` (Julia makes these with the types of the values, which an executable can't)
 @noinline union_tuple(n::Int) = (n > 0 ? [1.0] : [1.0im], n)
