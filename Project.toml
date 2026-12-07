@@ -18,6 +18,7 @@ Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
 
 [weakdeps]
 DiffEqBase = "2b5f629d-d688-5b77-993f-72d75c75574e"
+JuMP = "4076af6c-e467-56ae-b986-b466b2749572"
 OrdinaryDiffEqDifferentiation = "4302a76b-040a-498a-8c04-15b101fed76b"
 SciMLBase = "0bca4576-84f4-4d90-8ffe-ffa030f20462"
 Automa = "67c07d97-cdcb-5c2c-af73-a7f9c32a568b"
@@ -53,6 +54,7 @@ StaticRuntimeDelimitedFilesExt = "DelimitedFiles"
 StaticRuntimeDiffEqBaseExt = ["DiffEqBase", "SciMLBase"]
 StaticRuntimeDownloadsExt = "Downloads"
 StaticRuntimeFunctionWrappersExt = "FunctionWrappers"
+StaticRuntimeJuMPExt = "JuMP"
 StaticRuntimeLinearAlgebraExt = "LinearAlgebra"
 StaticRuntimeLsqFitExt = ["LsqFit", "LinearAlgebra"]
 StaticRuntimeMPIExt = "MPI"
@@ -83,6 +85,7 @@ Downloads = "1"
 FunctionWrappers = "1"
 GPUCompiler = "~2.25"
 InteractiveUtils = "1"
+JuMP = "1"
 LLVM = "10"
 Libdl = "1"
 LinearAlgebra = "1"

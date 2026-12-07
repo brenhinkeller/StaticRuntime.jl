@@ -495,8 +495,12 @@ and quadratic objectives, `optimize!`, `termination_status`, `primal_status`, `o
 HiGHS is a library that the program opens at the path that it has when compiling. 
 Constraints written as a broadcast, `@constraint(m, x .<= b)` and `@constraint(m, A * x .<= b)`, work too: MutableArithmetics finds the types of the broadcast
 when the program runs, and an extension (`ext/StaticRuntimeMutableArithmeticsExt.jl`) has it find them when compiling. 
-Not yet supported: `Model(HiGHS.Optimizer)`, whose backend is a `CachingOptimizer` of MOI's bridges 
-(they find the types of the bridges when the program runs), and a program that has a model of each kind.
+`Model(HiGHS.Optimizer)` works, but is made as `direct_model(HiGHS.Optimizer())` is (`ext/StaticRuntimeJuMPExt.jl`): the optimizer is the backend of the model, with no cache and no bridges. 
+JuMP's `Model(optimizer)` has a cache that is copied to the optimizer when `optimize!` is called, with MOI's bridges (`LazyBridgeOptimizer`), which are made of types that are dictionary keys and 
+fields, found when the program runs. HiGHS supports bounds, affine constraints, integrality, `Interval` and a quadratic objective itself, so these models do not need the bridges; a constraint that HiGHS does not take
+is an error when it is made (as for `direct_model`), and `set_optimizer` of a model is an error. The `add_bridges` keyword is not used. 
+`optimizer_with_attributes` works too, with `Model` and with `direct_model`, and so does a factory that is a function (`Model(() -> HiGHS.Optimizer())`); a plain `Model()` is JuMP's own: variables, constraints and the objective can be added to it, but it has no optimizer to solve it with (`num_constraints` and `list_of_constraint_types` of a model are not supported yet).
+Not yet supported: `Model()` and then `set_optimizer(model, HiGHS.Optimizer)` (which goes through the cache and the copy of the model to the optimizer), and a program that has a model of each kind.
 
 ## MPI
 
