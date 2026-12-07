@@ -23,10 +23,7 @@ function after_renaming!(mod, ::Target{WebAssembly}; prepare)
     wasm_sjlj!(mod)
     define_wasm_streams!(mod)
     define_wasm_stack_top!(mod)
-    if prepare
-        occursin(r"<\d+ x half>", string(mod)) && throw(ArgumentError("the program has vectors of `Float16`, which the code generator for WebAssembly can not make"))
-        prepare_wasm_module!(mod)
-    end
+    prepare && prepare_wasm_module!(mod)
 end
 
 startup_prologue(::Target{WebAssembly}) = wasm_stack_top_prologue
