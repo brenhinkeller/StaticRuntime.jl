@@ -245,3 +245,30 @@ ob_param(n::ObRing, y::Union{S,Nothing}) where {S} = S
     @test StaticRuntime.object_call_method(typeof(ob_param), ObRing, Any[Int], Base.get_world_counter()) !== nothing
     @test StaticRuntime.object_call_method(typeof(ob_param), ObRing, Any[Nothing], Base.get_world_counter()) === nothing
 end
+
+# A type that is held by a field of the type `Any`, and read by a method that calls itself on it and loops over a vector (the shape of `MathOptInterface.instantiate` of an
+# `OptimizerWithAttributes`, `optimizer_with_attributes(HiGHS.Optimizer, "output_flag" => false)` of JuMP). The method is too large to be inlined, so the read is of the slot: a `DataType`, whichever
+# type it holds, since a field of the type `Any` does not hold types as values. The call on it is made over the types that are stored in such fields (`any_type_values`, `type_values_union`), and
+# not over the registered types, which a call with a `Missing` can only throw for.
+struct SHeld; c::Any; n::Vector{Int}; end
+struct SMade; x::Int; end
+SMade() = SMade(7)
+sheld(@nospecialize(c)) = c()
+function sheld(w::SHeld)
+    o = sheld(w.c)
+    for p in w.n
+        println(p)
+    end
+    return o
+end
+struct SHeldSum; c::Any; n::Vector{Int}; end
+struct SOther; y::Int; end
+SOther() = SOther(5)
+sheld_sum(w::SHeldSum) = (o = sheld(w.c); sum(w.n); o)
+@testset "A type in a field of the type Any, read by a method that calls itself" begin
+    check_cases([
+        "held type, loop over a vector"       => () -> (o = sheld(SHeld(SMade, [opaque(1)])); println(o.x); 0),
+        "held type, sum of the vector"        => () -> (o = sheld_sum(SHeldSum(SMade, [opaque(1), 2])); println(o.x); 0),
+        "held types of two kinds"             => () -> (a = sheld(SHeld(SMade, [opaque(1)])); b = sheld(SHeld(SOther, [opaque(2)])); println(a.x + b.y); 0),
+    ])
+end

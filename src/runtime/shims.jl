@@ -118,7 +118,7 @@ ok:
 ; type of a struct says how to compare it in the memory before its `layout` (see `egal_plan`): a number of operations
 ; (negative for a mutable type, which is egal only to itself), each of 16 bytes: a kind (0: the bytes at an offset
 ; are the same, 1: the objects that the field at the offset refers to are egal, 2: not supported), the offset, and
-; the number of bytes. Other objects (types, `svec`s, ...) are not supported: it reports and exits, rather than being wrong.
+; the number of bytes. Two types that are not the same object are not egal if they are `DataType`s (a mutable type is egal only to itself, as `Symbol`s are); other objects (a `UnionAll`, a `Union`, `svec`s, ...) are not supported: it reports and exits, rather than being wrong.
 declare i32 @memcmp(ptr, ptr, i64)
 @_static_egal_msg = private unnamed_addr constant [75 x i8] c"=== of objects of this type is not supported in standalone binaries (egal)\00"
 define linkonce_odr i32 @jl_egal__unboxed(ptr %a, ptr %b, i64 %dtag0) {
@@ -130,8 +130,10 @@ check:
   %issymbol = icmp eq i64 %dtag, {{TAG_SYMBOL}}
   %isbool = icmp eq i64 %dtag, {{TAG_BOOL}}
   %isnothing = icmp eq i64 %dtag, {{TAG_NOTHING}}
+  %isdatatype = icmp eq i64 %dtag, {{TAG_DATATYPE}}
   %singleton0 = or i1 %issymbol, %isbool
-  %singleton = or i1 %singleton0, %isnothing
+  %singleton1 = or i1 %singleton0, %isnothing
+  %singleton = or i1 %singleton1, %isdatatype
   br i1 %singleton, label %no, label %checkstring
 checkstring:
   %isstring = icmp eq i64 %dtag, {{TAG_STRING}}
@@ -784,7 +786,7 @@ function shim_ir()
                              "TAG_INT32" => Int32(1), "TAG_UINT32" => UInt32(1),
                              "TAG_INT8" => Int8(1), "TAG_UINT8" => UInt8(1), "TAG_INT16" => Int16(1),
                              "TAG_UINT16" => UInt16(1), "TAG_CHAR" => 'a', "TAG_FLOAT32" => 1f0, "TAG_FLOAT64" => 1.0,
-                             "TAG_SYMBOL" => :a, "TAG_BOOL" => true, "TAG_NOTHING" => nothing,
+                             "TAG_SYMBOL" => :a, "TAG_BOOL" => true, "TAG_NOTHING" => nothing, "TAG_DATATYPE" => Int,
                              "TAG_MEMORY_UINT8" => Memory{UInt8}(undef, 1), "TAG_TASK" => current_task())
         ir = replace(ir, "{{$token}}" => string(object_tag(example)))
     end

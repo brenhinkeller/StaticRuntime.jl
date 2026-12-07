@@ -111,6 +111,30 @@ function inferred_codeinfo(x)
     return attempt(() -> ccall(:jl_uncompress_ir, Any, (Any, Any, Any), mi.def, x, src)::Core.CodeInfo)
 end
 
+# The argument of a call that inference narrowed, to the type that it has in this call, from a type that is not one type (`Any`, `DataType`, an abstract type): the call is one of the
+# cases of a call that was made for each of the types that the value can be (the registered types and the universe, or the types that are stored in a field of the type `Any`). When
+# one of the cases only throws, as `chk(::Missing)` does for a value that is the type of a field, what the message says is the case, and not why it comes up: the value was not known to be one type
+function narrowed_argument(ci::Core.CodeInfo, a)
+    a isa Core.SSAValue && a.id <= length(ci.code) || return nothing
+    st = ci.code[a.id]
+    st isa Core.PiNode || return nothing
+    from = type_of_argument(ci, st.val)
+    isconcretetype(from) || (from isa Union && all(isconcretetype, Base.uniontypes(from))) || return (from = from, value = st.val)
+    return nothing
+end
+
+function split_case_note(ci::Core.CodeInfo, st::Expr, line::AbstractString)
+    for (k, a) in enumerate(st.args[3:end]) # (an `invoke` has the code instance, and the function, before the arguments)
+        info = narrowed_argument(ci, a)
+        info === nothing && continue
+        origin = info.value isa Core.SSAValue && info.value.id <= length(ci.code) ? string("`", first(string(ci.code[info.value.id]), 70), "`") : string(info.value)
+        return string("The call `", line, "` is one case of a call that was made for each of the types that its argument ", k, " can be: inference has that value (", origin, ") as `", info.from,
+                      "`, which is not one type, so the call is made over the types that the program is known to have (the registered types, those that it makes, and those that are stored in a field of ",
+                      "the type `Any`), and a case that has no method is the end of the path. Where the type of the value is known (a field that is declared with a type, a type parameter), that case does not come up.")
+    end
+    return nothing
+end
+
 function explain_codeinfo!(path::Vector{String}, notes::Vector{String}, ci::Core.CodeInfo, seen::Set; depth::Int = 0, kwargs...)
     depth > 14 && return false
     for allow_throwers in (false, true), (i, st) in enumerate(ci.code)
@@ -130,6 +154,8 @@ function explain_codeinfo!(path::Vector{String}, notes::Vector{String}, ci::Core
                 args = Tuple{spec.parameters[2:end]...}
                 line = string(mi.def isa Method ? mi.def.name : callee_name(ci, st.args[2]), "(", join(("::" * string(p) for p in spec.parameters[2:end]), ", "), ")")
                 push!(path, line)
+                split_note = split_case_note(ci, st, line)
+                split_note === nothing || push!(notes, split_note)
                 found = g !== nothing && isconcretetype(args) && explain_inference!(path, notes, g, args, seen; depth = depth + 1, kwargs...)
                 if !found
                     callee = inferred_codeinfo(st.args[1])
@@ -175,6 +201,46 @@ function check_entry(f, types; kwargs...)
     path, notes = String[], String[]
     explain_inference!(path, notes, f, tt, Set(); kwargs...)
     throw(InferenceError(string(nameof(f), "(", join(("::" * string(T) for T in tt.parameters), ", "), ")"), rt, path, notes))
+end
+
+## Where inference is less precise than Julia's (`STATIC_RUNTIME_PRECISION=file`)
+#
+# For each method instance that a compilation inferred (not those of this package): the type that it returns, and the type that Julia infers for the same call (`code_typed_by_type`, with the methods of Base and
+# the packages, and none of the types that the program is known to have). A line is written for those where ours is less precise: `bottom` (it only throws, and Julia's does not), `wider` (ours has Julia's type and
+# more), or `other`. That ours is narrower is the slots, and is not a line. A compilation is only a few seconds longer for it, and it is not on unless it is asked for.
+function write_precision_report(c::Compilation, path::AbstractString)
+    seen = Set{Core.MethodInstance}()
+    found = Tuple{Int,String,Any,Any}[]
+    total = 0
+    for (mi, owner) in c.inferred
+        mi in seen && continue
+        push!(seen, mi)
+        mi.def isa Method && parentmodule(mi.def) !== (@__MODULE__) || continue
+        ours = nothing
+        isdefined(mi, :cache) || continue
+        ci = @atomic mi.cache
+        while true
+            ci.owner === owner && ci.rettype !== nothing && (ours = CC.widenconst(ci.rettype); break)
+            isdefined(ci, :next) || break
+            ci = @atomic ci.next
+        end
+        ours === nothing && continue
+        julia = attempt(() -> (r = Base.code_typed_by_type(mi.specTypes; optimize = false); length(r) == 1 ? last(only(r)) : nothing))
+        julia === nothing && continue
+        total += 1
+        kind = ours === Union{} && julia !== Union{} ? 0 : (ours <: julia ? -1 : (julia <: ours ? 1 : 2))
+        kind < 0 && continue
+        sig = Base.unwrap_unionall(mi.specTypes)
+        push!(found, (kind, string(mi.def.name, "(", join(("::" * string(p) for p in sig.parameters[2:end]), ", "), ")"), ours, julia))
+    end
+    sort!(found; by = r -> (r[1], r[2]))
+    open(path, "a") do io
+        println(io, "# ", total, " method instances compared; ", length(found), " less precise than Julia's")
+        for (kind, name, ours, julia) in found
+            println(io, ("bottom", "wider", "other")[kind + 1], "\t", name, "\t", ours, "\t", julia)
+        end
+    end
+    return
 end
 
 ## What the calls over the registered types were made over: the census, the flow of types, and the cost of splitting

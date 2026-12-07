@@ -82,7 +82,8 @@ Base.hash(s::Settings, h::UInt) = foldl((h, name) -> hash(getfield(s, name), h),
 #   that can't be listed), where the value comes from and how many types it was made over (`census`, dispatch.jl).
 # The census of the calls that are made over registered types (dispatch.jl) is asked for by its own variables, which name a file that a line is appended to for each call or pass:
 # `STATIC_RUNTIME_CENSUS` (the calls), `STATIC_RUNTIME_CENSUS_FLOW` (the calls, with what the flow of types found), `STATIC_RUNTIME_CENSUS_SETS` (the candidates of each pass), and `STATIC_RUNTIME_FLOW`
-# (the flow of types, which is looked at only with the census).
+# (the flow of types, which is looked at only with the census). `STATIC_RUNTIME_PRECISION=file` writes, when a compilation ends, the method instances whose inferred type is less precise than what Julia infers
+# for the same call (`write_precision_report`, diagnostics.jl): where to look when a program does not compile for the type of something that Julia knows.
 # They are all read once per compilation (`Trace`; not part of the `Settings`, since they do not change what is compiled): they are asked of each call that is inferred.
 struct Trace
     on::Bool
@@ -93,11 +94,12 @@ struct Trace
     census_flow::String
     census_sets::String
     flow::Bool
+    precision::String   # (`""`: none) the file that the report of where inference is less precise than Julia's is written to when a compilation ends (`write_precision_report`)
 end
 function Trace(v::AbstractString = get(ENV, "STATIC_RUNTIME_TRACE", "0"))
     on = !(v == "0" || isempty(v))
     return Trace(on, v == "methoderrors", startswith(v, "ir:") ? String(v[4:end]) : "", v == "dispatch",
-                 get(ENV, "STATIC_RUNTIME_CENSUS", ""), get(ENV, "STATIC_RUNTIME_CENSUS_FLOW", ""), get(ENV, "STATIC_RUNTIME_CENSUS_SETS", ""), haskey(ENV, "STATIC_RUNTIME_FLOW"))
+                 get(ENV, "STATIC_RUNTIME_CENSUS", ""), get(ENV, "STATIC_RUNTIME_CENSUS_FLOW", ""), get(ENV, "STATIC_RUNTIME_CENSUS_SETS", ""), haskey(ENV, "STATIC_RUNTIME_FLOW"), get(ENV, "STATIC_RUNTIME_PRECISION", ""))
 end
 # (that of the running compilation, or of the environment outside of one: the runtime's linker is also used alone)
 current_trace() = (c = CURRENT_COMPILATION[]; c === nothing ? Trace() : c.trace)
@@ -174,12 +176,14 @@ Base.@kwdef mutable struct SlotState
     thrown::Set{Any} = Set{Any}()                                     # the types of the exceptions that the code throws: what a `catch e` is made over
     type_slots::Bool = false                                          # some of `types` are slots of types (`Vector{Type}`)
     type_values::Vector{Any} = Any[]                                  # the types that slots of types hold
+    any_type_values::Vector{Any} = Any[]                              # the types that are stored in slots that do not hold types (a field of the type `Any`), for a call on a type that is not known
     holds_types::Dict{SlotKey,Bool} = Dict{SlotKey,Bool}()            # (whether each slot holds types, once asked)
     # found in this pass
     seen::Dict{SlotKey,Any} = Dict{SlotKey,Any}()                     # the union of what was stored in each slot
     seen_members::Dict{SlotKey,Vector{Any}} = Dict{SlotKey,Vector{Any}}() # stored types not yet in `seen` (see `note_slot_store!`)
     seen_unknown::Set{SlotKey} = Set{SlotKey}()                       # slots that something of an unknown type was stored in
     universe_seen::Set{Any} = Set{Any}()
+    typevalues_seen::Set{Any} = Set{Any}()                            # the types that were stored in slots that do not hold types
     thrown_seen::Set{Any} = Set{Any}()
     catch_seen::Bool = false                                          # a caught exception is the argument of a call that is made over what is thrown
     caught_vars::IdDict{Any,Any} = IdDict{Any,Any}()                  # for the code of a method: the slots and statements that hold a caught exception (see `is_caught_exception`)
@@ -204,7 +208,7 @@ Base.@kwdef mutable struct SlotState
 end
 SlotState(mode::Symbol) = SlotState(; mode)
 function begin_pass!(s::SlotState)
-    empty!(s.seen); empty!(s.seen_members); empty!(s.seen_unknown); empty!(s.universe_seen); empty!(s.thrown_seen); empty!(s.caught_vars); empty!(s.stored_by_slot)
+    empty!(s.seen); empty!(s.seen_members); empty!(s.seen_unknown); empty!(s.universe_seen); empty!(s.typevalues_seen); empty!(s.thrown_seen); empty!(s.caught_vars); empty!(s.stored_by_slot)
     empty!(s.raw_store_types); s.scan_truncated = false
     empty!(s.argstores); empty!(s.argpasses); empty!(s.callargs); empty!(s.unknown_stores)
     return s
@@ -473,6 +477,7 @@ cache_key(c::Compilation) = c.settings.share_cache ? c.key : hash(c.registered.v
 #   the program alone.
 function purge_inferred!(c::Compilation)
     c.settings.share_cache && return nothing
+    isempty(c.trace.precision) || attempt(() -> write_precision_report(c, c.trace.precision))
     owners = IdDict{Core.MethodInstance,Vector{Any}}()
     for (mi, owner) in c.inferred
         list = get!(Vector{Any}, owners, mi)

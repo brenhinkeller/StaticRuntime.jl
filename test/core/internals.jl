@@ -85,6 +85,51 @@ inference_always() = inference_leaf(-1) + error("never")
     @test occursin("inference_always()", text) && occursin("inference_leaf(::Int64)", text) && occursin("always throws", text)
 end
 
+# A call that was made over the types of the program (for a value that is not known to be one type) says so, when the case that only throws is where the program does not infer: here with the slots
+# of the types that fields of the type `Any` hold off (`STATIC_RUNTIME_SLOTS`), which is how this was reached before they were used for a call on a type that is held in one
+struct InfHeld; c::Any; n::Vector{Int}; end
+struct InfMade; x::Int; end
+InfMade() = InfMade(3)
+inference_call(@nospecialize(c)) = c()
+function inference_call(w::InfHeld)
+    o = inference_call(w.c)
+    for p in w.n
+        println(p)
+    end
+    return o
+end
+inference_split() = (o = inference_call(InfHeld(InfMade, [opaque(1)])); o.x)
+@testset "A call that is one case of a call over the types of the program" begin
+    main = StaticRuntime.make_main(inference_split)
+    build() = compile_executable(main, (Int, Ptr{Ptr{UInt8}}), mktempdir(), string(nameof(main)))
+    withenv("STATIC_RUNTIME_SLOTS" => "0") do
+        err = try; build(); nothing; catch e; e; end
+        @test err isa InferenceError
+        text = err === nothing ? "" : sprint(showerror, err)
+        @test occursin("is one case of a call that was made for each of the types that its argument 1 can be", text)
+        @test occursin("Base.getfield", text) && occursin("as `Any`", text)
+    end
+    @test isfile(build()) # (and with the slots it is compiled)
+end
+
+# `STATIC_RUNTIME_PRECISION=file`: a line for each method instance that inference gave a type that is less precise than Julia's, and the number of those that were compared, when a compilation ends (also
+# when it did not end well: it is for where to look)
+@testset "The report of where inference is less precise than Julia's" begin
+    main = StaticRuntime.make_main(inference_split)
+    path = tempname()
+    withenv("STATIC_RUNTIME_PRECISION" => path) do
+        @test isfile(compile_executable(main, (Int, Ptr{Ptr{UInt8}}), mktempdir(), string(nameof(main))))
+    end
+    text = read(path, String)
+    m = match(r"^# (\d+) method instances compared; (\d+) less precise than Julia's"m, text)
+    @test m !== nothing && parse(Int, m.captures[1]) > 10
+    path2 = tempname()
+    withenv("STATIC_RUNTIME_PRECISION" => path2, "STATIC_RUNTIME_SLOTS" => "0") do
+        @test_throws InferenceError compile_executable(main, (Int, Ptr{Ptr{UInt8}}), mktempdir(), string(nameof(main)))
+    end
+    @test isfile(path2) && startswith(read(path2, String), "# ") # (written for a compilation that failed too)
+end
+
 # A call that needs the runtime and is only on the way to a `throw` (the message of an error, a method looked up to say which one) is not refused: it stops the program, with a message, if it is reached
 # (src/runtime/strict.jl). The same call where the program goes on is.
 cold_dynamic_only(x::Int) = x > 0 ? x * 2 : (io = Base.inferencebarrier(STDOUT)::IO; println(io, "bad value"); throw(ArgumentError("bad")))

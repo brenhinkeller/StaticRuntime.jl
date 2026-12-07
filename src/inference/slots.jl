@@ -250,6 +250,18 @@ function stored_type(@nospecialize(T))
     return !isconcretetype(T) && T <: Type ? Union{DataType,UnionAll,Union} : T
 end
 
+# The types that are stored in a slot that does not hold types (a field of the type `Any`: what is read from it is a `DataType`, whichever type it
+# holds). They are kept apart from those of the slots of types (`type_values`): a call on a type that is not known is made over them when those are not
+# enough (`type_values_union`)
+function note_type_values_stored!(c::Compilation, @nospecialize(T))
+    mentions_type_value(T) || return
+    s = c.slots
+    for X in collect_type_values!(Any[], stored_in_type_slot(T))
+        s.facts_sink === nothing ? push!(s.typevalues_seen, X) : push!(s.facts_sink, ((:typevalue, X, nothing), Any))
+    end
+    return
+end
+
 function note_slot_store!(c::Compilation, key::SlotKey, @nospecialize(T); param::Bool = false, arg::Union{Nothing,Int} = nothing)
     s, settings = c.slots, c.settings
     if get!(() -> type_value_declared(key[1] === :elem ? key[2] : fieldtype(key[2], key[3])), s.holds_types, key)
@@ -263,6 +275,7 @@ function note_slot_store!(c::Compilation, key::SlotKey, @nospecialize(T); param:
             return
         end
     else
+        note_type_values_stored!(c, T)
         T = stored_type(widen_tuple_type_values(T))
     end
     T === Union{} && return
@@ -705,6 +718,8 @@ function replay_slot_facts!(c::Compilation, ci::Core.CodeInstance)
             push!(s.raw_store_types, key[2])
         elseif k === :universe
             push!(s.universe_seen, key[2])
+        elseif k === :typevalue
+            push!(s.typevalues_seen, key[2])
         elseif k === :thrown
             push!(s.thrown_seen, key[2])
         elseif k === :truncated
@@ -922,7 +937,7 @@ function analyze_slots!(c::Compilation, interp, root)
         @debug "A constant exceeded the scan budget; slots disabled" _id = :static_slots_truncated
         trace_on() && trace("A constant exceeded the scan budget (more than ", SCAN_BUDGET, " objects); slots disabled")
         had_types = !isempty(s.types)
-        empty!(s.types); s.type_slots = false
+        empty!(s.types); empty!(s.any_type_values); s.type_slots = false
         s.mode = :off
         had_types && throw(SlotsChanged())
         return
@@ -965,7 +980,7 @@ function analyze_slots!(c::Compilation, interp, root)
     s.passes += 1
     if s.passes > SLOT_PASS_LIMIT
         # (it does not settle: the compilation is made as if there were no slots)
-        empty!(s.types); s.type_slots = false
+        empty!(s.types); empty!(s.any_type_values); s.type_slots = false
         s.mode = :off
     end
     throw(SlotsChanged())
@@ -1059,6 +1074,7 @@ function update_slot_types!(c::Compilation)
         end
         unique!(s.type_values)
     end
+    empty!(s.any_type_values); append!(s.any_type_values, s.typevalues_seen)
     return changed
 end
 
