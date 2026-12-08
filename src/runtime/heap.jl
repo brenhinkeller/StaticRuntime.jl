@@ -24,7 +24,7 @@
 
 module Heap
 
-using StaticTools: calloc, free, @symbolcall, @c_str
+using StaticTools: StaticTools, calloc, free, fflush, fwrite, strlen, @symbolcall, @c_str
 
 const NORMAL, ATOMIC = 0, 1 # the kinds of allocation: the object may have references, or it has none
 

@@ -343,7 +343,7 @@ function compile_executable(f::Function, types::Type{<:Union{CommandLine,NoArgum
     return compile_executable(entry_point(types, f, name), CMain, path, String(name); kwargs...)
 end
 function compile_executable(@nospecialize(args...); output::Symbol = :executable, kwargs...)
-    return run_front_end(:compile_executable, args...; program = true, foreign = true, bounded = true, product = output, kwargs...) do entry_args, job, kw
+    return run_front_end(:compile_executable, args...; program = true, foreign = true, bounded = true, product = output, kwargs...) do (@nospecialize entry_args), job, kw
         (output === :executable ? make_executable : make_object)(entry_args...; job..., output, kw...)
     end
 end
@@ -395,7 +395,7 @@ whether a function infers to a concrete type, and what: with the methods of Stat
 The keywords are those of [`compile_executable`](@ref) that are about what is inferred (`method_table`, `target`).
 """
 function static_code_typed(args...; kwargs...)
-    return run_front_end(:static_code_typed, args...; kwargs...) do entry_args, job, kw
+    return run_front_end(:static_code_typed, args...; kwargs...) do (@nospecialize entry_args), job, kw
         StaticCompiler.static_code_typed(entry_args...; job.method_table, job.params, target = static_target(job.target), kw...)
     end
 end
@@ -414,7 +414,7 @@ What is added to a file is not in it: the `main` of the program and the builtins
 a program for another is made in a file (`output = :llvmir` of [`compile_executable`](@ref)). The keywords are those of [`compile_executable`](@ref), with `llvm_postprocess` and `llvm_finalize`.
 """
 function static_llvm_module(args...; kwargs...)
-    return run_front_end(:static_llvm_module, args...; bounded = true, kwargs...) do entry_args, job, kw
+    return run_front_end(:static_llvm_module, args...; bounded = true, kwargs...) do (@nospecialize entry_args), job, kw
         target = job.target
         finalize = get(kw, :llvm_finalize, get(target_hooks(target; prepare = false), :llvm_finalize, nothing))
         mod = StaticCompiler.static_llvm_module(entry_args...; job.method_table, job.params, target = static_target(target), job.llvm_postprocess, job.strip, Base.structdiff(kw, NamedTuple{(:llvm_finalize,)})...)

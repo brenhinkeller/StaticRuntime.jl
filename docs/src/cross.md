@@ -176,7 +176,7 @@ stats.total(new Float64Array([1, 2, 3.5]), 3);          // 6.5
 | macOS, AArch64 | `x86_64-apple-macosx...` | works, with the `llc` above; the programs run with Rosetta (all 23 programs of `test/cross/programs.jl`, files, directories, processes and the collector among them, in a local run of the tests) |
 | macOS, AArch64 | `aarch64-apple-macosx...`, `aarch64-unknown-linux-gnu`, `x86_64-unknown-linux-gnu` | made and linked (23 programs) by `lld` with a glibc sysroot (Linux: with the `llc` above for x86-64), and by Apple's linker for macOS; the Linux ones are run in CI on a Linux machine of the architecture (`cross.yml`) |
 | Linux, x86-64 and AArch64 | Linux and macOS of the architecture | made in CI (macOS with a downloaded SDK), and run on a machine of the target: Linux on both architectures, macOS on Apple Silicon (x86-64 macOS programs with Rosetta; no Intel Mac in CI) |
-| any | `wasm64-unknown-unknown` | works, with Node.js 24 or later; 22 of the 23 programs of `test/cross/programs.jl` do what the native ones do, exceptions, files, the collector and `Float16` (vectors of it too) included (the other uses processes) |
+| any | `wasm64-unknown-unknown` | works, with Node.js 24 or later; 23 of the 24 programs of `test/cross/programs.jl` do what the native ones do, exceptions, files, the collector and `Float16` (vectors of it too) included (the other uses processes) |
 | any | `x86_64-w64-mingw32` | made and linked (all 23 programs); run in CI on Windows (see above) |
 | others | | not tried |
 

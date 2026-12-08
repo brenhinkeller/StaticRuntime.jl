@@ -15,19 +15,34 @@
 const SLOT_TYPES = (Bool, Int8, UInt8, Int16, UInt16, Int32, UInt32, Int64, UInt64, Float32, Float64)
 is_slot_type(@nospecialize(T)) = T in SLOT_TYPES || (T isa DataType && T <: Ptr)
 
+# A list of functions and their types, `[(f, types), ...]`, as a `Vector{Tuple}`, which is the same type for any functions: the list that Julia makes of what it is given has the types of the functions in its type, and what is
+# made of it is compiled again for each function that is compiled (most of the time of a small program: see `StaticCompiler.entry_list`, which does this for one function)
+function erase_functions(@nospecialize(list))
+    out = Vector{Tuple}(undef, length(list))
+    for i in eachindex(list)
+        out[i] = list[i]
+    end
+    return out
+end
+
 # the argument types and the result type of each function (as StaticCompiler checks them: they have to be concrete)
-function library_signatures(funcs; method_table = method_table)
-    return map(funcs) do (f, types)
+function library_signatures(@nospecialize(funcs); method_table = method_table)
+    # (a loop, and `getfield`: a `do` block over the list, and its destructuring, would be compiled again for each function)
+    signatures = Tuple{Vector{Any},Any}[]
+    for i in eachindex(funcs)
+        entry = funcs[i]
+        f, types = getfield(entry, 1), getfield(entry, 2)
         tt = Base.to_tuple_type(types)
         isconcretetype(tt) || error("input type signature `$types` is not concrete")
         rt = last(only(Base.invokelatest(static_code_typed, f, tt; method_table)))
         isconcretetype(rt) || error("`$f$types` did not infer to a concrete type. Got `$rt`")
-        (collect(Any, tt.parameters), rt)
+        push!(signatures, (collect(Any, tt.parameters), rt))
     end
+    return signatures
 end
 
 # the dispatcher, in a module of its own
-function library_dispatcher(funcs, signatures)
+function library_dispatcher(@nospecialize(funcs), signatures)
     m = Module(:StaticLibrary)
     body = Expr(:block)
     for (k, ((f, _), (types, ret))) in enumerate(zip(funcs, signatures))
@@ -77,15 +92,15 @@ end
 
 # `compile_shlib` of several functions: `(funcs, [path], [name])`. Their names are StaticCompiler's for `demangle` (`compiled_names`: those of the Julia functions, or with the types of the arguments, so that one
 # function can be in a library for several). Functions that take or return other types than those of the slots (structs) are compiled as StaticCompiler does it, one module each.
-function compile_library_of(funcs, path::AbstractString = pwd(), name::AbstractString = StaticCompiler.fix_name(first(first(funcs))); demangle = true, target = default_target(), kwargs...)
-    funcs = collect(funcs)
+function compile_library_of(@nospecialize(funcs), path::AbstractString = pwd(), name::AbstractString = StaticCompiler.fix_name(first(first(funcs))); demangle = true, target = default_target(), kwargs...)
+    funcs = erase_functions(funcs)
     signatures = library_signatures(funcs; method_table = get(kwargs, :method_table, method_table))
     if !all(((types, ret),) -> all(is_slot_type, types) && (ret === Nothing || is_slot_type(ret)), signatures)
         return compile_library_as_given(funcs, String(path), String(name); demangle, target, kwargs...)
     end
     names = String.(Base.invokelatest(StaticCompiler.compiled_names, funcs; demangle, target = static_target(resolve_target(target))))
-    entry = [(library_dispatcher(funcs, signatures), DISPATCHER_TYPES)]
-    return run_front_end(:compile_shlib, entry, String(path), String(name); program = true, foreign = true, target, kwargs...) do entry_args, job, kw
+    entry = StaticCompiler.entry_list(library_dispatcher(funcs, signatures), DISPATCHER_TYPES)
+    return run_front_end(:compile_shlib, entry, String(path), String(name); program = true, foreign = true, target, kwargs...) do (@nospecialize entry_args), job, kw
         the_target = library_target(job.target)
         options = merge(library_hooks(the_target), (; cflags = link_flags(the_target, job.small; shared = true)), kw)
         before = get(options, :llvm_finalize, nothing)
@@ -109,7 +124,7 @@ end
 
 # a native library of the functions as they are, with the module that StaticCompiler makes for each
 function compile_library_as_given(args...; kwargs...)
-    return run_front_end(:compile_shlib, args...; program = true, foreign = true, kwargs...) do entry_args, job, kw
+    return run_front_end(:compile_shlib, args...; program = true, foreign = true, kwargs...) do (@nospecialize entry_args), job, kw
         target = library_target(job.target)
         StaticCompiler.compile_shlib(entry_args...; job.method_table, job.params, target = static_target(target), job.llvm_postprocess, job.strip,
                                      merge(library_hooks(target), (; cflags = link_flags(target, job.small; shared = true)), kw)...)
@@ -163,16 +178,16 @@ function add_library_initializer!(mod::LLVM.Module)
 end
 
 # `compile_shlib` for WebAssembly. StaticCompiler has no shared libraries for it: `lld` links a module that has no `main`, and the hosts that load it are written next to it
-function compile_wasm_library(args...; target, demangle = true, kwargs...)
-    funcs, rest = args[1] isa Function ? ([(args[1], args[2])], args[3:end]) : (collect(args[1]), args[2:end])
+function compile_wasm_library(@nospecialize(args...); target, demangle = true, kwargs...)
+    funcs, rest = args[1] isa Function ? (StaticCompiler.entry_list(args[1], args[2]), args[3:end]) : (erase_functions(args[1]), args[2:end])
     path = length(rest) >= 1 ? String(rest[1]) : pwd()
     name = length(rest) >= 2 ? String(rest[2]) : StaticCompiler.fix_name(first(first(funcs)))
     # (what JavaScript calls them: the names that the symbols of a native library would be, as `demangle` says)
     names = String.(Base.invokelatest(StaticCompiler.compiled_names, funcs; demangle, target = static_target(resolve_target(target))))
     types = library_signatures(funcs; method_table = get(kwargs, :method_table, method_table))
     signatures = [(n, [wasm_type_name(T, "argument") for T in args], wasm_type_name(ret, "return")) for (n, (args, ret)) in zip(names, types)]
-    entry = [(library_dispatcher(funcs, types), DISPATCHER_TYPES)]
-    return run_front_end(:compile_shlib, entry, path, name; program = true, foreign = true, target, kwargs...) do entry_args, job, kw
+    entry = StaticCompiler.entry_list(library_dispatcher(funcs, types), DISPATCHER_TYPES)
+    return run_front_end(:compile_shlib, entry, path, name; program = true, foreign = true, target, kwargs...) do (@nospecialize entry_args), job, kw
         make_wasm_library(entry_args...; signatures, job..., kw...)
     end
 end

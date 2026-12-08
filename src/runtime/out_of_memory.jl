@@ -5,11 +5,9 @@
     msg = c"Out of memory error"
     nl = c"\n"
     GC.@preserve msg nl begin
-        @symbolcall fflush(Ptr{UInt8}(0)::Ptr{UInt8})::Int32 # (what the program wrote is out before the message)
-        n = @symbolcall strlen(pointer(msg)::Ptr{UInt8})::UInt
-        @symbolcall write(Int32(2)::Int32, pointer(msg)::Ptr{UInt8}, n::UInt)::Int # (to the standard error)
-        @symbolcall write(Int32(2)::Int32, pointer(nl)::Ptr{UInt8}, UInt(1)::UInt)::Int
+        fflush() # (what the program wrote is out before the message)
+        fwrite(Int32(2), msg, strlen(msg)) # (to the standard error)
+        fwrite(Int32(2), nl, 1)
     end
-    @symbolcall exit(Int32(1)::Int32)::Int32
-    return
+    StaticTools.exit(1) # (`Union{}`: the code that follows a call of this is not made)
 end

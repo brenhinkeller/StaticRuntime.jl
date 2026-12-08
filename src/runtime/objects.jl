@@ -40,11 +40,16 @@ end
     end
 else
     function safe_load(addr::UInt)::Union{UInt,Nothing}
-        process_cache().pipe[1] < 0 && (ccall(:pipe, Cint, (Ptr{Cint},), process_cache().pipe) == 0 || error("pipe failed"))
-        n = ccall(:write, Cssize_t, (Cint, UInt, Csize_t), process_cache().pipe[2], addr, 8)
+        cache = process_cache()
+        if cache.pipe[1] < 0
+            read_end, write_end = StaticTools.pipe()
+            read_end < 0 && error("pipe failed")
+            cache.pipe[1], cache.pipe[2] = read_end, write_end
+        end
+        n = StaticTools.fwrite(cache.pipe[2], Ptr{UInt8}(addr), 8)
         n == 8 || return nothing
         out = Ref{UInt}(0)
-        ccall(:read, Cssize_t, (Cint, Ptr{UInt}, Csize_t), process_cache().pipe[1], out, 8) == 8 || return nothing
+        GC.@preserve out StaticTools.fread!(Ptr{UInt8}(Base.unsafe_convert(Ptr{UInt}, out)), cache.pipe[1], 8) == 8 || return nothing
         return out[]
     end
 end

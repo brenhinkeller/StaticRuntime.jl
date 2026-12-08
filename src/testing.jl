@@ -577,14 +577,9 @@ depends on something other than libc, such as libjulia, and will not link or run
 function undefined_symbols(f, types; allow = LIBC_SYMBOLS, kwargs...)
     LLVM = StaticCompiler.LLVM
     try
-        StaticCompiler.GPUCompiler.JuliaContext() do ctx
-            mod = static_llvm_module(f, Base.to_tuple_type(types); kwargs...)
-            try
-                names = [LLVM.name(x) for x in Iterators.flatten((LLVM.functions(mod), LLVM.globals(mod))) if LLVM.isdeclaration(x)]
-                return sort!(filter(n -> !startswith(n, "llvm.") && n ∉ allow, names))
-            finally
-                LLVM.dispose(mod)
-            end
+        with_static_module(f, types; kwargs...) do mod, _
+            names = [LLVM.name(x) for x in Iterators.flatten((LLVM.functions(mod), LLVM.globals(mod))) if LLVM.isdeclaration(x)]
+            return sort!(filter(n -> !startswith(n, "llvm.") && n ∉ allow, names))
         end
     catch e
         e isa UnsupportedCodeError || rethrow()
@@ -612,20 +607,15 @@ reached) are counted too: this is an upper bound.
 """
 function allocation_sites(f, types; kwargs...)
     LLVM = StaticCompiler.LLVM
-    StaticCompiler.GPUCompiler.JuliaContext() do ctx
-        # (before the runtime is linked in: the allocation functions are inlined there, when the collector is used,
-        # and then they are not calls any more)
-        mod = static_llvm_module(f, Base.to_tuple_type(types); strict = false, llvm_postprocess = mod -> nothing, kwargs...)
-        try
-            n = 0
-            for fn in LLVM.functions(mod), bb in LLVM.blocks(fn), inst in LLVM.instructions(bb)
-                inst isa LLVM.CallInst || continue
-                callee = LLVM.called_operand(inst)
-                callee isa LLVM.Function && LLVM.name(callee) in ALLOCATORS && (n += 1)
-            end
-            return n
-        finally
-            LLVM.dispose(mod)
+    # (before the runtime is linked in: the allocation functions are inlined there, when the collector is used,
+    # and then they are not calls any more)
+    with_static_module(f, types; strict = false, llvm_postprocess = mod -> nothing, kwargs...) do mod, _
+        n = 0
+        for fn in LLVM.functions(mod), bb in LLVM.blocks(fn), inst in LLVM.instructions(bb)
+            inst isa LLVM.CallInst || continue
+            callee = LLVM.called_operand(inst)
+            callee isa LLVM.Function && LLVM.name(callee) in ALLOCATORS && (n += 1)
         end
+        return n
     end
 end

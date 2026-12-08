@@ -26,7 +26,7 @@ const E_NOENT, E_ACCES, E_EXIST, E_XDEV, E_NOTDIR, E_ISDIR, E_INVAL = 2, 13, 17,
 @inline errno_eloop(::Windows) = 114
 @override Base.Libc.errno() = unsafe_load(errno_pointer())
 @override Base.Libc.errno(e::Integer) = (unsafe_store!(errno_pointer(), Cint(e)); nothing)
-@override Base.Libc.getpid() = ccall(:getpid, Int32, ())
+@override Base.Libc.getpid() = StaticTools.getpid()
 @override Base.Libc.strerror(e::Integer) = unsafe_string(ccall(:strerror, Cstring, (Cint,), e))
 @override Base.Libc.strerror() = unsafe_string(ccall(:strerror, Cstring, (Cint,), unsafe_load(errno_pointer())))
 

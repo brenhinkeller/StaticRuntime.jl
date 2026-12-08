@@ -160,7 +160,7 @@ end
 @noinline function install_atexit_runner()
     atexit_state().installed && return nothing
     atexit_state().installed = true
-    ccall(:atexit, Cint, (Ptr{Cvoid},), @cfunction(run_atexit_hooks, Cvoid, ()))
+    StaticTools.atexit(@cfunction(run_atexit_hooks, Cvoid, ()))
     return nothing
 end
 

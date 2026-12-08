@@ -17,6 +17,7 @@
 module Runtime
 
 import StaticCompiler
+import StaticTools
 using LLVM: LLVM, @dispose, run!
 using LLVM.Passes: GlobalDCEPass
 using StaticCompiler: isinttoptr, constant_address # from the pointer check

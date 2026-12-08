@@ -15,7 +15,7 @@
 
 module Loader
 
-using StaticTools: calloc, free, @symbolcall, @c_str, executable_path!, parent_directory!
+using StaticTools: StaticTools, calloc, free, fflush, fwrite, strlen, dlerror, dladdr, @symbolcall, @c_str, executable_path!, parent_directory!
 
 const RTLD_NOW = Int32(2)
 const S_HANDLES, S_SYMBOLS, S_DIRECTORY, S_LBT = 1, 2, 3, 4 # (S_LBT: whether libblastrampoline has been told what to forward to) # the handles of the libraries, the functions that were found, the folder of the program (a C string; 1 if not known)
@@ -38,15 +38,9 @@ const S_HANDLES, S_SYMBOLS, S_DIRECTORY, S_LBT = 1, 2, 3, 4 # (S_LBT: whether li
 @inline st(p::UInt, i::Int, v::UInt) = unsafe_store!(Ptr{UInt}(p), v, i + 1)
 @inline byte(p::UInt, i::Int) = unsafe_load(Ptr{UInt8}(p), i + 1)
 
-@inline function cstring_length(p::UInt)
-    n = 0
-    while byte(p, n) != 0x00
-        n += 1
-    end
-    return n
-end
+@inline cstring_length(p::UInt) = strlen(Ptr{UInt8}(p))
 
-@inline write_text(p::UInt) = @symbolcall write(Int32(2)::Int32, Ptr{UInt8}(p)::Ptr{UInt8}, cstring_length(p)::Int)::Int
+@inline write_text(p::UInt) = fwrite(Int32(2), Ptr{UInt8}(p), cstring_length(p))
 
 # say what is wrong, on the standard error, and stop
 @noinline function fail(what::UInt, path::UInt)
@@ -60,14 +54,13 @@ end
         write_text(path)
         write_text(UInt(pointer(nl)))
         # (what the system's loader says of it: which library that it needs it did not find, a symbol that is missing)
-        reason = UInt(@symbolcall dlerror()::Ptr{UInt8})
+        reason = UInt(dlerror())
         if reason != 0
             write_text(reason)
             write_text(UInt(pointer(nl)))
         end
     end
-    @symbolcall exit(Int32(1)::Int32)::Int32
-    return
+    StaticTools.exit(1) # (`Union{}`: the code that follows a call of this is not made)
 end
 
 include("out_of_memory.jl") # (the same as the heap has)
@@ -78,7 +71,7 @@ include("out_of_memory.jl") # (the same as the heap has)
 @noinline function image_path(buffer::UInt, cap::Int)
     info = UInt(calloc(4, 8)) # (`Dl_info`: the file name, ...)
     info == 0 && out_of_memory()
-    ok = @symbolcall dladdr(Ptr{Cvoid}(table())::Ptr{Cvoid}, Ptr{Cvoid}(info)::Ptr{Cvoid})::Int32
+    ok = dladdr(Ptr{Cvoid}(table()), Ptr{Cvoid}(info))
     fname = ld(info, 0)
     free(Ptr{UInt8}(info))
     (ok == 0 || fname == 0 || byte(fname, 0) != UInt8('/')) && return 0

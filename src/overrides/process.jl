@@ -227,33 +227,33 @@ end
 
 # the descriptor `fd` is made to be a copy of the descriptor `from` (after `saved[fd + 1]` is what it was)
 function windows_dup_onto!(saved::Vector{Int32}, from::Int32, fd::Int)
-    saved[fd + 1] < 0 && (saved[fd + 1] = @symbolcall _dup(Int32(fd)::Int32)::Int32)
-    @symbolcall _dup2(from::Int32, Int32(fd)::Int32)::Int32
+    saved[fd + 1] < 0 && (saved[fd + 1] = dup(Int32(fd)))
+    dup2(from, Int32(fd))
     return nothing
 end
 
 # the descriptor `fd` is made to be what `handle` is (after `saved[fd + 1]` is what it was)
 function windows_redirect!(saved::Vector{Int32}, fd::Int, handle)
-    saved[fd + 1] < 0 && (saved[fd + 1] = @symbolcall _dup(Int32(fd)::Int32)::Int32)
+    saved[fd + 1] < 0 && (saved[fd + 1] = dup(Int32(fd)))
     from = Int32(-1)
     if handle isa Base.FileRedirect
         from = windows_redirect_open(handle.filename, windows_redirect_flags(fd, handle.append))
     elseif handle isa Base.DevNull
         from = windows_redirect_open("NUL", windows_redirect_flags(fd, true))
     elseif handle isa StaticIO{:stdin}
-        @symbolcall _dup2(Int32(0)::Int32, Int32(fd)::Int32)::Int32
+        dup2(Int32(0), Int32(fd))
     elseif handle isa StaticIO{:stdout}
-        @symbolcall _dup2(Int32(1)::Int32, Int32(fd)::Int32)::Int32
+        dup2(Int32(1), Int32(fd))
     elseif handle isa StaticIO{:stderr}
-        @symbolcall _dup2(Int32(2)::Int32, Int32(fd)::Int32)::Int32
+        dup2(Int32(2), Int32(fd))
     elseif handle isa Base.RawFD
-        @symbolcall _dup2(rawfd_int(handle)::Int32, Int32(fd)::Int32)::Int32
+        dup2(rawfd_int(handle), Int32(fd))
     else
         error("a redirect of a command to a stream that is not a file, `devnull`, `stdin`, `stdout` or `stderr` is not supported in a compiled program")
     end
     if from >= 0
-        @symbolcall _dup2(from::Int32, Int32(fd)::Int32)::Int32
-        @symbolcall _close(from::Int32)::Int32
+        dup2(from, Int32(fd))
+        fclose(from)
     end
     return nothing
 end
@@ -261,7 +261,7 @@ end
 function windows_spawn_and_wait(cmds::Base.AbstractCmd, capture::Bool)
     cmd, redirect_fds, redirect_handles = spawn_parts(cmds)
     isempty(cmd.exec) && throw(ArgumentError("cannot spawn an empty command"))
-    @symbolcall fflush(Ptr{UInt8}(0)::Ptr{UInt8})::Int32 # (what the program has written is out before what the other writes)
+    fflush() # (what the program has written is out before what the other writes)
     exec = cmd.exec
     file = wide_cstring(exec[1])
     wargs = Vector{Vector{UInt16}}(undef, length(exec))
@@ -314,25 +314,25 @@ function windows_spawn_and_wait(cmds::Base.AbstractCmd, capture::Bool)
         # what the program has for its standard streams, as it was
         for fd in 0:2
             if saved[fd + 1] >= 0
-                @symbolcall _dup2(saved[fd + 1]::Int32, Int32(fd)::Int32)::Int32
-                @symbolcall _close(saved[fd + 1]::Int32)::Int32
+                dup2(saved[fd + 1], Int32(fd))
+                fclose(saved[fd + 1])
             end
         end
         isempty(cmd.dir) || win_chdir(previous)
         if pipefds[2] >= 0
-            @symbolcall _close(pipefds[2]::Int32)::Int32 # (so that the end of what it writes is the end of the file)
+            fclose(pipefds[2]) # (so that the end of what it writes is the end of the file)
             pipefds[2] = Int32(-1)
         end
-        (handle <= 0 && pipefds[1] >= 0) && @symbolcall _close(pipefds[1]::Int32)::Int32 # (it was not started)
+        (handle <= 0 && pipefds[1] >= 0) && fclose(pipefds[1]) # (it was not started)
     end
     if capture
         buf = Vector{UInt8}(undef, 4096)
         while true
-            n = GC.@preserve buf @symbolcall _read(pipefds[1]::Int32, pointer(buf)::Ptr{UInt8}, UInt32(4096)::UInt32)::Int32
+            n = GC.@preserve buf fread!(pointer(buf), pipefds[1], 4096)
             n <= 0 && break
             append!(out, view(buf, 1:Int(n)))
         end
-        @symbolcall _close(pipefds[1]::Int32)::Int32
+        fclose(pipefds[1])
     end
     status = Int32[0]
     r = GC.@preserve status @symbolcall _cwait(pointer(status)::Ptr{Int32}, handle::Int, Int32(0)::Int32)::Int

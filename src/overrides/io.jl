@@ -78,8 +78,8 @@ stream_has_color(fd::Int32) = false # (what the Julia that compiles says: it doe
 @override function stream_has_color(fd::Int32)
     program_system() isa WebAssembly && return false
     isempty(get(ENV, "NO_COLOR", "")) || return false
-    tty = program_system() isa Windows ? win_isatty(fd) : (@symbolcall isatty(fd::Int32)::Int32)
-    tty == 0 && return false
+    tty = program_system() isa Windows ? win_isatty(fd) != 0 : isatty(fd)
+    tty || return false
     return program_system() isa Windows || get(ENV, "TERM", "") != "dumb" # (`TERM` is not set on Windows, whose terminals take the codes)
 end
 
@@ -105,7 +105,7 @@ function Base.write(io::LibcStream, x::UInt8)
 end
 
 function Base.flush(io::LibcStream)
-    status = @symbolcall fflush(filepointer(io)::Ptr{FILE})::Int32
+    status = fflush(filepointer(io))
     status == 0 || write_error()
     return nothing
 end
@@ -122,7 +122,7 @@ function Base.eof(io::LibcStream)
     fp = filepointer(io)
     c = getc(fp)
     c < 0 && return true
-    @symbolcall ungetc(c::Int32, fp::Ptr{FILE})::Int32
+    ungetc(c, fp)
     return false
 end
 
@@ -131,7 +131,7 @@ function Base.peek(io::LibcStream, ::Type{UInt8})
     fp = filepointer(io)
     c = getc(fp)
     c < 0 && throw(EOFError())
-    @symbolcall ungetc(c::Int32, fp::Ptr{FILE})::Int32
+    ungetc(c, fp)
     return UInt8(c)
 end
 
@@ -239,9 +239,9 @@ Base.skip(f::StaticFile, n::Integer) = (file_seek(filepointer(f), Int64(n), SEEK
 # `truncate(file, n)`: the file is made `n` bytes long (what is buffered is written first, and the position stays where it was)
 function Base.truncate(f::StaticFile, n::Integer)
     fp = filepointer(f)
-    @symbolcall fflush(fp::Ptr{FILE})::Int32
-    fd = program_system() isa Windows ? (@symbolcall _fileno(fp::Ptr{FILE})::Int32) : (@symbolcall fileno(fp::Ptr{FILE})::Int32)
-    status = program_system() isa Windows ? Cint(@symbolcall _chsize_s(fd::Int32, Int64(n)::Int64)::Int32) : Cint(@symbolcall ftruncate(fd::Int32, Int64(n)::Int64)::Int32)
+    fflush(fp)
+    fd = fileno(fp)
+    status = Cint(ftruncate(fd, n))
     status == 0 || throw(SystemError("truncate", Int(unsafe_load(errno_pointer()))))
     return f
 end

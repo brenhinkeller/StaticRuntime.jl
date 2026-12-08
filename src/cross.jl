@@ -245,13 +245,6 @@ function with_default_sysroot(target::Target)
     return with_static(target, StaticCompiler.StaticTarget(target.static; toolchain = tc))
 end
 
-# The arguments of `StaticCompiler.compile_executable` with the function as the list of functions that it is: it makes that list of the function itself, in a way that is compiled again for each function (`vect` and
-# `vcat` of its type), and a list of `Tuple`s is not
-function function_list(@nospecialize(args), kw)
-    (args[1] isa Function && !haskey(kw, :also_expose)) || return args
-    return (Tuple[(args[1], args[2])], args[3:end]...)
-end
-
 # the program for the target, linked: StaticCompiler's `compile_executable` with the hooks of the target (see `target_hooks`), the flags of the link that the toolchain takes, and what is linked with it and what follows
 # (the same for the host's own target and for another, which differ in the target and its toolchain)
 function make_executable(@nospecialize(args...); target::Target, small::Bool = false, cflags = ``, output::Symbol = :executable, kwargs...)
@@ -267,7 +260,7 @@ function make_executable(@nospecialize(args...); target::Target, small::Bool = f
     try
         kw = merge(target_hooks(target), executable_kwargs(args, NamedTuple(kwargs), target))
         exe = try
-            StaticCompiler.compile_executable(function_list(args, kw)...; kw..., target = target.static, cflags = `$(link_flags(target, small)) $cflags $objects`)
+            StaticCompiler.compile_executable(args...; kw..., target = target.static, cflags = `$(link_flags(target, small)) $cflags $objects`)
         catch err
             link_failed(target, err)
             rethrow()
