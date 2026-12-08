@@ -52,7 +52,27 @@ mutable struct NoMethodFor; name::String; NoMethodFor(name::String) = new(name);
     err = tempname()
     p = run(ignorestatus(pipeline(`$exe`; stderr = err, stdout = err)))
     @test p.exitcode != 0
-    @test occursin("no method matching `NoMethodFor`", read(err, String)) && !occursin("add_dispatch_candidates", read(err, String))
+    msg = read(err, String)
+    @test occursin("no method matching `NoMethodFor`", msg) && !occursin("add_dispatch_candidates", msg)
+    # and where: the function and the line of the call, and a way that it is reached from the entry point
+    @test occursin(r"\(in rt_calls_constructor, at [^:]+:\d+ in `rt_calls_constructor`\)", msg)
+    @test occursin("reachable through rt_no_method -> rt_calls_constructor", msg)
+end
+
+# What a `convert` that has no method was asked for (the type, which is a constant of the call) is said, and where the call is
+@testset "A call with no method says where it is, and the types that are known" begin
+    @eval @noinline rt_converts(x) = convert(Int8, x)
+    @eval @noinline rt_converts_via(x) = rt_converts(x)
+    @eval rt_no_convert(argc::Int, argv::Ptr{Ptr{UInt8}}) = (rt_converts_via(time_ns() >> 63 == 0 ? "s" : 5); 0)
+    exe = compile_executable(rt_no_convert, (Int, Ptr{Ptr{UInt8}}), mktempdir(), "rt_no_convert")
+    err = tempname()
+    p = run(ignorestatus(pipeline(`$exe`; stderr = err, stdout = err)))
+    msg = read(err, String)
+    @test p.exitcode != 0
+    @test occursin("no method matching `convert(::Type{Int8}, ::?)`", msg)
+    @test occursin(r"\(in rt_converts, at [^:]+:\d+ in `rt_converts`\)", msg)
+    @test occursin("reachable through rt_no_convert -> rt_converts_via -> rt_converts", msg)
+    @test !occursin("add_dispatch_candidates", msg)
 end
 
 

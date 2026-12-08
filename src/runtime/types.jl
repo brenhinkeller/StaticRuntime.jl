@@ -40,6 +40,17 @@ end
 # replaced by null. Only in what is stored for that call: LLVM uses one frame for several calls, whose arguments are
 # needed (a `<:` whose type was made null stopped the program when it came to it).
 
+# the place of the frame that a pointer into it is (0 for the frame itself, which is where the function is; the arguments follow), or `nothing` where it is not known
+function frame_slot(ptr, frame)
+    ptr == frame && return 0
+    ptr isa LLVM.GetElementPtrInst || return nothing
+    index = last(LLVM.operands(ptr))
+    index isa LLVM.ConstantInt || return nothing
+    # (a place by bytes, `getelementptr inbounds i8, ptr %frame, i64 16`, is the place that is 16 / 8 on; by pointers, the index is the place)
+    bytes = attempt(() -> (t = LLVM.LLVMType(LLVM.API.LLVMGetGEPSourceElementType(ptr)); t isa LLVM.IntegerType && LLVM.width(t) == 8), false)
+    return bytes ? convert(Int, index) ÷ 8 : convert(Int, index)
+end
+
 # the stores into `frame` of the arguments of `call`: those before it, back to the previous call that is given the frame,
 # in its block and the blocks that are the only way into it
 function argument_stores(call::LLVM.CallInst, frame)
@@ -71,41 +82,59 @@ function null_methoderror_arguments!(mod::LLVM.Module)
     haskey(fns, "jl_f_throw_methoderror") || return false
     changed = false
     ptrT = LLVM.PointerType()
+    callers = callers_of(mod)
     for use in collect(LLVM.uses(fns["jl_f_throw_methoderror"]))
         call = LLVM.user(use)
         call isa LLVM.CallInst || continue
         frame = LLVM.operands(call)[2]
         name = nothing # of the function that had no method, which is the first of the arguments
         callee_is_type = false # (a call of a type: a constructor)
+        argument_types = Dict{Int,String}() # of the arguments that are constants (types, mostly: the type that `convert` was asked for), by place
+        slots = 0 # the number of places of the frame that are written, which are the function and its arguments
         for user in argument_stores(call, frame)
             value = LLVM.operands(user)[1]
+            slot = frame_slot(LLVM.operands(user)[2], frame)
+            slot === nothing || (slots = max(slots, slot + 1))
             first_argument = LLVM.operands(user)[2] == frame
             addr = nothing
+            nullable = true # (the address in the code is replaced by null, below)
             if value isa LLVM.ConstantExpr && isinttoptr(value)
                 addr = constant_address(value)
             elseif value isa LLVM.GlobalVariable && startswith(LLVM.name(value), "static_type_")
                 # (a type that is called, `Foo(x, y)`, is a global that is named by its address)
                 addr = tryparse(UInt, LLVM.name(value)[13:end]; base = 16)
             else
-                continue
+                # (a type with a small tag is loaded from a table, which is not an address to take away: it is only read for its name)
+                addr = small_type_address(value)
+                addr === nothing && continue
+                nullable = false
             end
             if first_argument && addr !== nothing
                 r = callee_text_at(UInt(addr))
                 r === nothing || ((name, callee_is_type) = r)
+            elseif slot !== nothing && slot >= 1 && addr !== nothing
+                r = callee_text_at(UInt(addr))
+                r === nothing || (argument_types[slot] = r[2] ? string("::Type{", r[1], "}") : string("::typeof(", r[1], ")"))
             end
-            LLVM.operands(user)[1] = LLVM.null(ptrT)
-            changed = true
+            if nullable
+                LLVM.operands(user)[1] = LLVM.null(ptrT)
+                changed = true
+            end
         end
         # say which call it was: where the types that were split on were the ones that are registered, it is what an
         # object of another type reaches (see `dispatch.jl`)
-        what = (name === nothing) ? "a call" : "`$name`"
+        # (with the types of the arguments that are known, and `::?` for the others: `convert(::Type{Int8}, ::?)`)
+        what = if isempty(argument_types)
+            name === nothing ? "a call" : "`$name`"
+        else
+            string("`", name === nothing ? "?" : name, "(", join((get(argument_types, i, "::?") for i in 1:slots-1), ", "), ")`")
+        end
         msg = if callee_is_type
-            # (a type that is called, `Foo(x, y)`: no constructor of it has a method for what the call is given. That is a `MethodError` in Julia too, for
-            # arguments of those types: it is not that a type of the program is not known)
             "MethodError: no method matching $what with the given argument types: no constructor of it takes them."
         else
-            "MethodError: no method matching $what with the given argument types.\n This may be due to a type that the program was not found to make when compiling: `add_dispatch_candidates!(T)` adds one."
+            "MethodError: no method matching $what with the given argument types."
         end
+        msg = string(msg, located_at(call, callers))
         @dispose builder = LLVM.IRBuilder() begin
             LLVM.position!(builder, LLVM.before(call))
             abort_message!(builder, mod, msg)
@@ -115,11 +144,31 @@ function null_methoderror_arguments!(mod::LLVM.Module)
     return changed
 end
 
+# Where the call `call` is, as text for the message of an error that stops the program: the function and the lines of Julia code (the call, and what it is inlined into, from the debug information, which is there until
+# the program is accepted: see `strip` in `link_runtime!`), and a way that the function is reached from the entry point (the shortest chain of calls in the program: there can be other ways, and the program does not
+# keep what called what when it runs, so this is the one that the code has, not the one that it took). `callers` is `callers_of(mod)`, made once for the module
+function located_at(call::LLVM.CallInst, callers::Dict{String,Vector{String}})
+    frames = debug_frames(call)
+    at = isempty(frames) ? "" : string(", at ", join(first(frames, 3), ", inlined into "))
+    text = string(" (in ", function_of(call), at, ")")
+    path = path_to_entry(callers, LLVM.name(LLVM.parent(LLVM.parent(call))); limit = 8)
+    length(path) > 1 && (text = string(text, "\n    reachable through ", join(readable_name.(path), " -> ")))
+    return text
+end
+
 # The errors that the runtime reports by stopping (`ABORTING_RUNTIME_FUNCTIONS`, one message for all) say where they are: the
 # function and the lines of Julia code that the call is in (the debug information is there until the program is accepted: see
 # `strip` in `link_runtime!`), and what the call knows: the type that a type assertion wanted. `x::String` of a `nothing` is
 # `TypeError: in typeassert, expected String (in f, at file.jl:12 in `f`)`.
 const LOCATED_ABORTS = ("ijl_type_error", "ijl_bounds_error_int", "ijl_bounds_error_unboxed_int", "ijl_bounds_error", "ijl_undefined_var_error", "ijl_has_no_field_error")
+
+# the address of a type that has a small tag (`String`, `Int64`, `Symbol`): the code reads it from the table of those, by the number of its tag, which is what the load `v` is (or `nothing`)
+function small_type_address(v)
+    v isa LLVM.LoadInst || return nothing
+    m = match(r"@jl_small_typeof, i64 (\d+)\)", string(LLVM.operands(v)[1]))
+    m === nothing && return nothing
+    return UInt(unsafe_load(cglobal(:jl_small_typeof, Ptr{Ptr{Cvoid}}), parse(Int, m[1]) ÷ 8 + 1))
+end
 
 # the type or the function that the operand `v` of a call is, as text (it is a constant: the address of the object, or a global that is named by it)
 function constant_object_text(v)
@@ -130,9 +179,7 @@ function constant_object_text(v)
         a = constant_address(v)
         a === nothing || (addr = UInt(a))
     elseif v isa LLVM.LoadInst
-        # (a type that has a small tag, `String`, `Int64`, `Symbol`: the code reads it from the table of those, by the number of its tag)
-        m = match(r"@jl_small_typeof, i64 (\d+)\)", string(LLVM.operands(v)[1]))
-        m === nothing || (addr = UInt(unsafe_load(cglobal(:jl_small_typeof, Ptr{Ptr{Cvoid}}), parse(Int, m[1]) ÷ 8 + 1)))
+        addr = small_type_address(v)
     end
     (addr === nothing || addr == 0) && return nothing
     return function_name_at(addr)
@@ -142,6 +189,7 @@ function locate_runtime_errors!(mod::LLVM.Module)
     fns = LLVM.functions(mod)
     generic = Dict(ABORTING_RUNTIME_FUNCTIONS)
     changed = false
+    callers = callers_of(mod)
     for fname in LOCATED_ABORTS
         haskey(fns, fname) || continue
         for use in collect(LLVM.uses(fns[fname]))
@@ -154,9 +202,7 @@ function locate_runtime_errors!(mod::LLVM.Module)
                 expected = constant_object_text(ops[2])
                 text = string("TypeError: in ", what === nothing || isempty(what) ? "a type assertion" : what, expected === nothing ? "" : string(", expected ", expected))
             end
-            frames = debug_frames(call)
-            at = isempty(frames) ? "" : string(", at ", join(first(frames, 3), ", inlined into "))
-            msg = string(text, " (in ", function_of(call), at, ")")
+            msg = string(text, located_at(call, callers))
             @dispose builder = LLVM.IRBuilder() begin
                 LLVM.position!(builder, LLVM.before(call))
                 abort_message!(builder, mod, msg)
