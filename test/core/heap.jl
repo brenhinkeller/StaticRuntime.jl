@@ -467,3 +467,17 @@ end
     code = only(code_typed(() -> H.unknown_stack_base(), Tuple{}; optimize = true))[1]
     @test any(x -> x isa Expr && x.head in (:invoke, :call), code.code)
 end
+
+# The heap is compiled once, on the host, and linked into the programs for any system (`link_heap!`), so what it calls has to be what every system has: `write` (as the standard error is
+# written to by `out_of_memory`), not `_write`, which is the name that StaticTools' `fwrite` of a descriptor gives on a Windows host, and which a program for Linux or WebAssembly does not have (its link failed:
+# `undefined symbol: _write`, from a Windows host)
+@testset "The code of the heap does not call what only the host has" begin
+    StaticRuntime.StaticCompiler.GPUCompiler.JuliaContext() do _
+        for gc in (false, true)
+            ir = StaticRuntime.Runtime.heap_ir(gc)
+            called = Set(m.captures[1] for m in eachmatch(r"call [^@\n]*@(\w+)", ir))
+            @test "write" in called
+            @test isdisjoint(called, ("_write", "_read", "_close", "_dup", "_dup2", "_pipe", "_isatty", "_fileno", "_chsize_s", "_getpid"))
+        end
+    end
+end

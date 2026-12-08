@@ -7,7 +7,7 @@
 # `Union` of two `Schur` types, as it does in Julia.
 #
 # The rest, and nearly all of this file, is BLAS and LAPACK written in Julia. Its sections (each starts with `## `):
-#   shared helpers (checks of arguments, scaling); level 1; level 2; the product of matrices; triangular solves and products; LU and Cholesky; eigenproblems of symmetric, Hermitian and tridiagonal
+#   shared helpers (checks of arguments, scaling); level 1; level 2; the product of matrices; triangular solves and products; LU and Cholesky; Bunch-Kaufman; eigenproblems of symmetric, Hermitian and tridiagonal
 #   matrices; Householder reflectors and QR; the SVD; eigenproblems of other matrices; others; the functions with no replacement, and `__init__`, which registers the replacements.
 # A replacement of `f!` is `static_f!`, with the arguments and the results of the library's, and it checks them as the library does.
 module StaticRuntimeLinearAlgebraExt
@@ -1098,6 +1098,317 @@ function static_potrs!(uplo::AbstractChar, A::AbstractMatrix, B::AbstractVecOrMa
         end
     end
     return B
+end
+
+## The Bunch-Kaufman factorization of a symmetric matrix (`sytrf!`, `sytrs!`, `sytri!`)
+
+# `A = U D U^T` or `L D L^T` of the triangle `uplo`, where `D` is made of blocks of 1 by 1 and 2 by 2 on the diagonal, with the rows and columns exchanged as `ipiv` says: LAPACK's `sytf2`, the algorithm of Bunch and Kaufman
+# with the choice of the pivot that bounds the growth of the entries (`alpha = (1 + sqrt(17)) / 8`), a column at a time. The matrix is symmetric, not Hermitian, for a complex type (`hetrf!` has no replacement). The
+# size of an entry of a complex number is `abs1`, as in the library. For a block of 1 by 1 at `k`, `ipiv[k]` is the row that `k` was exchanged with, and for one of 2 by 2 at `k-1, k` (upper) or `k, k+1` (lower)
+# both are minus the row that the second was exchanged with. `info` is greater than zero where `D[info, info]` is exactly zero (the matrix is singular; the factorization is made all the same)
+function first_max_abs1(A::AbstractMatrix, rows, col::Int)
+    best, at = -one(real(eltype(A))), first(rows)
+    for i in rows
+        v = abs1(A[i, col])
+        if v > best
+            best, at = v, i
+        end
+    end
+    return at
+end
+function first_max_abs1_row(A::AbstractMatrix, row::Int, cols)
+    best, at = -one(real(eltype(A))), first(cols)
+    for j in cols
+        v = abs1(A[row, j])
+        if v > best
+            best, at = v, j
+        end
+    end
+    return at
+end
+function sytf2!(upper::Bool, A::AbstractMatrix{T}, ipiv::AbstractVector{BlasInt}) where {T}
+    n = size(A, 1)
+    R = real(T)
+    alpha = (one(R) + sqrt(R(17))) / 8
+    info = 0
+    k = upper ? n : 1
+    while upper ? k >= 1 : k <= n
+        kstep = 1
+        kp = k
+        absakk = abs1(A[k, k])
+        imax, colmax = k, zero(R)
+        if upper ? k > 1 : k < n
+            imax = upper ? first_max_abs1(A, 1:k-1, k) : first_max_abs1(A, k+1:n, k)
+            colmax = abs1(A[imax, k])
+        end
+        if iszero(max(absakk, colmax)) || isnan(absakk)
+            info == 0 && (info = k) # (a column of zeros: nothing to do for it)
+        else
+            if absakk < alpha * colmax
+                # the largest entry of the row `imax` outside the diagonal (of the part of it that is stored, and of the column `imax`)
+                if upper
+                    jmax = first_max_abs1_row(A, imax, imax+1:k)
+                    rowmax = abs1(A[imax, jmax])
+                    if imax > 1
+                        rowmax = max(rowmax, abs1(A[first_max_abs1(A, 1:imax-1, imax), imax]))
+                    end
+                else
+                    jmax = first_max_abs1_row(A, imax, k:imax-1)
+                    rowmax = abs1(A[imax, jmax])
+                    if imax < n
+                        rowmax = max(rowmax, abs1(A[first_max_abs1(A, imax+1:n, imax), imax]))
+                    end
+                end
+                if absakk >= alpha * colmax * (colmax / rowmax)
+                    kp = k
+                elseif abs1(A[imax, imax]) >= alpha * rowmax
+                    kp = imax
+                else
+                    kp = imax
+                    kstep = 2
+                end
+            end
+            kk = upper ? k - kstep + 1 : k + kstep - 1
+            if kp != kk
+                # (rows and columns `kk` and `kp`, of the triangle that is stored)
+                if upper
+                    for i in 1:kp-1
+                        A[i, kk], A[i, kp] = A[i, kp], A[i, kk]
+                    end
+                    for j in kp+1:kk-1
+                        A[j, kk], A[kp, j] = A[kp, j], A[j, kk]
+                    end
+                else
+                    for i in kp+1:n
+                        A[i, kk], A[i, kp] = A[i, kp], A[i, kk]
+                    end
+                    for j in 1:kp-kk-1
+                        A[kk+j, kk], A[kp, kk+j] = A[kp, kk+j], A[kk+j, kk]
+                    end
+                end
+                A[kk, kk], A[kp, kp] = A[kp, kp], A[kk, kk]
+                if kstep == 2
+                    if upper
+                        A[k-1, k], A[kp, k] = A[kp, k], A[k-1, k]
+                    else
+                        A[k+1, k], A[kp, k] = A[kp, k], A[k+1, k]
+                    end
+                end
+            end
+            # the part of the matrix that is left, made of what is taken out with the column or the two columns of this step
+            if kstep == 1
+                r = one(T) / A[k, k]
+                if upper
+                    for j in 1:k-1
+                        t = r * A[j, k]
+                        for i in 1:j
+                            A[i, j] -= A[i, k] * t
+                        end
+                    end
+                    for i in 1:k-1
+                        A[i, k] *= r
+                    end
+                elseif k < n
+                    for j in k+1:n
+                        t = r * A[j, k]
+                        for i in j:n
+                            A[i, j] -= A[i, k] * t
+                        end
+                    end
+                    for i in k+1:n
+                        A[i, k] *= r
+                    end
+                end
+            elseif upper
+                if k > 2
+                    d12 = A[k-1, k]
+                    d22 = A[k-1, k-1] / d12
+                    d11 = A[k, k] / d12
+                    d12 = (one(T) / (d11 * d22 - one(T))) / d12
+                    for j in k-2:-1:1
+                        wkm1 = d12 * (d11 * A[j, k-1] - A[j, k])
+                        wk = d12 * (d22 * A[j, k] - A[j, k-1])
+                        for i in j:-1:1
+                            A[i, j] -= A[i, k] * wk + A[i, k-1] * wkm1
+                        end
+                        A[j, k] = wk
+                        A[j, k-1] = wkm1
+                    end
+                end
+            elseif k < n - 1
+                d21 = A[k+1, k]
+                d11 = A[k+1, k+1] / d21
+                d22 = A[k, k] / d21
+                d21 = (one(T) / (d11 * d22 - one(T))) / d21
+                for j in k+2:n
+                    wk = d21 * (d11 * A[j, k] - A[j, k+1])
+                    wkp1 = d21 * (d22 * A[j, k+1] - A[j, k])
+                    for i in j:n
+                        A[i, j] -= A[i, k] * wk + A[i, k+1] * wkp1
+                    end
+                    A[j, k] = wk
+                    A[j, k+1] = wkp1
+                end
+            end
+        end
+        if kstep == 1
+            ipiv[k] = kp
+        else
+            ipiv[k] = -kp
+            ipiv[upper ? k - 1 : k + 1] = -kp
+        end
+        k += upper ? -kstep : kstep
+    end
+    return info
+end
+function static_sytrf!(uplo::AbstractChar, A::AbstractMatrix{T}, ipiv::AbstractVector{BlasInt}) where {T<:BlasFloat}
+    chkuplo(uplo)
+    chkstride1(A)
+    n = checksquare(A)
+    check_size("the length of ipiv", length(ipiv), n)
+    info = sytf2!(uplo == 'U', A, ipiv)
+    return A, ipiv, convert(BlasInt, info)
+end
+static_sytrf!(uplo::AbstractChar, A::AbstractMatrix{<:BlasFloat}) = static_sytrf!(uplo, A, Vector{BlasInt}(undef, size(A, 1)))
+# `A X = B` with the factors: `D` is solved with, and the rows exchanged as `ipiv` says, with a part of the matrix `U` or `L` before and after (LAPACK's `sytrs`)
+function static_sytrs!(uplo::AbstractChar, A::AbstractMatrix{T}, ipiv::AbstractVector{BlasInt}, B::AbstractVecOrMat{T}) where {T<:BlasFloat}
+    chkuplo(uplo)
+    chkstride1(A, B)
+    n = checksquare(A)
+    check_size("the number of rows of B", size(B, 1), n)
+    check_size("the length of ipiv", length(ipiv), n)
+    Bm = as_matrix(B)
+    nrhs = size(Bm, 2)
+    one_ = one(T)
+    swaprows!(i, j) = i == j || for c in 1:nrhs
+        Bm[i, c], Bm[j, c] = Bm[j, c], Bm[i, c]
+    end
+    # (the block of 2 by 2 on the diagonal, solved with: `[akm1 ak]` is scaled by its off-diagonal entry)
+    function solve_block!(r1, r2, a11, a22, a12)
+        akm1, ak = a11 / a12, a22 / a12
+        denom = akm1 * ak - one_
+        for c in 1:nrhs
+            bkm1, bk = Bm[r1, c] / a12, Bm[r2, c] / a12
+            Bm[r1, c] = (ak * bkm1 - bk) / denom
+            Bm[r2, c] = (akm1 * bk - bkm1) / denom
+        end
+    end
+    if uplo == 'U'
+        k = n
+        while k >= 1 # (`U D`: the columns from the last)
+            if ipiv[k] > 0
+                swaprows!(k, Int(ipiv[k]))
+                for c in 1:nrhs, i in 1:k-1
+                    Bm[i, c] -= A[i, k] * Bm[k, c]
+                end
+                for c in 1:nrhs
+                    Bm[k, c] /= A[k, k]
+                end
+                k -= 1
+            else
+                swaprows!(k - 1, -Int(ipiv[k]))
+                for c in 1:nrhs, i in 1:k-2
+                    Bm[i, c] -= A[i, k] * Bm[k, c] + A[i, k-1] * Bm[k-1, c]
+                end
+                solve_block!(k - 1, k, A[k-1, k-1], A[k, k], A[k-1, k])
+                k -= 2
+            end
+        end
+        k = 1
+        while k <= n # (`U'`: from the first)
+            if ipiv[k] > 0
+                for c in 1:nrhs
+                    t = Bm[k, c]
+                    for i in 1:k-1
+                        t -= A[i, k] * Bm[i, c]
+                    end
+                    Bm[k, c] = t
+                end
+                swaprows!(k, Int(ipiv[k]))
+                k += 1
+            else
+                for c in 1:nrhs
+                    t, u = Bm[k, c], Bm[k+1, c]
+                    for i in 1:k-1
+                        t -= A[i, k] * Bm[i, c]
+                        u -= A[i, k+1] * Bm[i, c]
+                    end
+                    Bm[k, c], Bm[k+1, c] = t, u
+                end
+                swaprows!(k, -Int(ipiv[k]))
+                k += 2
+            end
+        end
+    else
+        k = 1
+        while k <= n # (`L D`)
+            if ipiv[k] > 0
+                swaprows!(k, Int(ipiv[k]))
+                for c in 1:nrhs, i in k+1:n
+                    Bm[i, c] -= A[i, k] * Bm[k, c]
+                end
+                for c in 1:nrhs
+                    Bm[k, c] /= A[k, k]
+                end
+                k += 1
+            else
+                swaprows!(k + 1, -Int(ipiv[k]))
+                for c in 1:nrhs, i in k+2:n
+                    Bm[i, c] -= A[i, k] * Bm[k, c] + A[i, k+1] * Bm[k+1, c]
+                end
+                solve_block!(k, k + 1, A[k, k], A[k+1, k+1], A[k+1, k])
+                k += 2
+            end
+        end
+        k = n
+        while k >= 1 # (`L'`)
+            if ipiv[k] > 0
+                for c in 1:nrhs
+                    t = Bm[k, c]
+                    for i in k+1:n
+                        t -= A[i, k] * Bm[i, c]
+                    end
+                    Bm[k, c] = t
+                end
+                swaprows!(k, Int(ipiv[k]))
+                k -= 1
+            else
+                for c in 1:nrhs
+                    t, u = Bm[k, c], Bm[k-1, c]
+                    for i in k+1:n
+                        t -= A[i, k] * Bm[i, c]
+                        u -= A[i, k-1] * Bm[i, c]
+                    end
+                    Bm[k, c], Bm[k-1, c] = t, u
+                end
+                swaprows!(k, -Int(ipiv[k]))
+                k -= 2
+            end
+        end
+    end
+    return B
+end
+# the inverse, in the triangle `uplo` of `A` (the other is not changed): the factors solve for the columns of the identity. It is singular where a block of 1 by 1 of `D` is zero, or a block of 2 by 2 has no inverse
+function static_sytri!(uplo::AbstractChar, A::AbstractMatrix{T}, ipiv::AbstractVector{BlasInt}) where {T<:BlasFloat}
+    chkuplo(uplo)
+    chkstride1(A)
+    n = checksquare(A)
+    check_size("the length of ipiv", length(ipiv), n)
+    k = 1
+    while k <= n
+        if ipiv[k] > 0
+            iszero(A[k, k]) && throw(LAPACKException(k))
+            k += 1
+        else
+            k += 2
+        end
+    end
+    X = Matrix{T}(I, n, n)
+    static_sytrs!(uplo, A, ipiv, X)
+    for j in 1:n, i in (uplo == 'U' ? (1:j) : (j:n))
+        A[i, j] = X[i, j]
+    end
+    return A
 end
 
 ## Eigenvalue problems of symmetric and Hermitian matrices, and of symmetric tridiagonal ones
@@ -3093,6 +3404,7 @@ function __init__()
                    (LAPACK.geqrf!, static_geqrf!), (LAPACK.orgqr!, static_orgqr!), (LAPACK.geqrt!, static_geqrt!), (LAPACK.gemqrt!, static_gemqrt!), (LAPACK.gesvd!, static_gesvd!), (LAPACK.gesdd!, static_gesdd!),
                    (LAPACK.gebal!, static_gebal!), (LAPACK.gebak!, static_gebak!), (LAPACK.gehrd!, static_gehrd!), (LAPACK.orghr!, static_orghr!), (LAPACK.ormhr!, static_ormhr!), (LAPACK.hseqr!, static_hseqr!),
                    (LAPACK.gees!, static_gees!), (LAPACK.geev!, static_geev!), (LAPACK.geevx!, static_geevx!), (LAPACK.trevc!, static_trevc!), (LAPACK.trexc!, static_trexc!), (LAPACK.trsen!, static_trsen!), (LAPACK.trsyl!, static_trsyl!),
+                   (LAPACK.sytrf!, static_sytrf!), (LAPACK.sytrs!, static_sytrs!), (LAPACK.sytri!, static_sytri!),
                    (LAPACK.gesv!, static_gesv!), (LAPACK.getri!, static_getri!), (LAPACK.getrf!, static_getrf!), (LAPACK.getrs!, static_getrs!), (LAPACK.potrf!, static_potrf!), (LAPACK.potrs!, static_potrs!),
                    (LAPACK.syevr!, static_syevr!), (LAPACK.syev!, static_syev!), (LAPACK.syevd!, static_syevd!), (LAPACK.sygvd!, static_sygvd!), (LAPACK.hetrd!, static_hetrd!), (LAPACK.ormtr!, static_ormtr!), (LAPACK.orgtr!, static_orgtr!),
                    (LAPACK.stev!, static_stev!), (LAPACK.stegr!, static_stegr!), (LAPACK.stebz!, static_stebz!), (LAPACK.stein!, static_stein!),

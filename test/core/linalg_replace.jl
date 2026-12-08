@@ -175,6 +175,45 @@ using Random
         @test LA.static_potrf!('L', copy(N))[2] == LAPACK.potrf!('L', copy(N))[2] == 30
     end
 
+    @testset "Bunch-Kaufman: $T" for T in types
+        symmetric(X) = X + transpose(X) # (symmetric, not Hermitian, for a complex type)
+        tri(M, uplo) = uplo == 'U' ? triu(M) : tril(M)
+        # indefinite matrices (most of them need blocks of 2 by 2), and ones with a zero diagonal, which need them all
+        zerodiag(n) = (X = symmetric(rand(rng, T, n, n)); X[diagind(X)] .= 0; X)
+        for n in (0, 1, 2, 3, 4, 5, 8, 17, 40, 100), uplo in ('U', 'L'), make in (n -> symmetric(rand(rng, T, n, n)), zerodiag, n -> symmetric(rand(rng, T, n, n)) + 3I)
+            A = make(n)
+            F1, F2 = copy(A), copy(A)
+            _, ip1, i1 = LA.static_sytrf!(uplo, F1); _, ip2, i2 = LAPACK.sytrf!(uplo, F2)
+            @test i1 == i2 && ip1 == ip2 && near(tri(F1, uplo), tri(F2, uplo); tol = 1e5)
+            (n == 0 || i1 != 0) && continue # (a matrix that is singular, such as the 1 by 1 matrix of a zero diagonal, is solved with below)
+            # solving with the factors, and the inverse
+            B = rand(rng, T, n, 2)
+            X1, X2 = copy(B), copy(B)
+            LA.static_sytrs!(uplo, F1, ip1, X1); LAPACK.sytrs!(uplo, F2, ip2, X2)
+            @test near(X1, X2; tol = 1e5) && near(A * X1, B; tol = 1e6)
+            v1, v2 = copy(B[:, 1]), copy(B[:, 1])
+            LA.static_sytrs!(uplo, F1, ip1, v1); LAPACK.sytrs!(uplo, F2, ip2, v2)
+            @test near(v1, v2; tol = 1e5)
+            I1, I2 = copy(F1), copy(F2)
+            LA.static_sytri!(uplo, I1, ip1); LAPACK.sytri!(uplo, I2, ip2)
+            @test near(tri(I1, uplo), tri(I2, uplo); tol = 1e6)
+        end
+        # the triangle that is not stored is not changed
+        A = symmetric(rand(rng, T, 6, 6)); F = copy(A); LA.static_sytrf!('U', F); @test tril(F, -1) == tril(A, -1)
+        F = copy(A); LA.static_sytrf!('L', F); @test triu(F, 1) == triu(A, 1)
+        # singular: a column of zeros, as `info` says (and a zero block of `D` is not inverted)
+        S = symmetric(rand(rng, T, 6, 6)); S[:, 3] .= 0; S[3, :] .= 0
+        for uplo in ('U', 'L')
+            _, ip1, i1 = LA.static_sytrf!(uplo, copy(S)); _, _, i2 = LAPACK.sytrf!(uplo, copy(S))
+            @test i1 == i2 > 0
+            @test_throws LAPACKException LA.static_sytri!(uplo, LA.static_sytrf!(uplo, copy(S))[1], ip1)
+        end
+        # what `\`, `inv` and `bunchkaufman` of a symmetric matrix that is not positive definite give
+        A = symmetric(rand(rng, T, 12, 12)); b = rand(rng, T, 12)
+        @test near(Symmetric(A) \ b, A \ b; tol = 1e6)
+        @test near(inv(Symmetric(A)), inv(A); tol = 1e6)
+    end
+
     @testset "Symmetric eigenproblems: $T" for T in types
         R = real(T)
         for n in (0, 1, 2, 3, 5, 12, 40), uplo in ('U', 'L')
@@ -450,6 +489,10 @@ using Random
         @test_throws DimensionMismatch LA.static_potrf!('U', ones(2, 3))
         @test_throws DimensionMismatch LA.static_potrs!('U', A, ones(3))
         @test_throws DimensionMismatch LA.static_getrf!(copy(B), zeros(BlasInt, 2))
+        @test_throws DimensionMismatch LA.static_sytrf!('U', ones(2, 3))
+        @test_throws DimensionMismatch LA.static_sytrf!('U', copy(A), zeros(BlasInt, 3))
+        @test_throws DimensionMismatch LA.static_sytrs!('U', A, zeros(BlasInt, 2), ones(3))
+        @test_throws ArgumentError LA.static_sytrf!('X', copy(A))
         @test_throws DimensionMismatch LA.static_getrs!('N', B, zeros(BlasInt, 3), ones(2))
         @test_throws DimensionMismatch LA.static_ormqr!('L', 'N', B, ones(3), ones(2, 2))
         @test_throws ArgumentError LA.static_potrf!('X', copy(A))

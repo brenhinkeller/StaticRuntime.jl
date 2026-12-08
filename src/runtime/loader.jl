@@ -40,7 +40,7 @@ const S_HANDLES, S_SYMBOLS, S_DIRECTORY, S_LBT = 1, 2, 3, 4 # (S_LBT: whether li
 
 @inline cstring_length(p::UInt) = strlen(Ptr{UInt8}(p))
 
-@inline write_text(p::UInt) = fwrite(Int32(2), Ptr{UInt8}(p), cstring_length(p))
+@inline write_text(p::UInt) = @symbolcall write(Int32(2)::Int32, Ptr{UInt8}(p)::Ptr{UInt8}, UInt(cstring_length(p))::UInt)::Int # (`write`, as in `out_of_memory.jl`: not `fwrite` of a descriptor, which is `_write` on a Windows host)
 
 # say what is wrong, on the standard error, and stop
 @noinline function fail(what::UInt, path::UInt)
