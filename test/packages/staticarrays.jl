@@ -44,4 +44,21 @@ end
             "lu"                 => @opaque(() -> r6(sum(lu(SMatrix{3,3}(1.0, 2, 3, 4, 5, 6, 7, 8, 10)).U))),
         ])
     end
+
+    # The tests above run with the common types registered for dispatch on `Any` (`test/helpers.jl`), which hides a problem that a program that
+    # registers none (the default) has: `SVector(a, b)`, without a size, was `Union{}`. See `ext/StaticRuntimeStaticArraysExt.jl`. This one is run in a
+    # process of its own, where none are registered
+    @testset "Without registered types" begin
+        script = """
+            using StaticRuntime, StaticArrays
+            cases = Function[
+                () -> (a = SVector(1.0, 2.0); println(a[1] + a[2]); 0),
+                () -> (x = 1.0 .+ 0.01 .* sin.(1.0:20.0); a = SVector(sum(x) / length(x), maximum(x)); println(round(a[1] + a[2]; digits = 4)); 0),
+                () -> (a = SVector(1, 2, 3); b = SVector{3}(1.0, 2.0, 3.0); m = SMatrix{2,2}(1.0, 2.0, 3.0, 4.0); println(sum(a) + b[3] + m[2, 2]); 0),
+            ]
+            print(join((string(StaticRuntime.static_status(f)[1]) for f in cases), ","))
+            """
+        out = read(`$(Base.julia_cmd()) --project=$(Base.active_project()) -e $script`, String)
+        @test out == "ok,ok,ok"
+    end
 end
