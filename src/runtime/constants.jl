@@ -19,7 +19,7 @@ function inttoptr_constants(mod::LLVM.Module)
 end
 
 # The `Regex`es that are constants of the code (literals, `r"..."`), and those that are in the objects that the code has as constants (a `Vector` of them, a field of a struct, a value of a `Dict`):
-# for `libraries = :replace`, which makes a program for each (`register_regex!`)
+# for `libraries = :replace`, which makes a program for each (and for the patterns that the `regexes` keyword gives)
 function regex_constants(mod::LLVM.Module)
     found = Regex[]
     seen = Set{UInt}()

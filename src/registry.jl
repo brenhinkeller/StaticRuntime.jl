@@ -1,5 +1,5 @@
 # What is registered: the one place that the packages that are compiled say things to the compiler in, with
-# `add_dispatch_candidates!`, `@assume`, `@assume_field` and `register_regex!`.
+# `add_dispatch_candidates!`, `@assume` and `@assume_field`.
 #
 # The registrations of a process are one value, `REGISTRY`, and they only grow: a type that is registered stays, and a
 # statement of a type that is made again replaces the one before it. The `version` of the registry is a hash of what is
@@ -21,18 +21,16 @@ const SlotKey = Tuple{Symbol,Any,Any} # (the memory of a type of elements, or a 
 
 mutable struct Registry
     show::Vector{Type}                  # the types that `show` of an `Any` (and a call over the registered types) is made over, besides the usual ones
-    family::Vector{Type}                # the types that a call is made over only for an argument of a type that they are instances of
     deepcopy::Vector{Any}               # the signatures of the methods of `deepcopy_internal` that are not Base's
     returns::Vector{Tuple{Any,Any}}     # `@assume`: (the signature that a call fits, the type that it gives)
     fields::Dict{SlotKey,Any}           # `@assume_field`: the slot => the type of what is read from it
     embedded::Set{SlotKey}              # `@assume_field_embedded`: the slots that hold only what the objects that are embedded hold
     replacements::Dict{Symbol,Dict{Any,Any}} # the functions that a target does not have, and what a program for it calls in their place (`replace_on_target!`): by where, a system (`:wasm`), `:cross` (any other target than the host's) or `:replace` (`libraries = :replace`)
     replacement_hash::UInt              # the sum of the hashes of the replacements, kept as they are added and taken away (the registry has hundreds, registered one at a time: its version is not made of all of them each time)
-    regexes::Dict{Tuple{String,UInt32},Any} # `register_regex!`: (pattern, options) => the program of it (`RegexProgram`, in overrides/regex_replace.jl)
     noted::Dict{Any,Vector{Type}}       # the types that the program is said to have, by kind: `add_callback!` (the kind is the type of the value that is called with, the types those of the functions, see closures.jl) and `add_noted_types!` (a kind that is a `Symbol`, see noted.jl)
     version::Int                        # a hash of all of the above: see `registry_version`
 end
-Registry() = Registry(Type[], Type[], Any[], Tuple{Any,Any}[], Dict{SlotKey,Any}(), Set{SlotKey}(), Dict{Symbol,Dict{Any,Any}}(), UInt(0), Dict{Tuple{String,UInt32},Any}(), Dict{Any,Vector{Type}}(), 0)
+Registry() = Registry(Type[], Any[], Tuple{Any,Any}[], Dict{SlotKey,Any}(), Set{SlotKey}(), Dict{Symbol,Dict{Any,Any}}(), UInt(0), Dict{Any,Vector{Type}}(), 0)
 
 const REGISTRY = Registry()
 
@@ -41,15 +39,13 @@ const REGISTRY = Registry()
 function registry_version(r::Registry)
     h = UInt(0)
     for T in r.show; h += hash(type_hash(T), UInt(1)); end
-    for T in r.family; h += hash(type_hash(T), UInt(2)); end
     for sig in r.deepcopy; h += hash(type_hash(sig), UInt(3)); end
     for (sig, R) in r.returns; h += hash(type_hash(R), hash(type_hash(sig), UInt(4))); end
     for ((kind, S, name), T) in r.fields; h += hash(type_hash(T), hash(type_hash(S), hash(name, hash(kind, UInt(5))))); end
     for (kind, S, name) in r.embedded; h += hash(type_hash(S), hash(name, hash(kind, UInt(6)))); end
     for (kind, types) in r.noted, T in types; h += hash(type_hash(T), hash(kind_hash(kind), UInt(7))); end
-    for (pattern, options) in keys(r.regexes); h += hash(pattern, hash(options, UInt(9))); end # (the program of a pattern is made of it)
     h += r.replacement_hash
-    return hash(length(r.show) + length(r.family) + length(r.deepcopy) + length(r.returns) + length(r.fields) + length(r.embedded) + sum(length, values(r.noted); init = 0) + sum(length, values(r.replacements); init = 0) + length(r.regexes), h) % Int
+    return hash(length(r.show) + length(r.deepcopy) + length(r.returns) + length(r.fields) + length(r.embedded) + sum(length, values(r.noted); init = 0) + sum(length, values(r.replacements); init = 0), h) % Int
 end
 
 # (adds `x` to the list, if it is not there: and says whether it was added)
@@ -61,8 +57,22 @@ function register_new!(r::Registry, list::Vector, x)
 end
 
 register_types!(types) = (for T in types; register_new!(REGISTRY, REGISTRY.show, T); end; nothing)
-register_family!(types) = (for T in types; register_new!(REGISTRY, REGISTRY.family, T); end; nothing)
 register_deepcopy!(sig) = register_new!(REGISTRY, REGISTRY.deepcopy, sig)
+
+# What `@assume`, `@assume_field` and `@assume_field_embedded` stated, taken away (see `clear_assumptions!`)
+function unregister_assumptions!()
+    empty!(REGISTRY.returns); empty!(REGISTRY.fields); empty!(REGISTRY.embedded)
+    REGISTRY.version = registry_version(REGISTRY)
+    return nothing
+end
+
+# The types that calls are made over, taken away (`register_types!` only adds): for what compiles many programs in one process, and does not want the types that the code for one of them
+# registered to be there for the next (see `clear_dispatch_candidates!`). What else is registered (the replacements, `@assume`, the types that are noted) is not touched: packages say those where they are loaded
+function unregister_types!()
+    empty!(REGISTRY.show)
+    REGISTRY.version = registry_version(REGISTRY)
+    return nothing
+end
 
 # Functions that a target does not have are replaced, in the programs for it, by others that are written in Julia: `replace_on_target!(where, f, g)` makes each call `f(args...)` in a program for
 # `where` (a system, `:wasm`; or `:cross`, any target that is not the host's; or `:replace`, a program that is made with `libraries = :replace`) the call `g(args...)`, which has a method for each form of call of `f`.
@@ -128,12 +138,6 @@ function register_noted!(@nospecialize(kind), T::Type)
 end
 register_callback!(V::Type, F::Type) = register_noted!(V, F)
 
-function register_regex_program!(key::Tuple{String,UInt32}, program)
-    REGISTRY.regexes[key] = program
-    REGISTRY.version = registry_version(REGISTRY)
-    return nothing
-end
-
 function register_embedded!(key::SlotKey)
     key in REGISTRY.embedded && return false
     push!(REGISTRY.embedded, key)
@@ -151,23 +155,20 @@ struct Registered
     version::Int
     dispatch::Vector{Type}              # the types that a call of an `Any` is made over (not `Vector{Any}`, unless it was registered)
     show::Vector{Type}                  # those of `show`, and `Vector{Any}`
-    family::Vector{Type}
     returns::Vector{Tuple{Any,Any}}
     fields::Dict{SlotKey,Any}
     embedded::Set{SlotKey}
     replacements::Dict{Symbol,Dict{Any,Any}}
     noted::Dict{Any,Vector{Type}}
-    regexes::Dict{Tuple{String,UInt32},Any}
 end
 
 function Registered(r::Registry = REGISTRY)
     Registered(r.version,
         unique!(copy(r.show)),
         unique!(copy(r.show)),
-        copy(r.family), copy(r.returns), copy(r.fields), copy(r.embedded),
+        copy(r.returns), copy(r.fields), copy(r.embedded),
         Dict{Symbol,Dict{Any,Any}}(k => copy(v) for (k, v) in r.replacements),
-        Dict{Any,Vector{Type}}(k => copy(v) for (k, v) in r.noted),
-        copy(r.regexes)
+        Dict{Any,Vector{Type}}(k => copy(v) for (k, v) in r.noted)
     )
 end
 

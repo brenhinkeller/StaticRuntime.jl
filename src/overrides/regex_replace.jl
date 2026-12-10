@@ -34,7 +34,7 @@ struct RegexProgram
 end
 
 # The programs of the patterns that a program has, by the pattern and the options of the `Regex`, and the list that an address of a program is the number in: an object of the program (see `per_program`). It has those
-# that are registered when the compilation starts, and the compiling adds those of the `Regex`es that are constants of the program.
+# that the compilation was given (`regexes`) when it is made, and the compiling adds those of the `Regex`es that are constants of the program.
 struct RegexTable
     index::Dict{Tuple{String,UInt32},Int}
     programs::Vector{RegexProgram}
@@ -50,24 +50,24 @@ end
 
 function new_program_object(::Type{RegexTable}, c)
     table = RegexTable(Dict{Tuple{String,UInt32},Int}(), RegexProgram[])
-    for key in sort!(collect(keys(c.registered.regexes))) # (in the order of the patterns: the program is the same however they were registered)
-        add_regex!(table, key, c.registered.regexes[key])
+    for key in sort(c.settings.regexes) # (the patterns that the compilation was given, in order: the program is the same however they were given)
+        add_regex!(table, key, build_regex_program(key...)::RegexProgram)
     end
     return table
 end
 
-"""
-    register_regex!(pattern, options = Base.DEFAULT_COMPILER_OPTS)
-
-Register a pattern for the programs that are made with `libraries = :replace`, for a `Regex` that the program makes when it runs: the programs of the `Regex`es that are constants of a program are made when it is
-compiled, without this. It needs the extension for Automa (`using Automa`), and throws an `ArgumentError` for a pattern that it does not accept. What it returns is the program of the pattern.
-"""
-function register_regex!(pattern::AbstractString, options::Integer = Base.DEFAULT_COMPILER_OPTS)
-    key = (String(pattern), UInt32(options))
-    haskey(REGISTRY.regexes, key) && return REGISTRY.regexes[key]::RegexProgram
-    program = build_regex_program(key[1], key[2])::RegexProgram
-    register_regex_program!(key, program)
-    return program
+# The patterns that the `regexes` keyword gave, as `(pattern, options)`, each once
+function regex_keys_of(regexes)
+    regexes isa Union{AbstractString,Regex} && (regexes = (regexes,))
+    found = Tuple{String,UInt32}[]
+    for r in regexes
+        key = r isa Regex ? (String(r.pattern), UInt32(r.compile_options)) :
+              r isa AbstractString ? (String(r), UInt32(Base.DEFAULT_COMPILER_OPTS)) :
+              r isa Tuple{<:AbstractString,<:Integer} ? (String(r[1]), UInt32(r[2])) :
+              throw(ArgumentError("`regexes` are patterns (strings), `Regex`es, or `(pattern, options)`, and `$(repr(r))` is none of them"))
+        key in found || push!(found, key)
+    end
+    return found
 end
 
 # (the extension has the method for a `String` and a `UInt32`)

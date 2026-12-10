@@ -55,7 +55,16 @@ end
 any_value(x) = Base.inferencebarrier(x)
 # (a value that comes through `any_value` or `Base.inferencebarrier` has a type that the compiler is not told of: the types of such values in the
 # tests are registered, as a program has to register what comes from where the compiler does not see)
-StaticRuntime.add_dispatch_candidates!(Int8, Int16, Int32, Int64, Int128, UInt8, UInt16, UInt32, UInt64, UInt128, Float16, Float32, Float64, String, Char, Symbol, Bool, Nothing, Missing)
+const COMMON_CANDIDATES = (Int8, Int16, Int32, Int64, Int128, UInt8, UInt16, UInt32, UInt64, UInt128, Float16, Float32, Float64, String, Char, Symbol, Bool, Nothing, Missing)
+# What the tests register is for them: the types that calls are made over and what `@assume` states apply to every compilation after, so the tests of a package are not to see what the tests of
+# another registered (the programs of one package were compiled over the types of the packages before it in the same process, which differs between the whole run and a run of one file). This sets what is registered to the
+# types that the tests have in common, and to nothing else. (What packages register where they are loaded is not touched: the replacements and the types that are noted. The patterns of a `Regex` that a program makes are not registered: the compilation is given them with `regexes`.)
+function reset_registrations!()
+    StaticRuntime.clear_dispatch_candidates!(COMMON_CANDIDATES...)
+    StaticRuntime.clear_assumptions!()
+    return nothing
+end
+reset_registrations!()
 
 # A number that is `x`, and that neither Julia nor LLVM can know when compiling (it is added to the top bit of the clock, which is zero until the year 2262). A program whose values are
 # constants is run by the compiler, and what is compiled is a print of the answer: so what a case has to run (an exception, an allocation, a loop) has to depend on a number like this.

@@ -131,7 +131,7 @@ What is read from a container or a field of the type `Any` is first given the ty
 add_dispatch_candidates!(Tuple{Int,Float64})   # before compiling
 ```
 
-For the instances of a parametric type that a value of that type (and not of `Any`) can have, and that can't be listed (`Dates.DatePart{'y'}`, `Dates.DatePart{'m'}`, ... for an argument of `Dates.DatePart`), [`add_family_candidates!`](@ref) registers them for calls on that type only, so that they are not added to every call on `Any`. It is experimental (nothing in StaticRuntime uses it now) and may be removed in a future version.
+Registered types apply to every later compilation in the process. A process that compiles programs that do not belong together (the tests of many packages, one after another) takes them away between the programs with `clear_dispatch_candidates!()`, or sets them to some types with `clear_dispatch_candidates!(T...)`. The same goes for what `@assume` states (`clear_assumptions!()`).
 
 A value of a type that is not registered and not otherwise inferred **aborts the program when it reaches such a call**, with a message that says which call (`MethodError: no method matches the types of the arguments of a call of f`), because it is not known when compiling which types the values of an `Any` can have. So compiling says, once for what it did this way, what was resolved over the registered types, in a debug message (set `JULIA_DEBUG=StaticRuntime` to see it). Calls on values whose types are all registered are as fast as any other call: it is a few comparisons of the type tag. A binary that does not have such a call is not bigger for the list.
 

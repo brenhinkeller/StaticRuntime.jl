@@ -51,6 +51,48 @@ struct StateProbe; x::Int; end
     @test StaticRuntime.Compilation().key == after.key
 end
 
+# `clear_dispatch_candidates!` takes away what was registered (the tests of packages clear it between files), and a state that has the same types has the same key as before: what was inferred for it is found again
+struct ClearProbe; x::Int; end
+@testset "Registered types can be cleared" begin
+    here = copy(StaticRuntime.REGISTRY.show) # (what the other tests have registered: put back at the end)
+    try
+        StaticRuntime.clear_dispatch_candidates!(Int, String)
+        base = StaticRuntime.Compilation()
+        @test Set(base.registered.dispatch) == Set([Int, String])
+        StaticRuntime.add_dispatch_candidates!(ClearProbe)
+        added = StaticRuntime.Compilation()
+        @test ClearProbe in added.registered.dispatch && added.key != base.key
+        StaticRuntime.clear_dispatch_candidates!(Int, String)
+        cleared = StaticRuntime.Compilation()
+        @test !(ClearProbe in cleared.registered.dispatch) && cleared.key == base.key
+        StaticRuntime.clear_dispatch_candidates!()
+        @test isempty(StaticRuntime.Compilation().registered.dispatch)
+        @test_throws ArgumentError StaticRuntime.clear_dispatch_candidates!(Real)
+    finally
+        StaticRuntime.clear_dispatch_candidates!(here...)
+    end
+end
+
+# `clear_assumptions!` takes away what `@assume` stated (the tests of packages clear it between packages), and the key is what it was before them again
+@testset "Assumptions can be cleared" begin
+    R = StaticRuntime.REGISTRY
+    saved = (copy(R.returns), copy(R.fields), copy(R.embedded)) # (what the other tests have registered: put back at the end)
+    try
+        StaticRuntime.clear_assumptions!()
+        base = StaticRuntime.Compilation().key
+        push!(R.returns, (Tuple{typeof(sin),Int}, Int)); R.fields[(:field, ClearProbe, :x)] = Int; push!(R.embedded, (:field, ClearProbe, :x))
+        R.version = StaticRuntime.registry_version(R)
+        @test StaticRuntime.Compilation().key != base
+        StaticRuntime.clear_assumptions!()
+        @test isempty(R.returns) && isempty(R.fields) && isempty(R.embedded)
+        @test StaticRuntime.Compilation().key == base
+    finally
+        StaticRuntime.clear_assumptions!()
+        append!(R.returns, saved[1]); merge!(R.fields, saved[2]); union!(R.embedded, saved[3])
+        R.version = StaticRuntime.registry_version(R)
+    end
+end
+
 # The key is the same in every process (the `objectid` of a type is not): so what a workload infers when the package is compiled is found by the sessions that load it. The same state, of types that every process has, is made
 # here and in another process, and what its key is made of has to be the same.
 const KEY_PROBE = """
@@ -83,7 +125,7 @@ const REGISTRY_PROBE = """
     S = StaticRuntime
     r = S.Registry()
     for T in (Vector{Int}, Tuple{Int,Float64}, Dict{Symbol,Any}); S.register_new!(r, r.show, T); end
-    S.register_new!(r, r.family, Val{3})
+    S.register_new!(r, r.deepcopy, Tuple{typeof(deepcopy),Val{3}})
     string(r.version)
     """
 @testset "The version of the registry is made of what it has" begin

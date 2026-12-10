@@ -33,27 +33,19 @@ function add_dispatch_candidates!(types::Type...)
     return nothing
 end
 
-# NOTE: nothing in this package calls this any more: its one user was an extension for Dates (it registered the `Dates.DatePart{c}`), which was removed
-# when the code no longer needed it. It is exported and documented for packages whose parametric types are in the same position, but it is not
-# known to be needed by any, and it could be removed in the future (with `register_family!` in registry.jl; `registered.family` is used by the
-# dispatch below, and is tested without this).
 """
-    add_family_candidates!(types...)
+    clear_dispatch_candidates!(types...)
 
-Add concrete types that a call is made over only when the argument is of a type that they are instances of, and not for `Any`. These are the
-instances of a parametric type that is declared with parameters that the compiler can't list (`Dates.DatePart{'y'}`, `Dates.DatePart{'m'}`, ...
-for an argument of type `Dates.DatePart`): they are not types that a value of `Any` is likely to have, and a call with two arguments of `Any`
-is split over the pairs of the types, which there is a limit to (`split_limit`), so they are not added with [`add_dispatch_candidates!`](@ref),
-which adds to those. As with it, call it before compiling, and not from a package for its own types.
-
-!!! warning "Experimental"
-    Nothing in StaticRuntime uses this any more, and it may be removed in a future version.
+Take away all the types that were added with [`add_dispatch_candidates!`](@ref), and add `types` (concrete, as there). Registered types apply to every later compilation in
+the process, so a process that compiles programs that do not belong together (the tests of many packages, one after another) clears them between the programs, so that the types that one of them registered are not
+what a call on an `Any` is made over in the next. What the packages register when they are loaded (the replacements) is not touched.
 """
-function add_family_candidates!(types::Type...)
+function clear_dispatch_candidates!(types::Type...)
     for T in types
         isconcretetype(T) || throw(ArgumentError("$T is not a concrete type"))
     end
-    register_family!(types)
+    unregister_types!()
+    register_types!(types)
     return nothing
 end
 
@@ -130,7 +122,6 @@ function registered_union_(c::Compilation, @nospecialize(T), show::Bool, univers
     # instances are of the types of it that were registered)
     T isa Type && !(T <: Type) && (T === Any || isabstracttype(Base.unwrap_unionall(T)) || T isa UnionAll) || return nothing # (`Type{X}` is not an abstract type of objects)
     candidates = show ? c.registered.show : c.registered.dispatch
-    T === Any || (candidates = vcat(candidates, c.registered.family))
     found = Type[C for C in candidates if C <: T]
     if universe && c.settings.universe
         # (the types that the program makes, that are not Julia's own: see slots.jl. How many there are is the limit

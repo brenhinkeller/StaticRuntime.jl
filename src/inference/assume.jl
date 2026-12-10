@@ -176,3 +176,12 @@ function assert_assumed_returns!(c::Compilation, ir::CC.IRCode, mi::Core.MethodI
     end
     return changed ? CC.compact!(ir) : ir
 end
+
+"""
+    clear_assumptions!()
+
+Take away what [`@assume`](@ref), [`@assume_field`](@ref) and [`@assume_field_embedded`](@ref) stated. What is stated applies to every later compilation in the process, so a process that compiles programs that do not belong
+together (the tests of many packages, one after another) clears it between them. What a package states where it is loaded is gone too, and has to be stated again: nothing in this package states anything.
+"""
+clear_assumptions!() = unregister_assumptions!()
+

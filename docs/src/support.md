@@ -270,7 +270,8 @@ compile_executable(main, (Vector{String},), "build", "kv"; libraries = :replace)
 ```
 
 * **A pattern is known when the program is compiled**: a literal (`r"..."`) or a `Regex` that is a constant of the program (compiling finds them). One that is made when the program runs
-  (`Regex(args[1])`) is an error, which says so. (Use `libraries = :bundle` for those.)
+  (`Regex(args[1])`) is an error, which says so, unless its pattern is one of those that the compilation is given: `compile_executable(...; libraries = :replace, regexes = ["a+b", r"\\d+"])` makes a program for each, for
+  a `Regex` that the program makes from a string that is one of them. (They are for that compilation, and for no other. Use `libraries = :bundle` for any other pattern.)
 * **What is accepted**: literals, `.`, bracket classes and the escapes of classes (`\d \w \s \h \p{..}`, `[[:alpha:]]`), groups (capturing, named, `(?:..)`, flags as `(?i)` and `(?i:..)`), `|`, the repetitions
   `* + ? {n} {n,} {n,m}`, the flags `i m s x`, `\Q..\E`, and the anchors `^`, `$`, `\A`, `\z`, `\Z` at the start and the end of a pattern. The sets of characters are what PCRE2 says they are, by asking it for each
   class when compiling: Unicode (`\w` matches `é`), caseless, and so on, without a table of ours that can differ.
