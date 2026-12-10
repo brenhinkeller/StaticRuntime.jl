@@ -10,6 +10,10 @@ end
     node = node_command()
     if node !== nothing
         @test readchomp(ignorestatus(`$node $(joinpath(@__DIR__, "check_library.mjs")) $(joinpath(dir, "library.mjs"))`)) |> output -> endswith(output, "ok")
+        # the worker that is written with it, and the client of it that a page has (`check_worker.mjs`)
+        worker = read(joinpath(dir, "library.worker.mjs"), String)
+        @test occursin("\"total\": 2", worker) && occursin("\"shout\": 1", worker) && !occursin("__NAME__", worker) && !occursin("__EXPORTS__", worker)
+        @test readchomp(ignorestatus(`$node $(joinpath(@__DIR__, "check_worker.mjs")) $(joinpath(dir, "library.worker.mjs"))`)) |> output -> endswith(output, "ok")
     end
     # in ordinary Julia the body of a function of `@jsimport` is run
     @test LibraryFunctions.steps(4) == 4 && LibraryFunctions.narrowed(1) == 0
@@ -58,5 +62,7 @@ cross_powers(x::Float64, y::Float64) = x^y + log(x) + exp(y) + muladd(x, y, x)
     compile_shlib([(cross_powers, (Float64, Float64))], mktempdir(), "powers"; target = "wasm64-unknown-unknown",
                   inspect_llvm = mod -> (text[] = string(mod)))
     @test occursin("cross_powers", text[])
-    @test !occursin(r"call [^\n]*@(llvm\.)?fma[\.\(]", text[])
+    @test !occursin(r"call [^\n]*@fma[\.\(]", text[])
+    # (the instruction of fused multiply-add is `llvm.fma` for the relaxed SIMD of WebAssembly, which is on unless `STATIC_RUNTIME_WASM_RELAXED_FMA=0`, and not for Julia's software one)
+    StaticRuntime.relaxed_fma_requested() || @test !occursin(r"call [^\n]*@llvm\.fma[\.\(]", text[])
 end

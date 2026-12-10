@@ -1,7 +1,9 @@
 # What is particular to a target of WebAssembly (wasm64): how the module is prepared and linked, what its host has, and the roots of the collector. The methods of a system, as `cross.jl` has them for the others.
 # The host that runs a program is in `runtime/wasm/`, and the libraries and the hosts that load them in `library.jl`.
 
-default_features(::WebAssembly) = "+simd128,+bulk-memory,+sign-ext,+nontrapping-fptoint,+mutable-globals,+exception-handling"
+# (`fma` is the fused multiply-add of the relaxed SIMD of WebAssembly, and not Julia's software one: see `lower_fma!`. `STATIC_RUNTIME_WASM_RELAXED_FMA=0` is for an engine that has no relaxed SIMD or does not fuse it: the host checks that)
+relaxed_fma_requested() = get(ENV, "STATIC_RUNTIME_WASM_RELAXED_FMA", "1") != "0"
+default_features(::WebAssembly) = string("+simd128,+bulk-memory,+sign-ext,+nontrapping-fptoint,+mutable-globals,+exception-handling", relaxed_fma_requested() ? ",+relaxed-simd" : "")
 
 # the code generator for WebAssembly lowers `setjmp` and `longjmp` to its exceptions with these options: they are only for programs of that, so they do not change the others
 wasm_code_generator_options() = LLVM.clopts("-wasm-enable-sjlj", "-wasm-use-legacy-eh=false")
@@ -619,9 +621,42 @@ function spill_function_roots!(f::LLVM.Function, allocating::Set{Ptr{Cvoid}})
     return (length(sites), stores)
 end
 
+# `fma` of `Float64` and `Float32` for a module that is made with the relaxed SIMD of WebAssembly: there is no instruction for one value, so the call is the one of `relaxed_madd` on a vector of the one value
+# repeated, and its first element. (Where an engine fuses it, which the engines of all the machines of today do, it is `fma`: where it does not, it is `x * y + z`, which is not what `fma` is.)
+function lower_fma!(mod::LLVM.Module)
+    LLVM.context!(LLVM.context(mod)) do
+        for (name, T, lanes) in (("llvm.fma.f64", LLVM.DoubleType(), 2), ("llvm.fma.f32", LLVM.FloatType(), 4))
+            haskey(LLVM.functions(mod), name) || continue
+            fma = LLVM.functions(mod)[name]
+            calls = [LLVM.user(u) for u in LLVM.uses(fma) if LLVM.user(u) isa LLVM.CallInst]
+            isempty(calls) && continue
+            vector = LLVM.VectorType(T, lanes)
+            madd = LLVM.Function(mod, LLVM.Intrinsic("llvm.wasm.relaxed.madd"), [vector])
+            LLVM.@dispose builder = LLVM.IRBuilder() begin
+                for call in calls
+                    LLVM.position!(builder, LLVM.before(call))
+                    a, b, c = LLVM.operands(call)[1:3]
+                    function splat(v)
+                        r = LLVM.UndefValue(vector)
+                        for i in 0:lanes-1
+                            r = LLVM.insert_element!(builder, r, v, LLVM.ConstantInt(Int32(i)))
+                        end
+                        return r
+                    end
+                    r = LLVM.call!(builder, LLVM.function_type(madd), madd, [splat(a), splat(b), splat(c)])
+                    LLVM.replace_uses!(call, LLVM.extract_element!(builder, r, LLVM.ConstantInt(Int32(0))))
+                    LLVM.erase!(call)
+                end
+            end
+        end
+    end
+    return mod
+end
+
 # what is done to the module of a program for wasm64 before its code is made
 function prepare_wasm_module!(mod::LLVM.Module)
     devirtualize_ccall_slots!(mod)
+    relaxed_fma_requested() && lower_fma!(mod)
     spilled = haskey(ENV, "STATIC_RUNTIME_WASM_NO_SPILL") ? (calls = 0, stores = 0) : spill_gc_roots!(mod) # (the switch is for measuring what the stores cost: a program that has the collector and no stores is not safe)
     haskey(ENV, "STATIC_RUNTIME_TRACE") && spilled.calls > 0 && println(stderr, "[static-runtime] roots of the collector: ", spilled.stores, " stores before ", spilled.calls, " calls")
     # (the code generator for WebAssembly looks at the features of each function, and not only at those of the target machine: `setjmp` needs exception handling)

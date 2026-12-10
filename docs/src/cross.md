@@ -155,7 +155,16 @@ stats.total(new Float64Array([1, 2, 3.5]), 3);          // 6.5
 * **Types.** A function takes `Bool`, integers up to 64 bits, `Float32`, `Float64` and pointers, and returns one of those or `nothing`. For a pointer to numbers, give a typed array of the same element type: it is copied into the library for the call and copied back after it, which is also how a function returns an array. A string can be given for a `Ptr{UInt8}`. The length of an array is not passed or checked: it is an argument of its own. A 64-bit result is a `BigInt` only where a `number` can't hold it.
 * **State** stays between calls (global constants, the heap), and what a function prints goes to `stdout` or `stderr`: a way to report progress.
 * **Errors.** An error that nothing catches stops the library, as it stops a program: the call throws, and so does every later one, until the library is loaded again. Catch what bad input can cause.
-* **A call blocks** the thread that makes it: for a calculation that takes long, load the library in a Web Worker.
+* **A call blocks** the thread that makes it: for a calculation that takes long, use a Web Worker. `compile_shlib` writes one with the library, `stats.worker.mjs`, which is also the client that the page has of it:
+
+  ```js
+  import { Julia } from './stats.worker.mjs';
+  const julia = new Julia({ progress(step, total, loglik) { bar.value = step / total; } });   // the functions that Julia calls (`@jsimport`, below), by their names
+  const { value, seconds } = await julia.total(new Float64Array([1, 2, 3.5]), 3);          // a function of the library by its name (or `julia.call('total', ...)`)
+  julia.terminate();                                                                          // stops what runs, and fails what waits
+  ```
+  The module is compiled once, and each call has a library of its own. Integers that Julia gives the page are numbers, and arrays are typed arrays. What Julia calls on the page has to return `Nothing`, because the
+  page is not waiting: for one that answers (the `progress` below that says whether to go on), load the library with `load` in a worker of your own.
 * **Functions of the page.** `@jsimport` declares a function that Julia calls and the page gives, to report progress, say, or to ask whether to go on:
 
   ```julia
@@ -168,6 +177,8 @@ stats.total(new Float64Array([1, 2, 3.5]), 3);          // 6.5
   ```
   The types are `Bool`, integers up to 64 bits and floats, and the result may be `Nothing`. An argument can also be a `Vector` of numbers or a `String`: the page gets a typed array or a string that is a **copy**, which it can keep or send on (`postMessage`). The call is synchronous (the function can't await anything). It must not call the library again, which throws. What it returns has to be of the declared type, and an exception that it throws stops the library as an error of Julia does. Loading fails if a function is not given. A program takes them too (`run(source, { imports })`, in a browser).
 * **Not yet:** a function of the page that returns an array or a string, or one that takes a matrix (pass `vec(A)` and the size).
+* **Speed.** WebAssembly has no scalar `fma`, so the `fma` that `log`, `exp` and `^` call is Julia's software one, which can be a quarter of the time of a calculation that uses them, so `fma` is the fused multiply-add of the relaxed SIMD of WebAssembly (`f64x2.relaxed_madd`), as it is natively: Manitoba of Thermochron runs 20% faster. The module then needs an engine that has relaxed SIMD (Chrome, Firefox and Safari do,
+  and fuse it on the machines of today). The host checks this when it loads the module, and throws if the engine has none or does not fuse it, since `fma` would be only `x * y + z` there. `STATIC_RUNTIME_WASM_RELAXED_FMA=0` when compiling gives the software `fma` for such an engine.
 
 ## What works
 

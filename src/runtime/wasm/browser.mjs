@@ -158,7 +158,7 @@ class MemoryFS {
 
 // the platform of a host in a browser, with its files, which are in memory, and the module's bytes
 async function browserPlatform(source, { env = {}, files = {}, stdin = '', stdout = (text) => console.log(text.replace(/\n$/, '')), stderr = (text) => console.error(text.replace(/\n$/, '')), cwd = '/' }) {
-  const bytes = source instanceof Uint8Array ? source : source instanceof ArrayBuffer ? new Uint8Array(source) : new Uint8Array(await (await (source instanceof Response ? source : fetch(source))).arrayBuffer());
+  const bytes = source instanceof WebAssembly.Module || source instanceof Uint8Array ? source : source instanceof ArrayBuffer ? new Uint8Array(source) : new Uint8Array(await (await (source instanceof Response ? source : fetch(source))).arrayBuffer());
   const decoders = { 1: new TextDecoder(), 2: new TextDecoder() }, sinks = { 1: stdout, 2: stderr };
   const memory = new MemoryFS((fd, chunk) => { const text = decoders[fd].decode(chunk, { stream: true }); if (text) sinks[fd](text); }, typeof stdin === 'string' ? new TextEncoder().encode(stdin) : stdin);
   for (const [path, data] of Object.entries(files)) memory.put(path, data);

@@ -40,10 +40,24 @@ function jsImport(symbol, imported, bytes) {
   };
 }
 
+// `fma` of a module is the fused multiply-add of relaxed SIMD (`f64x2.relaxed_madd`, `f32x4.relaxed_madd`): a module that has it needs an engine that has it and fuses it, since otherwise `fma` is `x * y + z` and what is exact with it is not (`log`, `exp`, `^`)
+const fmaProbe = new Uint8Array([0,97,115,109,1,0,0,0, 1,8,1,96,3,124,124,124,1,124, 3,2,1,0, 7,5,1,1,102,0,0,
+  10,22,1,20,0, 32,0,253,20, 32,1,253,20, 32,2,253,20, 253,135,2, 253,33,0, 11]);
+function checkRelaxedFma(bytes) {
+  let uses = false;
+  for (let i = 0; i + 2 < bytes.length && !uses; i++) uses = bytes[i] === 0xfd && (bytes[i + 1] === 0x87 || bytes[i + 1] === 0x85) && bytes[i + 2] === 0x02;
+  if (!uses) return;
+  let f;
+  try { f = new WebAssembly.Instance(new WebAssembly.Module(fmaProbe)).exports.f; }
+  catch (e) { throw new Error('this WebAssembly module needs relaxed SIMD, which this engine does not have (or compile it with STATIC_RUNTIME_WASM_RELAXED_FMA=0): ' + e.message); }
+  const a = 1 + 2 ** -27; // a * a is not exact in a double, so the sum with -(a * a rounded) is 2^-54 when fused and 0 when it is not
+  if (f(a, a, -(1 + 2 ** -26)) !== 2 ** -54) throw new Error('this engine does not fuse the multiply-add of relaxed SIMD, which this WebAssembly module needs (compile it with STATIC_RUNTIME_WASM_RELAXED_FMA=0)');
+}
+
 // `instantiate` makes the instance of a module with the functions that it imports; `runProgram` runs the `main` of a program, and a library is called with `wrapLibrary` (`library.js`)
 function instantiate(P, wasmBytes, imported = {}) {
 const { fs, os, process } = P;
-const module = new WebAssembly.Module(wasmBytes);
+const module = wasmBytes instanceof WebAssembly.Module ? wasmBytes : (checkRelaxedFma(wasmBytes), new WebAssembly.Module(wasmBytes)); // (a module that is compiled is instantiated again without being compiled again)
 let memory, instance;
 const u8 = () => new Uint8Array(memory.buffer);
 const dv = () => new DataView(memory.buffer);

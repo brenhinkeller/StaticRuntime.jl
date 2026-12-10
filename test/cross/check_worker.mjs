@@ -1,0 +1,56 @@
+// `node check_worker.mjs path/to/library.worker.mjs`: the worker that `compile_shlib` writes for a library, and the client of it that a page has (`runtime/wasm/worker.mjs`), over the threads of Node,
+// which stand for a Web Worker (Node has none): calls the functions of `library.jl`, and exits with a status of 1 where one does not do what it should
+import { Worker as Thread, isMainThread, parentPort, workerData } from 'node:worker_threads';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+if (!isMainThread) {
+  // (the global scope of a worker: what the file of the worker looks at. A message that comes before the file has set `onmessage` waits for it)
+  globalThis.WorkerGlobalScope = class {};
+  globalThis.self = new WorkerGlobalScope();
+  globalThis.onmessage = null;
+  globalThis.postMessage = (message, transfer = []) => parentPort.postMessage(message, transfer);
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url, ...rest) => (String(url).startsWith('file:') ? new Response(readFileSync(fileURLToPath(url))) : realFetch(url, ...rest));
+  const waiting = [];
+  parentPort.on('message', (data) => (globalThis.onmessage ? globalThis.onmessage({ data }) : waiting.push(data)));
+  await import(workerData.target);
+  for (const data of waiting.splice(0)) globalThis.onmessage({ data });
+} else {
+  // (the `Worker` of a page)
+  globalThis.Worker = class {
+    constructor(url) {
+      this.thread = new Thread(fileURLToPath(import.meta.url), { workerData: { target: String(url) } });
+      this.thread.on('message', (data) => this.onmessage?.({ data }));
+      this.thread.on('error', (e) => this.onerror?.(e));
+    }
+    postMessage(message) { this.thread.postMessage(message); }
+    terminate() { this.thread.terminate(); }
+  };
+  const { Julia } = await import(pathToFileURL(process.argv[2]));
+  let failed = false;
+  const check = (what, got, want) => { if (String(got) !== String(want)) { failed = true; console.log(`FAILED ${what}: got ${got}, want ${want}`); } };
+  const rejected = async (promise) => { try { await promise; return 'no error'; } catch (e) { return e; } };
+
+  const seen = [];
+  const julia = new Julia({ path: (...given) => seen.push(given) });
+  check('the functions of the library are methods', ['send', 'total', 'shout'].every((name) => typeof julia[name] === 'function'), true);
+  const total = await julia.total(new Float64Array([1, 2, 3.5]), 3);
+  check('a value, and how long it took', [total.value, typeof total.seconds], '6.5,number');
+  check('a string for a pointer', (await julia.shout('héllo')).value, 5);
+  check('the same by its name', (await julia.call('total', new Float64Array([4]), 1)).value, 4);
+  await julia.send(3);
+  check('what the library calls on the page', seen.length, 2);
+  check('arrays, and a text', [seen[0][0].constructor.name, seen[0][0][0], seen[0][1].constructor.name, String(seen[0][1][2]), seen[0][2].constructor.name, seen[0][3].constructor.name, seen[0][4]],
+        'Float64Array,0.5,BigInt64Array,3,Uint8Array,Float32Array,påth 3');
+  check('empty ones', [seen[1][0].length, seen[1][1].length, seen[1][4]], '3,0,');
+
+  check('the wrong number of arguments', (await rejected(julia.total(1))).message, 'total takes 2 arguments, not 1');
+  check('a function that is not there', (await rejected(julia.call('nothing_here'))).message, 'the library has no function nothing_here');
+  const stopped = julia.total(new Float64Array([1]), 1);
+  julia.terminate();
+  check('what waits when it is stopped', (await rejected(stopped)).stopped, true);
+  check('a call after it was stopped', (await rejected(julia.total(new Float64Array([1]), 1))).stopped, true);
+  console.log(failed ? 'failed' : 'ok');
+  process.exit(failed ? 1 : 0);
+}

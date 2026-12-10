@@ -138,7 +138,14 @@ function write_wasm_hosts(wasm::AbstractString; signatures = nothing)
     base = endswith(wasm, ".wasm") ? wasm[1:end-5] : wasm
     write(base * ".mjs", wasm_host_source("node"; signatures))
     write(base * ".browser.mjs", wasm_host_source("browser"; signatures))
+    signatures === nothing || write(base * ".worker.mjs", wasm_worker_source(basename(base), signatures))
     return
+end
+
+# The worker of a library for a browser, and the client that the page has of it (`runtime/wasm/worker.mjs`): the names of the functions of the library, and how many arguments each takes
+function wasm_worker_source(name::AbstractString, signatures)
+    exports = join(("$(repr(n)): $(length(args))" for (n, args, _) in signatures), ", ")
+    return replace(read(joinpath(@__DIR__, "runtime", "wasm", "worker.mjs"), String), "__NAME__" => name, "__EXPORTS__" => "{ $exports }")
 end
 
 # The host of a program for WebAssembly: the function that has the C library and the system (`core.js`), after the shell of the platform that gives it files, the clock and the streams.
@@ -148,10 +155,10 @@ function wasm_host_source(platform::AbstractString; signatures = nothing)
     parts = [part("$platform.mjs"), part("core.js")]
     if signatures === nothing
         # (what is exported, or run: the shell of the platform has what a program and a library do)
-        push!(parts, platform == "node" ? "runMain();\n" : "export { run };\n")
+        push!(parts, platform == "node" ? "runMain();\n" : "export { run, checkRelaxedFma };\n")
     else
         entries = join(("  $(repr(name)): { args: [$(join(map(repr, args), ", "))], ret: $(repr(ret)) }," for (name, args, ret) in signatures), "\n")
-        push!(parts, part("library.js"), "const SIGNATURES = {\n$entries\n};\n", "export { load };\n")
+        push!(parts, part("library.js"), "const SIGNATURES = {\n$entries\n};\n", "export { load, checkRelaxedFma };\n")
     end
     return join(parts, "\n")
 end
