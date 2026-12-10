@@ -90,14 +90,15 @@ roundtrip(x) = (io = IOBuffer(); serialize(io, x); seekstart(io); deserialize(io
         @test !occursin("the program does not have", String(read(writes_only)))
         @test !occursin("deserialize:", String(read(writes_only)))
         @test occursin("deserialize:", String(read(reads_too)))
-        # (a program that has no use of Serialization is the one that is made without the extension: the executables are the same)
+        # (a program that has no use of Serialization is the one that is made without the extension: the code is the same)
         # (a function of `Main` in both: the name of the module that a function is in is in the binary)
+        # (the object files are compared, and not the executables: the linker of Windows pads each section of an executable to a multiple of 512 bytes, so that a few bytes of a name that is longer are 512 more in the file)
         program = "zero_cost_program() = (s = 0; for i in 1:(Base.inferencebarrier(10)::Int); s += i * i; end; println(s); 0)"
         Core.eval(Main, Meta.parse(program))
-        here = read(compile_main(Main.zero_cost_program))
+        here = read(compile_main(Main.zero_cost_program; output = :object))
         there = mktemp() do path, io
             close(io)
-            code = "using StaticRuntime, Libdl, LLVM; include($(repr(joinpath(@__DIR__, "..", "helpers.jl")))); $program; write($(repr(path)), read(compile_main(zero_cost_program)))"
+            code = "using StaticRuntime, Libdl, LLVM; include($(repr(joinpath(@__DIR__, "..", "helpers.jl")))); $program; write($(repr(path)), read(compile_main(zero_cost_program; output = :object)))"
             run(`$(Base.julia_cmd()) --project=$(Base.active_project()) -e $code`)
             read(path)
         end

@@ -33,7 +33,7 @@ function include_package_test(name::AbstractString)
         Core.eval(m, :(const $n = $(getfield(PACKAGE_TEST_HELPERS, n))))
     end
     PACKAGE_TEST_HELPERS.reset_registrations!() # (what the files before registered is not what this one is compiled with: the tests of a package do not depend on those of another)
-    isempty(get(ENV, "TEST_PROGRESS", "")) || (println(stderr, "TEST_PROGRESS ", name, ".jl (", length(StaticRuntime.REGISTRY.show), " registered types, ", length(StaticRuntime.REGISTRY.returns) + length(StaticRuntime.REGISTRY.fields), " assumptions, ", length(StaticRuntime.REGISTRY.regexes), " regexes)"); flush(stderr))
+    isempty(get(ENV, "TEST_PROGRESS", "")) || (println(stderr, "TEST_PROGRESS ", name, ".jl (", length(StaticRuntime.REGISTRY.show), " registered types, ", length(StaticRuntime.REGISTRY.returns) + length(StaticRuntime.REGISTRY.fields), " assumptions)"); flush(stderr))
     t0 = time()
     Base.include(m, "$name.jl")
     push!(FILE_TIMES, "$name.jl" => time() - t0)

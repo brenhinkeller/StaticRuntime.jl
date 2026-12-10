@@ -50,7 +50,8 @@ const OP_CLI = or(command("greet", lift(OPGreet)), command("add", lift(OPAdd)))
 const OP_RECORD = record(; o = optional(option("-o", str("F"))), p = default(option("-p", str("F")), "d"))
 
 op_show(c::OPConfig) = (println(c.host, " ", c.port, " ", c.verbose); 0)
-op_show(::Nothing) = 2
+# (what `optparse` and `runparse` give after a parse error or help is an `OptParse.Status`, which is the exit code that it says: `ParseFailed` is 2, `HelpShown` 0)
+op_show(status::OptParse.Status) = Int(status)
 function op_show(c::OPTool)
     println("input=", c.input)
     println("output=", c.output === nothing ? "none" : c.output)
