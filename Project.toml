@@ -1,6 +1,6 @@
 name = "StaticRuntime"
 uuid = "d747b762-a330-4f6e-bc20-fedef305c130"
-version = "0.2.2"
+version = "0.3.0"
 authors = ["C. Brenhin Keller and contributors"]
 
 [deps]
