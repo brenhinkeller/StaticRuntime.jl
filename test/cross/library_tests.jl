@@ -102,3 +102,10 @@ Sys.iswindows() || @testset "wasm-opt for WebAssembly" begin
         @test filesize(wasm) <= filesize(plain)
     end
 end
+
+# `bcmp` is what LLVM makes of a `memcmp` whose result is only compared with zero (which it does for some versions of Julia and some code): the host has it
+bytes_equal(a::Ptr{UInt8}, b::Ptr{UInt8}, n::Int) = ccall(:bcmp, Cint, (Ptr{UInt8}, Ptr{UInt8}, Csize_t), a, b, n) == 0 ? 1 : 0
+@testset "bcmp for WebAssembly" begin
+    wasm = compile_shlib([(bytes_equal, (Ptr{UInt8}, Ptr{UInt8}, Int))], mktempdir(), "bcmp"; target = "wasm64-unknown-unknown")
+    @test isfile(wasm)
+end

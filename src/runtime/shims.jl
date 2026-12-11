@@ -812,7 +812,7 @@ const RUNTIME_SHIM_FUNCTIONS = (
 # Functions of the C library and of the math library, which every executable links to: a `ccall` to
 # these is a call to the function.
 const LIBC_FUNCTIONS = (
-    "strlen", "strnlen", "memcpy", "memmove", "memset", "memcmp", "memchr", "strcmp", "strncmp",
+    "strlen", "strnlen", "memcpy", "memmove", "memset", "memcmp", "bcmp", "memchr", "strcmp", "strncmp",
     "strchr", "strrchr", "strstr", "malloc", "calloc", "realloc", "free", "abort", "exit", "getenv",
     "atoi", "atol", "atoll", "atof", "strtol", "strtoul", "strtoll", "strtoull", "strtod", "strtof", "qsort", "bsearch",
     "write", "read", "puts", "putchar", "getchar", "fflush", "fputc", "fputs", "fwrite", "fread",

@@ -31,7 +31,7 @@ end
 startup_prologue(::Target{WebAssembly}) = wasm_stack_top_prologue
 
 # The functions of the C library that the host of a program for wasm64 has (src/runtime/wasm/core.js): a program that uses another is refused when it is made
-host_functions(::WebAssembly) = ["calloc", "malloc", "realloc", "free", "exit", "strlen", "memchr", "memcmp", "memcpy", "memmove", "memset", "write", "fwrite", "fputc", "puts", "printf", "fflush",
+host_functions(::WebAssembly) = ["calloc", "malloc", "realloc", "free", "exit", "strlen", "memchr", "memcmp", "bcmp", "memcpy", "memmove", "memset", "write", "fwrite", "fputc", "puts", "printf", "fflush",
                              # files, directories and the environment (Node's `fs`)
                              "__errno_location", "strerror", "open", "close", "fopen", "fdopen", "fclose", "fgetc", "ungetc", "fread", "fseek", "ftell", "stat", "lstat", "access", "mkdir", "rmdir", "unlink",
                              "rename", "chmod", "utimes", "fileno", "ftruncate", "getcwd", "chdir", "realpath", "mkstemp", "mkdtemp", "opendir", "readdir", "closedir",

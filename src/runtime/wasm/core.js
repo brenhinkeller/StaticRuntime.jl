@@ -405,6 +405,7 @@ const env = {
   strlen: (p) => BigInt(cstring(p).length),
   memchr: (p, c, n) => { const i = u8().subarray(Number(p), Number(p + n)).indexOf(Number(c) & 255); return i < 0 ? 0n : p + BigInt(i); },
   memcmp: (a, b, n) => { const m = u8(); for (let i = 0; i < Number(n); i++) { const d = m[Number(a) + i] - m[Number(b) + i]; if (d !== 0) return d < 0 ? -1 : 1; } return 0; },
+  bcmp: (a, b, n) => { const m = u8(); for (let i = 0; i < Number(n); i++) { if (m[Number(a) + i] !== m[Number(b) + i]) return 1; } return 0; }, // (LLVM makes a `memcmp` that is only compared with zero into this)
   memcpy: (d, s, n) => { u8().copyWithin(Number(d), Number(s), Number(s + n)); return d; },
   memmove: (d, s, n) => { u8().copyWithin(Number(d), Number(s), Number(s + n)); return d; },
   memset: (d, c, n) => { u8().fill(Number(c) & 255, Number(d), Number(d + n)); return d; },

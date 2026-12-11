@@ -45,12 +45,12 @@ jobs:
           - os: windows-latest
             arch: x64
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: julia-actions/setup-julia@v3
         with:
           version: 'pre' # (the latest prerelease: 1.14 has no release yet; change to '1.14' once it does)
           arch: ${{ matrix.arch }}
-      - uses: julia-actions/cache@v2
+      - uses: julia-actions/cache@v3
       - name: An SDK of macOS, for the programs for macOS that are made on Linux
         if: runner.os == 'Linux'
         shell: bash
@@ -94,7 +94,7 @@ jobs:
           - os: windows-latest
             arch: x64
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: julia-actions/setup-julia@v3
         with:
           version: 'pre'
