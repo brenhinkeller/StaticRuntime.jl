@@ -699,4 +699,33 @@ extra_objects(target::Target{WebAssembly}, path, filename) = [emit_wasm_runtime_
 
 before_link(::Target{WebAssembly}) = wasm_code_generator_options()
 
-after_link(::Target{WebAssembly}, exe) = write_wasm_hosts(exe)
+function after_link(::Target{WebAssembly}, exe; optimize::Bool = false)
+    optimize && wasm_opt!(exe)
+    write_wasm_hosts(exe)
+end
+
+# `wasm-opt` of Binaryen (`Binaryen_jll`), which optimizes the module once more (`optimize = true`). `STATIC_RUNTIME_WASM_OPT` is another one (a program, or its path), such as a newer one.
+# It is given the features that the code generator uses, and the module that it writes replaces the one that was linked only if it ran, so that a failure leaves the program that works.
+function wasm_opt_command()
+    cmd = get(ENV, "STATIC_RUNTIME_WASM_OPT", "")
+    isempty(cmd) && return Binaryen_jll.wasmopt()
+    path = Sys.which(cmd)
+    return path === nothing ? nothing : `$path`
+end
+
+function wasm_opt!(wasm::AbstractString; command = wasm_opt_command())
+    if command === nothing
+        @warn "`optimize = true` has `wasm-opt` of Binaryen optimize the module, and `STATIC_RUNTIME_WASM_OPT` is not a program that there is. The module is as it was linked."
+        return wasm
+    end
+    optimized = wasm * ".opt"
+    try
+        run(`$command -O2 --enable-memory64 --enable-simd --enable-relaxed-simd --enable-bulk-memory --enable-sign-ext --enable-nontrapping-float-to-int --enable-mutable-globals --enable-exception-handling --enable-multivalue --enable-reference-types -o $optimized $wasm`)
+        mv(optimized, wasm; force = true)
+    catch err
+        @warn "`wasm-opt` failed, and the module is as it was linked" exception = err
+    finally
+        rm(optimized; force = true)
+    end
+    return wasm
+end

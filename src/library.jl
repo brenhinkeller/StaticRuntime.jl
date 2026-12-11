@@ -199,7 +199,7 @@ function compile_wasm_library(@nospecialize(args...); target, demangle = true, k
     end
 end
 
-function make_wasm_library(funcs, path, name; signatures, target::Target{WebAssembly}, small::Bool = false, cflags = ``, kwargs...)
+function make_wasm_library(funcs, path, name; signatures, target::Target{WebAssembly}, small::Bool = false, optimize::Bool = false, cflags = ``, kwargs...)
     target = with_llc(target)
     before_link(target)
     mkpath(path)
@@ -212,6 +212,7 @@ function make_wasm_library(funcs, path, name; signatures, target::Target{WebAsse
         wasm = joinpath(abspath(path), "$name.wasm")
         exports = ["--export=__static_init", "--export=static_library_call"]
         run(`$(StaticCompiler.lld()) -flavor wasm -mwasm64 --no-entry $exports --export-memory --allow-undefined -o $wasm $object $objects $(target.static.toolchain.flags) $(link_flags(target, small)) $cflags`)
+        optimize && wasm_opt!(wasm)
         write_wasm_hosts(wasm; signatures)
         return wasm
     finally

@@ -8,6 +8,7 @@ using InteractiveUtils: subtypes
 # (the libraries of MinGW-w64 that a program for Windows is linked with, which StaticCompiler's extension for them fetches for any host, when both of these are loaded: it is what
 # `cross_target("x86_64-w64-mingw32")` uses, and a Windows host's own programs)
 using Mingw_jll: Mingw_jll
+using Binaryen_jll: Binaryen_jll
 using Pkg: Pkg
 # StaticCompiler's own entry points (and `@override`) are replaced by ones of ours that use our method table
 @reexport using StaticCompiler: StaticTarget
@@ -103,10 +104,19 @@ function default_gc()
     return Sys.isapple() || Sys.islinux() || Sys.iswindows() ? :auto : false
 end
 
-# Whether the program is optimized once more after it is linked (`optimize = true`: the pipeline `O2` of the optimizer,
-# on the whole program, see `inline_internal_functions!`). Not by default. The environment variable
-# `STATIC_RUNTIME_OPTIMIZE` (`true` or `false`) sets the default, for running all of the tests with it.
-default_optimize() = get(ENV, "STATIC_RUNTIME_OPTIMIZE", "false") in ("true", "1", "yes")
+# Whether the program is optimized once more after it is linked (`optimize = true`: the pipeline `O2` of the optimizer, on the whole program, see `inline_internal_functions!`, and for WebAssembly
+# `wasm-opt` on the module); `optimize = :llvm` or `:wasm` is only one of the two. Not by default. The environment variable `STATIC_RUNTIME_OPTIMIZE` (`true`, `false`, `llvm` or `wasm`)
+# sets the default, for running all of the tests with it.
+function default_optimize()
+    setting = lowercase(get(ENV, "STATIC_RUNTIME_OPTIMIZE", "false"))
+    return setting in ("true", "1", "yes") ? true : setting in ("llvm", "wasm") ? Symbol(setting) : false
+end
+
+# What `optimize` asks for: the optimizer of LLVM after the link, and `wasm-opt` after that (for a target that has one)
+function optimize_stages(optimize)
+    optimize isa Bool || optimize in (:llvm, :wasm) || throw(ArgumentError("`optimize` is `true`, `false`, `:llvm` (the optimizer of LLVM only) or `:wasm` (`wasm-opt` only), not `$(repr(optimize))`"))
+    return (llvm = optimize === true || optimize === :llvm, wasm = optimize === true || optimize === :wasm)
+end
 
 # what `gc` can be: `true` (the collector is always in the program), `false` (never), `:auto` (it is if the program
 # needs it), or a number of allocations (the collector is always in, and runs that often)
@@ -243,15 +253,16 @@ end
 # `make(entry_args, job, kw)` makes the code of the entry point: `job` is what StaticCompiler is asked with (`method_table`, `params`, `target` (a `Target`: see cross.jl), `llvm_postprocess`, `strip`, `small`), and `kw` the other keywords.
 function front_end(make, name::Symbol, @nospecialize(args...); program::Bool = false, foreign::Bool = false, bounded::Bool = false, product::Symbol = :executable,
                    method_table = method_table, params = nothing, strict::Bool = true, stub_errors::Bool = true, allow = (), gc = default_gc(), target = default_target(),
-                   libraries::Union{Symbol,Nothing} = nothing, small::Bool = false, optimize::Bool = default_optimize(), strip::Bool = true, llvm_postprocess = nothing, inspect_llvm = nothing,
+                   libraries::Union{Symbol,Nothing} = nothing, small::Bool = false, optimize::Union{Bool,Symbol} = default_optimize(), strip::Bool = true, llvm_postprocess = nothing, inspect_llvm = nothing,
                    split_limit::Int = DEFAULT_SPLIT_LIMIT, dispatch_limit::Int = DEFAULT_DISPATCH_LIMIT, slot_limit::Int = DEFAULT_SLOT_LIMIT, regexes = (), kwargs...)
     # (before the target is looked at: what the toolchain is says which C library a program for Windows has)
     get(kwargs, :llvm_to_clang, false) === true && target isa Target && (target = ir_target(target))
     (; target, made_for, libraries, replace_libs) = check_options(name, foreign, target, libraries, gc, product)
     register_custom_deepcopy!() # (this can change the registry, which the compilation takes a copy of when it starts)
     # With a postprocess of the caller's, the code is given to it as `strip` says.
+    stages = optimize_stages(optimize)
     ours = llvm_postprocess === nothing
-    postprocess = ours ? link_step(; bounded, strict, stub_errors, allow, gc, libraries, optimize, strip, replace_libs, inspect_llvm) : llvm_postprocess
+    postprocess = ours ? link_step(; bounded, strict, stub_errors, allow, gc, libraries, optimize = stages.llvm, strip, replace_libs, inspect_llvm) : llvm_postprocess
     kw = NamedTuple(kwargs)
     # (the closures below take the arguments from `entry`: a closure has the types of what it captures, so that one that captured the function of the program would be compiled again
     # for each program, and `Ref{Any}` is the same type for all of them)
@@ -265,7 +276,7 @@ function front_end(make, name::Symbol, @nospecialize(args...); program::Bool = f
             entry_args = entry_ref[]
             given = entry[]
             program && length(given) >= 2 && given[1] isa Function && is_signature(given[2]) && early_entry_check(c, given, entry_args; method_table, params = job_params, target)
-            make(entry_args, (; method_table, params = job_params, target = made_for, llvm_postprocess = postprocess, strip = !ours && strip, small), kw)
+            make(entry_args, (; method_table, params = job_params, target = made_for, llvm_postprocess = postprocess, strip = !ours && strip, small, optimize = stages.wasm), kw)
         end
     end
     program && libraries === :bundle && result isa AbstractString && Runtime.bundle_libraries(result, c.libraries[])
@@ -336,7 +347,7 @@ The argument `types` may be specified as a tuple of types, or as the equivalent 
   in Julia for those that have them (and `:system` or `:bundle` for the rest), the default for the targets that can't load a library (WebAssembly, another system or architecture than the host's), or `:error`, which allows none and fails with a [`LibraryCallError`](@ref) (see [Libraries: `BigInt`, `BigFloat`, `Regex`, JLLs and libraries of your own](@ref)).
 * `regexes` is a collection of the patterns (strings, `Regex`es or `(pattern, options)`) of the `Regex`es that the program makes when it runs, for `libraries = :replace`, which makes a program for each pattern when it compiles: the ones that are constants of the program need no mention (see [Regex without PCRE2](@ref)). It is for this compilation, and for no other.
 * `gc` says whether the program has a garbage collector: `:auto` (the default, where the collector is available) has one only if the program needs it, `true` always, `false` never, and a number (`gc = 100`) is `true` that also collects every that many allocations, for finding bugs in the collector (see [Memory and the garbage collector](@ref)).
-* `optimize = true` optimizes the program once more after it is linked, which can make recursion and allocation faster, and `small = true` makes a smaller file, by leaving out what the program does not look at (see [Binary size](@ref)).
+* `optimize = true` optimizes the program once more after it is linked, which can make recursion and allocation faster, and for WebAssembly has `wasm-opt` of [Binaryen](https://github.com/WebAssembly/binaryen) optimize the module too (see [WebAssembly](@ref)). `optimize = :llvm` is the first only, and `optimize = :wasm` the second only (it does not change the order of the sums of a reduction, as the first can). And `small = true` makes a smaller file, by leaving out what the program does not look at (see [Binary size](@ref)).
 * `method_table` is the table of overrides that is compiled with ([`StaticRuntime.method_table`](@ref) by default, see [`@override`](@ref)).
 """
 compile_executable(f::Function; kwargs...) = compile_executable(f, NoArguments; kwargs...)

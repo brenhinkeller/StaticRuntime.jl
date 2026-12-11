@@ -66,3 +66,39 @@ cross_powers(x::Float64, y::Float64) = x^y + log(x) + exp(y) + muladd(x, y, x)
     # (the instruction of fused multiply-add is `llvm.fma` for the relaxed SIMD of WebAssembly, which is on unless `STATIC_RUNTIME_WASM_RELAXED_FMA=0`, and not for Julia's software one)
     StaticRuntime.relaxed_fma_requested() || @test !occursin(r"call [^\n]*@llvm\.fma[\.\(]", text[])
 end
+
+# `optimize = true` has `wasm-opt` optimize the module (here, a script that stands in for it and keeps the arguments, and then the one of `Binaryen_jll`, which has to make a module that runs): it is given the module
+# and replaces it with what it writes, and where there is none the module is as it was linked
+cross_sum(p::Ptr{Float64}, n::Int) = (s = 0.0; for i in 1:n; s += unsafe_load(p, i); end; s)
+Sys.iswindows() || @testset "wasm-opt for WebAssembly" begin
+    dir = mktempdir()
+    script = joinpath(dir, "fake-wasm-opt")
+    write(script, """#!/bin/sh
+        echo "\$@" > "$dir/arguments"
+        for a in "\$@"; do [ "\$p" = "-o" ] && out="\$a"; p="\$a"; done
+        printf 'optimized' > "\$out"
+        """)
+    chmod(script, 0o755)
+    withenv("STATIC_RUNTIME_WASM_OPT" => script) do
+        wasm = compile_shlib([(cross_sum, (Ptr{Float64}, Int))], mktempdir(), "sum"; target = "wasm64-unknown-unknown")
+        @test read(wasm, String) != "optimized" && !isfile(joinpath(dir, "arguments"))
+        wasm = compile_shlib([(cross_sum, (Ptr{Float64}, Int))], mktempdir(), "sum"; target = "wasm64-unknown-unknown", optimize = true)
+        @test read(wasm, String) == "optimized"
+        rm(joinpath(dir, "arguments"))
+        compile_shlib([(cross_sum, (Ptr{Float64}, Int))], mktempdir(), "sum"; target = "wasm64-unknown-unknown", optimize = :llvm)
+        @test !isfile(joinpath(dir, "arguments"))
+        @test read(compile_shlib([(cross_sum, (Ptr{Float64}, Int))], mktempdir(), "sum"; target = "wasm64-unknown-unknown", optimize = :wasm), String) == "optimized"
+        @test_throws ArgumentError compile_shlib([(cross_sum, (Ptr{Float64}, Int))], mktempdir(), "sum"; target = "wasm64-unknown-unknown", optimize = :both)
+        @test occursin("-O2", read(joinpath(dir, "arguments"), String)) && occursin("--enable-memory64", read(joinpath(dir, "arguments"), String))
+    end
+    withenv("STATIC_RUNTIME_WASM_OPT" => joinpath(dir, "none")) do
+        wasm = @test_logs (:warn, r"not a program") compile_shlib([(cross_sum, (Ptr{Float64}, Int))], mktempdir(), "sum"; target = "wasm64-unknown-unknown", optimize = true)
+        @test read(wasm, String) != "optimized"
+    end
+    withenv("STATIC_RUNTIME_WASM_OPT" => nothing) do
+        plain = compile_shlib([(cross_sum, (Ptr{Float64}, Int))], mktempdir(), "sum"; target = "wasm64-unknown-unknown")
+        wasm = compile_shlib([(cross_sum, (Ptr{Float64}, Int))], mktempdir(), "sum"; target = "wasm64-unknown-unknown", optimize = true)
+        @test read(wasm)[1:4] == UInt8[0x00, 0x61, 0x73, 0x6d]
+        @test filesize(wasm) <= filesize(plain)
+    end
+end

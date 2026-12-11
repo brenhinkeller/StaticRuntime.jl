@@ -210,13 +210,13 @@ extra_objects(::Target, path, filename) = String[]
 # What is done around the link, for a system that needs it: before it, after it (`exe` is the file that was made), and when it failed (`err`, with the toolchain that linked)
 before_link(::Target) = nothing
 
-after_link(::Target, exe) = nothing
+after_link(::Target, exe; optimize::Bool = false) = nothing
 
 link_failed(::Target, err) = nothing
 
 # A program for another target than the host's, as IR or as an object, not linked (`output = :llvmir` or `:object`): the code is made as for an executable, with the entry point's `main`, and written next to it as
 # `filenamebase.<triple>.ll` or `.o`
-function make_object(f::Function, types, path::String, filenamebase::String; target::Target, output::Symbol, small::Bool = false, demangle = true, also_expose = Tuple{Function,Tuple{DataType}}[], llvm_postprocess=nothing, kwargs...)
+function make_object(f::Function, types, path::String, filenamebase::String; target::Target, output::Symbol, small::Bool = false, optimize::Bool = false, demangle = true, also_expose = Tuple{Function,Tuple{DataType}}[], llvm_postprocess=nothing, kwargs...)
     funcs = vcat([(f, types)], also_expose)
     StaticCompiler.check_signature(f, types; target = target.static, kwargs...)
     main_wrapper = first(StaticCompiler.compiled_names(funcs; demangle, target = target.static)) # (the name of the function, as `demangle` says)
@@ -247,7 +247,7 @@ end
 
 # the program for the target, linked: StaticCompiler's `compile_executable` with the hooks of the target (see `target_hooks`), the flags of the link that the toolchain takes, and what is linked with it and what follows
 # (the same for the host's own target and for another, which differ in the target and its toolchain)
-function make_executable(@nospecialize(args...); target::Target, small::Bool = false, cflags = ``, output::Symbol = :executable, kwargs...)
+function make_executable(@nospecialize(args...); target::Target, small::Bool = false, optimize::Bool = false, cflags = ``, output::Symbol = :executable, kwargs...)
     before_link(target)
     # (the code generator is only needed where the program is made into objects here: not where the IR goes to a C compiler)
     ir = get(kwargs, :llvm_to_clang, StaticCompiler.needs_ir(target.static))
@@ -265,7 +265,7 @@ function make_executable(@nospecialize(args...); target::Target, small::Bool = f
             link_failed(target, err)
             rethrow()
         end
-        after_link(target, exe)
+        after_link(target, exe; optimize)
         return exe
     finally
         foreach(o -> rm(o; force = true), objects)
