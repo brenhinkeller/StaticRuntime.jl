@@ -14,7 +14,7 @@ module StaticRuntimeLinearAlgebraExt
 
 using StaticRuntime: StaticRuntime, @override
 using LinearAlgebra: LinearAlgebra, BLAS, Schur, LAPACK, BlasFloat, BlasInt, Tridiagonal, SymTridiagonal
-using LinearAlgebra: LAPACKException, PosDefException, checksquare, chkstride1, I, tril, triu
+using LinearAlgebra: LAPACKException, PosDefException, SingularException, checksquare, chkstride1, I, tril, triu
 using LinearAlgebra.LAPACK: chktrans, chkside, chkuplo, chkdiag
 
 # The memory of a tridiagonal matrix, for the check of whether a copy to or from one needs another first (`Base.mightalias`, as in `copyto!`, `lu` and `\`). Base leaves out a band that is empty and `du2` if there
@@ -3373,6 +3373,216 @@ end
 static_set_num_threads(args...; kwargs...) = nothing
 static_get_num_threads(args...; kwargs...) = 1
 
+## Inverse from a Cholesky factor, pivoted Cholesky, condition estimates, and the LQ factorization (`potri!`, `pstrf!`, `gecon!`, `gelqf!`, `ormlq!`, `orglq!`)
+
+# the inverse of `A = L L'` (or `U' U`) from its factor, in the triangle `uplo`: what `inv(cholesky(A))` calls
+function static_potri!(uplo::AbstractChar, A::AbstractMatrix{T}) where {T}
+    chkuplo(uplo)
+    chkstride1(A)
+    n = checksquare(A)
+    for i in 1:n
+        iszero(A[i, i]) && throw(SingularException(i))
+    end
+    X = Matrix{T}(I, n, n)
+    static_potrs!(uplo, A, X)
+    for j in 1:n, i in (uplo == 'U' ? (1:j) : (j:n))
+        A[i, j] = X[i, j]
+    end
+    return A
+end
+
+# The Cholesky factorization with the largest remaining diagonal element as the pivot each time (LAPACK's `pstf2`), for `tol` the smallest pivot that is accepted (a negative `tol` is `n * eps * the largest diagonal element`):
+# `A[piv, piv] = L L'` (or `U' U`), of the rank that was found, with `info = 1` when it is less than `n`. It is written for the upper triangle, and the lower one is that of the adjoint (`u` and `setu!`).
+function static_pstrf!(uplo::AbstractChar, A::AbstractMatrix{T}, tol::Real) where {T<:BlasFloat}
+    chkuplo(uplo)
+    chkstride1(A)
+    n = checksquare(A)
+    R = real(T)
+    upper = uplo == 'U'
+    u(i, j) = upper ? A[i, j] : conj(A[j, i])
+    setu!(v, i, j) = upper ? (A[i, j] = v) : (A[j, i] = conj(v))
+    piv = collect(BlasInt, 1:n)
+    n == 0 && return A, piv, convert(BlasInt, 0), convert(BlasInt, 0)
+    pvt = 1
+    ajj = real(A[1, 1])
+    for i in 2:n
+        d = real(A[i, i])
+        if d > ajj
+            pvt, ajj = i, d
+        end
+    end
+    if ajj <= 0 || isnan(ajj)
+        return A, piv, convert(BlasInt, 0), convert(BlasInt, 1)
+    end
+    dstop = tol < 0 ? n * eps(R) * ajj : R(tol)
+    work = zeros(R, n)      # (what the rows above have taken off each diagonal element)
+    left = Vector{R}(undef, n)
+    for j in 1:n
+        for i in j:n
+            j > 1 && (work[i] += abs2(u(j - 1, i)))
+            left[i] = real(u(i, i)) - work[i]
+        end
+        if j > 1
+            pvt = j
+            for i in j+1:n
+                left[i] > left[pvt] && (pvt = i)
+            end
+            ajj = left[pvt]
+            if ajj <= dstop || isnan(ajj)
+                setu!(convert(T, ajj), j, j)
+                return A, piv, convert(BlasInt, j - 1), convert(BlasInt, 1)
+            end
+        end
+        if j != pvt
+            setu!(u(j, j), pvt, pvt)
+            for i in 1:j-1
+                a, b = u(i, j), u(i, pvt)
+                setu!(b, i, j)
+                setu!(a, i, pvt)
+            end
+            for i in pvt+1:n
+                a, b = u(j, i), u(pvt, i)
+                setu!(b, j, i)
+                setu!(a, pvt, i)
+            end
+            for i in j+1:pvt-1
+                a = conj(u(j, i))
+                setu!(conj(u(i, pvt)), j, i)
+                setu!(a, i, pvt)
+            end
+            setu!(conj(u(j, pvt)), j, pvt)
+            work[j], work[pvt] = work[pvt], work[j]
+            piv[j], piv[pvt] = piv[pvt], piv[j]
+        end
+        ajj = sqrt(ajj)
+        setu!(convert(T, ajj), j, j)
+        for k in j+1:n  # (the row `j` after the diagonal, with the rows above it taken out and then divided by the diagonal)
+            v = u(j, k)
+            for i in 1:j-1
+                v -= conj(u(i, j)) * u(i, k)
+            end
+            setu!(v / ajj, j, k)
+        end
+    end
+    return A, piv, convert(BlasInt, n), convert(BlasInt, 0)
+end
+
+# Higham's estimate of the 1-norm of a matrix `B` that is only known by what it does to a vector (LAPACK's `lacn2`): `apply!(x, false)` is `x = B x`, and `apply!(x, true)` is `x = B' x`
+lacn_sign(x::Real) = x >= 0 ? one(x) : -one(x)
+lacn_sign(x::Complex) = (a = abs(x); a > floatmin(real(x)) ? x / a : one(x))
+lacn_same_signs(x::AbstractVector{<:Real}, signs) = all(i -> lacn_sign(x[i]) == signs[i], eachindex(x))
+lacn_same_signs(x::AbstractVector{<:Complex}, signs) = false
+lacn_size(x::Real) = x
+lacn_size(x::Complex) = abs(x)
+function estimate_norm1(apply!, n::Int, ::Type{T}) where {T}
+    R = real(T)
+    x = fill(one(T) / n, n)
+    apply!(x, false)
+    n == 1 && return R(abs(x[1]))
+    est = sum(abs, x)
+    signs = map(lacn_sign, x)
+    copyto!(x, signs)
+    apply!(x, true)
+    j = argmax(map(abs, x))
+    iter = 2
+    while true
+        fill!(x, zero(T))
+        x[j] = one(T)
+        apply!(x, false)
+        estold = est
+        est = sum(abs, x)
+        (lacn_same_signs(x, signs) || est <= estold) && break
+        signs = map(lacn_sign, x)
+        copyto!(x, signs)
+        apply!(x, true)
+        jlast = j
+        j = argmax(map(abs, x))
+        (lacn_size(x[jlast]) != abs(x[j]) && iter < 5) || break
+        iter += 1
+    end
+    altsgn = one(R)
+    for i in 1:n
+        x[i] = altsgn * (1 + R(i - 1) / (n - 1))
+        altsgn = -altsgn
+    end
+    apply!(x, false)
+    temp = 2 * (sum(abs, x) / (3 * n))
+    return temp > est ? R(temp) : R(est)
+end
+
+# the reciprocal of the condition number of `A` in the 1-norm (`'1'` or `'O'`) or the infinity norm, from its LU factors in `A` and `anorm`, the norm of the matrix
+function static_gecon!(normtype::AbstractChar, A::AbstractMatrix{T}, anorm::Real) where {T<:BlasFloat}
+    normtype in ('0', '1', 'I') || throw(ArgumentError("argument #1 must be one of '0', '1', or 'I', but is '$normtype'"))
+    chkstride1(A)
+    n = checksquare(A)
+    R = real(T)
+    n == 0 && return one(R)
+    (anorm == 0 || isinf(anorm)) && return zero(R)
+    isnan(anorm) && return R(anorm)
+    # (`inv(A) x` is `inv(U) inv(L) x`, and `inv(A)' x` is `inv(L') inv(U') x`; for the infinity norm the matrix whose 1-norm is estimated is `inv(A)'`)
+    inverse!(x) = (static_trsv!('L', 'N', 'U', A, x); static_trsv!('U', 'N', 'N', A, x); x)
+    inverse_adjoint!(x) = (static_trsv!('U', 'C', 'N', A, x); static_trsv!('L', 'C', 'U', A, x); x)
+    apply!(x, adjoint::Bool) = (adjoint == (normtype == 'I') ? inverse!(x) : inverse_adjoint!(x))
+    ainvnm = estimate_norm1(apply!, n, T)
+    return ainvnm == 0 ? zero(R) : (one(R) / ainvnm) / R(anorm)
+end
+
+# The LQ factorization: row `k` of `A` is reflected (conjugated, as LAPACK does) so that `Q = H_k' ... H_1'` and `L` is the lower triangle (the generic `lq!` of LinearAlgebra, which is what `LQPackedQ` expects)
+function static_gelqf!(A::AbstractMatrix{T}, tau::AbstractVector{T}) where {T<:BlasFloat}
+    chkstride1(A, tau)
+    m, n = size(A)
+    check_size("the length of tau", length(tau), min(m, n))
+    fill!(tau, zero(T))
+    for k in 1:min(n - 1 + !(T <: Real), m)
+        x = view(A, k, k:n)
+        T <: Real || conj!(x)
+        tau[k] = LinearAlgebra.reflector!(x)
+        LinearAlgebra.reflectorApply!(view(A, k+1:m, k:n), x, tau[k])
+        T <: Real || conj!(x)
+    end
+    return A, tau
+end
+static_gelqf!(A::AbstractMatrix{T}) where {T<:BlasFloat} = static_gelqf!(A, Vector{T}(undef, min(size(A)...)))
+
+# `Q C`, `Q' C` (`side = 'L'`), `C Q` or `C Q'` of the `Q` of `gelqf!` (`trans` is `'N'`, or `'T'` and `'C'` for the adjoint), by its reflectors, one at a time
+function static_ormlq!(side::AbstractChar, trans::AbstractChar, A::AbstractMatrix{T}, tau::AbstractVector{T}, C::AbstractVecOrMat{T}) where {T<:BlasFloat}
+    chkside(side)
+    chktrans(trans)
+    chkstride1(A, tau, C)
+    (trans == 'T' && T <: Complex) && throw(ArgumentError("trans = 'T' is not supported for a complex matrix: use 'C'"))
+    m, n = ndims(C) == 2 ? size(C) : (size(C, 1), 1)
+    nA = size(A, 2)
+    side == 'L' && m != nA && throw(DimensionMismatch("for a left-sided multiplication, the first dimension of C, $m, must equal the second dimension of A, $nA"))
+    side == 'R' && n != nA && throw(DimensionMismatch("for a right-sided multiplication, the second dimension of C, $n, must equal the second dimension of A, $nA"))
+    k = length(tau)
+    k <= size(A, 1) || throw(DimensionMismatch("tau has $k elements, but A has $(size(A, 1)) rows"))
+    adj = trans != 'N'
+    Qv = A'
+    if side == 'L'
+        for i in (adj ? (k:-1:1) : (1:k))
+            LinearAlgebra.reflectorApply!(view(Qv, i:m, i), adj ? conj(tau[i]) : tau[i], view(C, i:m, :))
+        end
+    else
+        for i in (adj ? (1:k) : (k:-1:1))
+            LinearAlgebra.reflectorApply!(view(C, :, i:nA), view(Qv, i:nA, i), adj ? tau[i] : conj(tau[i]))
+        end
+    end
+    return C
+end
+
+# the first `min(m, n)` rows of `Q`, in `A`
+function static_orglq!(A::AbstractMatrix{T}, tau::AbstractVector{T}, k::Integer = length(tau)) where {T<:BlasFloat}
+    n = size(A, 2)
+    m = min(n, size(A, 1))
+    k <= m || throw(DimensionMismatch("invalid number of reflectors: k = $k should be <= m = $m"))
+    Q = Matrix{T}(I, m, n)
+    static_ormlq!('R', 'N', A, view(tau, 1:Int(k)), Q)
+    for j in 1:n, i in 1:m
+        A[i, j] = Q[i, j]
+    end
+    return m < size(A, 1) ? A[1:m, :] : A
+end
+
 ## The functions that have no replacement in Julia
 
 # The functions of BLAS and LAPACK that are called with a library: in a program for a target that cannot load one (WebAssembly, another system or architecture than the host's: `libraries` is `:replace` there, unless it is
@@ -3409,12 +3619,19 @@ function __init__()
                    (LAPACK.syevr!, static_syevr!), (LAPACK.syev!, static_syev!), (LAPACK.syevd!, static_syevd!), (LAPACK.sygvd!, static_sygvd!), (LAPACK.hetrd!, static_hetrd!), (LAPACK.ormtr!, static_ormtr!), (LAPACK.orgtr!, static_orgtr!),
                    (LAPACK.stev!, static_stev!), (LAPACK.stegr!, static_stegr!), (LAPACK.stebz!, static_stebz!), (LAPACK.stein!, static_stein!),
                    (BLAS.axpby!, static_axpby!), (BLAS.blascopy!, static_blascopy!), (BLAS.iamax, static_iamax), (BLAS.rot!, static_rot!), (BLAS.syr!, static_syr!), (BLAS.her!, static_her!), (BLAS.trmv!, static_trmv!),
+                   (LAPACK.potri!, static_potri!), (LAPACK.pstrf!, static_pstrf!), (LAPACK.gecon!, static_gecon!), (LAPACK.gelqf!, static_gelqf!), (LAPACK.ormlq!, static_ormlq!), (LAPACK.orglq!, static_orglq!),
                    (LAPACK.lacpy!, static_lacpy!), (BLAS.set_num_threads, static_set_num_threads), (BLAS.get_num_threads, static_get_num_threads))
         StaticRuntime.replace_on_target!(:replace, f, g) # (`libraries = :replace`, which is the default for the targets that cannot load a library: in place of the one that backs BLAS)
     end
     # (the others, for such a target: an error that says so, in place of a call of a library that is not there)
     for (M, name) in LIBRARY_FUNCTIONS
         StaticRuntime.replace_on_target!(:cross, getfield(M, name), getfield(@__MODULE__, Symbol("no_library_", M, "_", name)))
+    end
+    # (and the same, for `libraries = :replace`, which says so when compiling a call of one that has no replacement above: `warn_unreplaced!`)
+    replaced = StaticRuntime.REGISTRY.replacements[:replace]
+    for (M, name) in LIBRARY_FUNCTIONS
+        f = getfield(M, name)
+        haskey(replaced, f) || StaticRuntime.replace_on_target!(:unreplaced, f, getfield(@__MODULE__, Symbol("no_library_", M, "_", name)))
     end
 end
 

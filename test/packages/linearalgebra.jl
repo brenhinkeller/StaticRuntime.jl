@@ -54,6 +54,10 @@
         "hessenberg"          => () -> (a = [sin(i * j) + (j - i) for i in 1:6, j in 1:6]; F = hessenberg(a); Q = Matrix(F.Q); round(Int, 1e6 * norm(Q * F.H * Q' - a))),
         "exp, nonsymmetric"   => () -> round(Int, 1000 * sum(exp([1.0 200.0 0.0; 0.001 2.0 30.0; 0.0 0.01 3.0]))),
         "sqrt and log"        => () -> (a = [4.0 1.0 0.5; 0.2 3.0 1.0; 0.1 0.3 5.0]; round(Int, 1000 * (sum(sqrt(a)) + sum(log(a))))),
+        "inv(cholesky)"       => () -> (a = [4.0 1.0 0.5; 1.0 3.0 0.2; 0.5 0.2 2.0]; round(Int, 1e6 * sum(inv(cholesky(Symmetric(a)))))),
+        "cholesky, pivoted"   => () -> (a = [4.0 1.0 0.5; 1.0 3.0 0.2; 0.5 0.2 2.0]; F = cholesky(Symmetric(a), RowMaximum()); round(Int, 1e6 * norm(F.L * F.U - a[F.p, F.p]) + sum(F.p) + 1000 * F.rank)),
+        "lq"                  => () -> (a = [sin(i * j) + (i == j) for i in 1:4, j in 1:6]; F = lq(a); round(Int, 1e6 * norm(F.L * F.Q - a) + 1000 * sum(abs, F.L))),
+        "gecon!"              => () -> (a = [4.0 1.0 0.5; 1.0 3.0 0.2; 0.5 0.2 2.0]; F = lu(a); round(Int, 1e6 * LinearAlgebra.LAPACK.gecon!('1', F.factors, opnorm(a, 1)))),
         "sylvester, lyap"     => () -> (a = [4.0 1.0; 2.0 3.0]; b = [1.0 0.0; 1.0 2.0]; c = [1.0 2.0; 3.0 4.0]; round(Int, 1000 * (sum(sylvester(a, b, c)) + sum(lyap(a, c))))),
         ]
         check_cases(replace_cases; libraries = :replace)
@@ -62,6 +66,13 @@
         everything = @eval () -> $calls
         exe = compile_main(everything; libraries = :replace)
         @test !occursin("blastrampoline", String(read(exe)))
+    end
+
+    @testset "`libraries = :replace` warns of a library function that it has no replacement for" begin
+        wanted = @eval () -> round(Int, 100 * real(det(bunchkaufman(Hermitian([4.0 1.0im; -1.0im 3.0])))))   # (`LAPACK.hetrf!`: Hermitian)
+        found = @eval () -> round(Int, 100 * det(lu([2.0 1.0; 1.0 3.0])))                          # (all replaced)
+        @test_logs (:warn, r"no replacement written in Julia for `LAPACK.hetrf!`") match_mode = :any compile_main(wanted; libraries = :replace)
+        @test_logs compile_main(found; libraries = :replace)
     end
 
     @testset "BLAS: products and norms" begin

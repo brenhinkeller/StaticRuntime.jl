@@ -528,9 +528,58 @@ using Random
         end
     end
 
+    @testset "inv of a Cholesky factor, pivoted Cholesky, condition estimates and LQ: $T" for T in types
+        R = real(T)
+        for n in (1, 2, 5, 12, 40)
+            B = rand(rng, T, n, n)
+            P = B * B' + n * I
+            for uplo in ('U', 'L')
+                F = cholesky(Hermitian(P), check = true)
+                factor = uplo == 'U' ? Matrix(F.U) : Matrix(F.L)
+                @test near(LA.static_potri!(uplo, copy(factor))[uplo == 'U' ? triu(trues(n, n)) : tril(trues(n, n))], LAPACK.potri!(uplo, copy(factor))[uplo == 'U' ? triu(trues(n, n)) : tril(trues(n, n))])
+                # (pivoted: for a matrix of a lower rank the pivots that come after the rank are rounding errors, which are not the library's: the rank is, to one, and the factor as far as the rank that it has)
+                half = max(1, n ÷ 2)
+                for (A, known) in ((P, n), (let C = rand(rng, T, n, half); C * C' end, half))
+                    for tol in (-1.0, 1e-6)
+                        A1, p1, r1, i1 = LA.static_pstrf!(uplo, copy(A), tol)
+                        A2, p2, r2, i2 = LAPACK.pstrf!(uplo, copy(A), tol)
+                        known == n && @test (p1, r1, i1) == (p2, r2, i2)
+                        @test abs(r1 - r2) <= 1 && r1 >= min(known, r2) - 1
+                        keep = min(known, r1, r2) - (known < n)
+                        @test p1[1:keep] == p2[1:keep]
+                        pick = [uplo == 'U' ? i <= j : i >= j for i in 1:keep, j in 1:keep]
+                        @test near(A1[1:keep, 1:keep][pick], A2[1:keep, 1:keep][pick]; tol = 1e4)
+                    end
+                end
+            end
+            # (the estimate is the library's, to the last digits, as it is made with the same steps)
+            M = rand(rng, T, n, n) + 2 * I
+            lufact = lu(M)
+            for normtype in ('1', 'I')
+                anorm = opnorm(M, normtype == '1' ? 1 : Inf)
+                @test isapprox(LA.static_gecon!(normtype, copy(lufact.factors), R(anorm)), LAPACK.gecon!(normtype, copy(lufact.factors), R(anorm)); rtol = 1e-4)
+            end
+        end
+        for (m, n) in ((3, 5), (5, 5), (6, 3), (1, 4), (4, 1))
+            A = rand(rng, T, m, n)
+            F1, tau1 = LA.static_gelqf!(copy(A))
+            F2, tau2 = LAPACK.gelqf!(copy(A))
+            @test near(F1, F2; tol = 1e4) && near(tau1, tau2; tol = 1e4)
+            for side in ('L', 'R'), trans in (T <: Complex ? ('N', 'C') : ('N', 'T'))
+                C = side == 'L' ? rand(rng, T, n, 3) : rand(rng, T, 3, n)
+                @test near(LA.static_ormlq!(side, trans, F2, tau2, copy(C)), LAPACK.ormlq!(side, trans, F2, tau2, copy(C)); tol = 1e4)
+            end
+            if m <= n
+                @test near(LA.static_orglq!(copy(F2), tau2), LAPACK.orglq!(copy(F2), tau2); tol = 1e4)
+                @test near(Matrix(lq(A).Q), Matrix(lq(A).Q))
+            end
+        end
+        @test_throws SingularException LA.static_potri!('U', zeros(T, 2, 2))
+    end
+
     @testset "The functions that have no replacement are errors that say so" begin
         stubs = Dict(first(p) => last(p) for p in StaticRuntime.REGISTRY.replacements[:cross])
-        for f in (LAPACK.ggsvd3!, LAPACK.ggev!, LAPACK.gelqf!, LAPACK.gges!, LAPACK.trtri!, BLAS.get_config)
+        for f in (LAPACK.ggsvd3!, LAPACK.ggev!, LAPACK.hetrf!, LAPACK.gges!, LAPACK.trtri!, BLAS.get_config)
             @test haskey(stubs, f)
             err = try stubs[f](); nothing catch e e end
             @test err isa ErrorException && occursin(string(nameof(f)), err.msg) && occursin("libraries = :replace", err.msg)

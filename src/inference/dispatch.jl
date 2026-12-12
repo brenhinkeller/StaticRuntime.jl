@@ -323,12 +323,14 @@ function CC.abstract_call_gf_by_type(interp::OverridesInterpreter, @nospecialize
                                      max_methods::Int)
     c = compilation()
     if sv isa CC.InferenceState
+        warn_unreplaced!(c, f)
         # (a function that the target does not have, replaced by one of Julia's: see `replace_on_target!`)
         replacement = target_replacement(f)
         replacement === nothing || return redirect(interp, replacement, Any[], 2, arginfo, si, vtypes, sv)
         # (a call with keywords is `Core.kwcall(keywords, f, args...)`: the same, with the function that is called replaced)
         if f === Core.kwcall && length(arginfo.argtypes) >= 3
             called = CC.singleton_type(arginfo.argtypes[3])
+            called === nothing || warn_unreplaced!(c, called)
             replacement = called === nothing ? nothing : target_replacement(called)
             replacement === nothing || return redirect(interp, kwcall_with, Any[replacement], 2, arginfo, si, vtypes, sv; positions = Int[2; 4:length(arginfo.argtypes)])
         end
@@ -623,6 +625,19 @@ function target_replacement(replacements, target::Target, replace_libs::Bool, @n
     # (`:cross`: for every program that is made for another target than the host's: what a function of a library is, where there is no library to call)
     table = is_cross(target) ? get(replacements, :cross, nothing) : nothing
     return table === nothing ? nothing : get(table, f, nothing)
+end
+
+# `libraries = :replace` and a function of a library that has no replacement written in Julia (what a package registers in the table `:unreplaced`, with the function that says so): the program is told, once for each
+# function, as what it does is not what `:replace` is for: it calls the library where the target can load one (and so needs it when it is run), or stops with an error where it cannot
+function warn_unreplaced!(c::Compilation, @nospecialize(f))
+    c.settings.replace_libs || return nothing
+    table = get(c.registered.replacements, :unreplaced, nothing)
+    (table === nothing || !haskey(table, f) || f in c.unreplaced) && return nothing
+    push!(c.unreplaced, f)
+    what = is_cross(c.target) ? "the program stops with an error if it reaches the call: a program for this target cannot load a library" :
+                                "the program calls the library, which has to be there when it is run (as without `libraries = :replace`)"
+    @warn "`libraries = :replace` has no replacement written in Julia for `$(nameof(parentmodule(f))).$(nameof(f))`: $what"
+    return nothing
 end
 
 ## The target of the program, a constant

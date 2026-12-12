@@ -291,6 +291,7 @@ Base.@kwdef mutable struct Compilation
     pass::Int = 0
     started::Float64 = time()                                         # when the compilation began, and when the pass did (for what is said if it takes long: `progress_report`)
     pass_started::Float64 = time()
+    unreplaced::Set{Any} = Set{Any}()                                 # the functions of libraries that `libraries = :replace` has no replacement for and that the program calls (said once each: `warn_unreplaced!`)
     current::Any = nothing                                            # the method that inference looked at last (a diagnostic: it is written without a lock, and read from another thread)
     closures::ClosureState = ClosureState(noted = Dict{Any,Vector{Type}}(k => copy(v) for (k, v) in registered.noted)) # (the types registered before the program: callbacks, and noted types)
     boxes::BoxState = BoxState()
