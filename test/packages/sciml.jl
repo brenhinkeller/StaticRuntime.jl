@@ -9,6 +9,7 @@ sc_decay!(du, u, p, t) = (du[1] = -p * u[1]; du[2] = -2p * u[2]; nothing)
 sc_lorenz(u, p, t) = SVector(p[1] * (u[2] - u[1]), u[1] * (p[2] - u[3]) - u[2], u[1] * u[2] - p[3] * u[3])
 sc_lorenz!(du, u, p, t) = (du[1] = p[1] * (u[2] - u[1]); du[2] = u[1] * (p[2] - u[3]) - u[2]; du[3] = u[1] * u[2] - p[3] * u[3]; nothing)
 sc_bounce(u, p, t) = SVector(u[2], -9.8)
+sc_bounce!(du, u, p, t) = (du[1] = u[2]; du[2] = -9.8; nothing)
 sc_problem(u0 = 1.0, p = 2.0) = ODEProblem{false, SciMLBase.FullSpecialize}(sc_decay, u0, (0.0, 1.0), p)
 sc_solve_decay(alg; kw...) = () -> (sol = solve(sc_problem(1.0, 2.0 + opaque(0.0) - 1), alg; kw...); println(round(sol.u[end]; digits = 4), " ", length(sol.t)); 0)
 
@@ -48,6 +49,9 @@ end
         "ImplicitEuler (stiff)"    => sc_solve_decay(ImplicitEuler()),
         "DiscreteCallback"         => () -> (cb = DiscreteCallback((u, t, integ) -> t > 0.5, integ -> (integ.u = integ.u * 2); save_positions = (false, false)); sol = solve(sc_problem(1.0, 2.0 + opaque(0.0) - 1), Tsit5(); callback = cb); println(round(sol.u[end]; digits = 4)); 0),
         "ContinuousCallback"       => () -> (cb = ContinuousCallback((u, t, integ) -> u[1], integ -> (integ.u = SVector(integ.u[1], -0.9 * integ.u[2]))); sol = solve(ODEProblem{false, SciMLBase.FullSpecialize}(sc_bounce, SVector(1.0, 0.0 + opaque(0.0) - 1), (0.0, 3.0), nothing), Tsit5(); callback = cb); println(round(sol.u[end][1]; digits = 3), " ", length(sol.t)); 0),
+        # (a problem made without `FullSpecialize` keeps its callbacks as they are given: see `ext/StaticRuntimeDiffEqBaseExt.jl`)
+        "DiscreteCallback, default specialization" => () -> (cb = DiscreteCallback((u, t, integ) -> t > 0.5, integ -> (integ.u = integ.u * 2); save_positions = (false, false)); sol = solve(ODEProblem(sc_decay, 1.0, (0.0, 1.0), 2.0 + opaque(0.0) - 1), Tsit5(); callback = cb); println(round(sol.u[end]; digits = 4)); 0),
+        "ContinuousCallback, in place, default specialization" => () -> (cb = ContinuousCallback((u, t, integ) -> u[1], integ -> (integ.u[2] = -0.9 * integ.u[2])); sol = solve(ODEProblem(sc_bounce!, [1.0, 0.0 + opaque(0.0) - 1], (0.0, 3.0), nothing), Tsit5(); callback = cb); println(round(sol.u[end][1]; digits = 3), " ", length(sol.t)); 0),
         "ODEProblem(f, ...), scalar" => sc_plain(sc_decay, 1.0),
         "ODEProblem(f, ...), SVector" => () -> (sol = solve(ODEProblem(sc_lorenz, SVector(1.0, 0.0, 0.0), (0.0, 1.0), SVector(10.0, opaque(28.0), 8 / 3)), Tsit5()); println(round.(sol.u[end]; digits = 3)); 0),
         "ODEProblem(f!, ...), in place" => sc_plain(sc_decay!, [1.0, 1.0]),
