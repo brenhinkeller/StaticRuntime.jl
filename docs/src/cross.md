@@ -164,7 +164,7 @@ stats.total(new Float64Array([1, 2, 3.5]), 3);          // 6.5
   const { value, seconds } = await julia.total(new Float64Array([1, 2, 3.5]), 3);          // a function of the library by its name (or `julia.call('total', ...)`)
   julia.terminate();                                                                          // stops what runs, and fails what waits
   ```
-  The module is compiled once, and each call has a library of its own. Integers that Julia gives the page are numbers, and arrays are typed arrays. What Julia calls on the page has to return `Nothing`, because the
+  The module is compiled once, and each call has a library of its own: `new Julia(handlers, { keep: true })` has one library that every call uses instead, so that what a call leaves in it (a global, the heap) is there for the next, which is how a page steps a model a few steps at a time (it is made again after an error). Integers that Julia gives the page are numbers, and arrays are typed arrays. What Julia calls on the page has to return `Nothing`, because the
   page is not waiting: for one that answers (the `progress` below that says whether to go on), load the library with `load` in a worker of your own.
 * **Functions of the page.** `@jsimport` declares a function that Julia calls and the page gives, to report progress, say, or to ask whether to go on:
 

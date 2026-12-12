@@ -45,6 +45,14 @@ if (!isMainThread) {
         'Float64Array,0.5,BigInt64Array,3,Uint8Array,Float32Array,påth 3');
   check('empty ones', [seen[1][0].length, seen[1][1].length, seen[1][4]], '3,0,');
 
+  // (each call has a library of its own, unless `keep`: then what a call leaves in it, as `remember` does in a dictionary, is there for the next, until an error stops it)
+  check('a library for each call', [(await julia.remember(1)).value, (await julia.remember(2)).value], '3,3');
+  const keeper = new Julia({}, { keep: true });
+  check('one library for the calls', [(await keeper.remember(1)).value, (await keeper.remember(2)).value, (await keeper.remember(2)).value], '3,6,6');
+  check('an error stops it', (await rejected(keeper.checked(-1))).message.includes('negative'), true);
+  check('and it is made again', [(await keeper.remember(7)).value, (await keeper.remember(8)).value], '3,6');
+  keeper.terminate();
+
   check('the wrong number of arguments', (await rejected(julia.total(1))).message, 'total takes 2 arguments, not 1');
   check('a function that is not there', (await rejected(julia.call('nothing_here'))).message, 'the library has no function nothing_here');
   const stopped = julia.total(new Float64Array([1]), 1);

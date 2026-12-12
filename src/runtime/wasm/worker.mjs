@@ -3,10 +3,11 @@
 //
 //   import { Julia } from './__NAME__.worker.mjs';
 //   const julia = new Julia({ progress(n, total) { bar.value = n / total; } });   // the functions of the page that Julia calls (`@jsimport`), by their names
+//   const julia = new Julia(handlers, { keep: true });                            // the same library for every call, so that what a call leaves in it (globals, the heap) is there for the next
 //   const { value, seconds } = await julia.f(a, b);                               // a function of the library, by its name; `julia.call('f', a, b)` is the same
 //   julia.terminate();                                                            // stops what is running, and fails what waits
 //
-// The library runs in a Web Worker, so the page does not freeze. The module is compiled once, and each call has a library of its own (one that stopped on an error is not used again). What Julia
+// The library runs in a Web Worker, so the page does not freeze. The module is compiled once, and each call has a library of its own (one that stopped on an error is not used again), unless `keep` is given: then there is one, which each call uses, and that is made again after an error. What Julia
 // calls on the page has to return `Nothing`: it is called from where Julia is running, and the page is not (an `Int` is passed on as a number, a `Vector` as a typed array, a `String` as a text).
 const EXPORTS = __EXPORTS__;   // the functions of the library, and how many arguments each takes
 
@@ -24,16 +25,19 @@ if (typeof WorkerGlobalScope !== 'undefined' && self instanceof WorkerGlobalScop
       postMessage({ type: 'import', name, args: values }, values.filter((v) => ArrayBuffer.isView(v)).map((v) => v.buffer));
     },
   });
-  onmessage = async ({ data: { id, name, args } }) => {
-    let said = '';
+  let said = '', kept = null;   // (what the library said on the error output, and the library that the calls share, if `keep`)
+  onmessage = async ({ data: { id, name, args, keep } }) => {
+    said = '';
     try {
       const { load } = await loading;
-      const library = await load(await compiled(), { imports, stdout: () => {}, stderr: (text) => { said = (said + text).slice(-2000); } });
+      const make = async () => load(await compiled(), { imports, stdout: () => {}, stderr: (text) => { said = (said + text).slice(-2000); } });
+      const library = keep ? (kept ??= await make()) : await make();
       if (typeof library[name] !== 'function') throw new Error(`the library has no function ${name}`);
       const t = performance.now();
       const value = library[name](...args);
       postMessage({ type: 'result', id, value, seconds: (performance.now() - t) / 1000 });
     } catch (e) {
+      kept = null; // (a library that stopped is not used again)
       const error = said.slice(said.lastIndexOf('ERROR')).trim();
       postMessage({ type: 'error', id, message: error.startsWith('ERROR') ? `${e.message}\n${error}` : e.message });
     }
@@ -42,9 +46,10 @@ if (typeof WorkerGlobalScope !== 'undefined' && self instanceof WorkerGlobalScop
 
 // ---- the page
 export class Julia {
-  #worker; #handlers; #pending = new Map(); #next = 1;
-  constructor(handlers = {}) {
+  #worker; #handlers; #keep; #pending = new Map(); #next = 1;
+  constructor(handlers = {}, { keep = false } = {}) {
     this.#handlers = handlers;
+    this.#keep = keep;
     this.#worker = new Worker(import.meta.url, { type: 'module' });
     this.#worker.onmessage = ({ data: m }) => {
       if (m.type === 'import') return this.#handlers[m.name]?.(...m.args);
@@ -62,7 +67,7 @@ export class Julia {
     return new Promise((resolve, reject) => {
       const id = this.#next++;
       this.#pending.set(id, { resolve, reject });
-      this.#worker.postMessage({ id, name, args });
+      this.#worker.postMessage({ id, name, args, keep: this.#keep });
     });
   }
   terminate() {
