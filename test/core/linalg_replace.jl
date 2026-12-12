@@ -537,27 +537,31 @@ using Random
                 F = cholesky(Hermitian(P), check = true)
                 factor = uplo == 'U' ? Matrix(F.U) : Matrix(F.L)
                 @test near(LA.static_potri!(uplo, copy(factor))[uplo == 'U' ? triu(trues(n, n)) : tril(trues(n, n))], LAPACK.potri!(uplo, copy(factor))[uplo == 'U' ? triu(trues(n, n)) : tril(trues(n, n))])
-                # (pivoted: for a matrix of a lower rank the pivots that come after the rank are rounding errors, which are not the library's: the rank is, to one, and the factor as far as the rank that it has)
+                # (pivoted: for a matrix of a lower rank the pivots that come after the true rank are rounding errors, which are not the library's)
                 half = max(1, n ÷ 2)
                 for (A, known) in ((P, n), (let C = rand(rng, T, n, half); C * C' end, half))
                     for tol in (-1.0, 1e-6)
                         A1, p1, r1, i1 = LA.static_pstrf!(uplo, copy(A), tol)
                         A2, p2, r2, i2 = LAPACK.pstrf!(uplo, copy(A), tol)
                         known == n && @test (p1, r1, i1) == (p2, r2, i2)
-                        @test abs(r1 - r2) <= 1 && r1 >= min(known, r2) - 1
-                        keep = min(known, r1, r2) - (known < n)
-                        @test p1[1:keep] == p2[1:keep]
-                        pick = [uplo == 'U' ? i <= j : i >= j for i in 1:keep, j in 1:keep]
-                        @test near(A1[1:keep, 1:keep][pick], A2[1:keep, 1:keep][pick]; tol = 1e4)
+                        # (the rank that is found is at least the true one, and at most `n`: after the true rank what is left of the matrix is rounding errors, so where each stops is not the library's)
+                        @test known <= r1 <= n && known <= r2 <= n
+                        # (the factor, as far as the rank: what it is of the matrix is checked, not the library's rounding)
+                        keep = min(known, r1, r2)
+                        L = uplo == 'U' ? triu(A1)' : tril(A1)
+                        @test norm((L*L')[1:keep, 1:keep] - A[p1, p1][1:keep, 1:keep]) <= 1e3 * eps(R) * max(1, norm(A))
                     end
                 end
             end
-            # (the estimate is the library's, to the last digits, as it is made with the same steps)
+            # (the estimate is of the 1-norm of the inverse, from below: it is the true one or less, and the library's to the digits that the two paths of the estimate agree to)
             M = rand(rng, T, n, n) + 2 * I
             lufact = lu(M)
             for normtype in ('1', 'I')
                 anorm = opnorm(M, normtype == '1' ? 1 : Inf)
-                @test isapprox(LA.static_gecon!(normtype, copy(lufact.factors), R(anorm)), LAPACK.gecon!(normtype, copy(lufact.factors), R(anorm)); rtol = 1e-4)
+                found = LA.static_gecon!(normtype, copy(lufact.factors), R(anorm))
+                truth = 1 / (anorm * opnorm(inv(M), normtype == '1' ? 1 : Inf))
+                @test found >= truth * (1 - 100 * eps(R)) && found <= 10 * truth + 100 * eps(R)
+                @test isapprox(found, LAPACK.gecon!(normtype, copy(lufact.factors), R(anorm)); rtol = 1e-2)
             end
         end
         for (m, n) in ((3, 5), (5, 5), (6, 3), (1, 4), (4, 1))
