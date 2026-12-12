@@ -35,8 +35,10 @@ end
 
 en_show(x) = (println(round.(x; digits = 6)); 0)
 
+# (Not on Windows: the expected values are Julia's own, from Enzyme running in this process, and there Enzyme's JIT fails before the program is compiled: "JIT session error: Symbols not found: [ jl_get_pgcstack_resolved ]"
+# with Julia 1.14.0-beta2 on CI. What a compiled program does there is not tested.)
 @testset "Enzyme" begin
-    check_cases([
+    Sys.iswindows() ? (@test_skip false) : check_cases([
         "reverse, a number"         => () -> en_show(Enzyme.autodiff(Reverse, en_f, Active, Active(opaque(1.5)))[1][1]),
         "reverse, Const and Active" => () -> en_show(Enzyme.autodiff(Reverse, en_energy, Active, Const(EnParams(2.0, 3.0)), Active(opaque(0.7)))[1][2]),
         "reverse, a vector"         => () -> (x = [opaque(1.0), 2.0, 3.0, 0.5]; dx = zeros(4); Enzyme.autodiff(Reverse, en_rosen, Active, Duplicated(x, dx)); en_show(dx)),
