@@ -58,6 +58,7 @@ julia_call(interp::CC.AbstractInterpreter, @nospecialize(f), arginfo::CC.ArgInfo
 # (`restore_nospecializeinfer!` puts it back; `STATIC_RUNTIME_NOSPECIALIZEINFER=0` leaves it).
 function CC.abstract_call_method(interp::OverridesInterpreter, method::Method, @nospecialize(sig), sparams::Core.SimpleVector, hardlimit::Bool, si::CC.StmtInfo, sv::CC.AbsIntState)
     c = compilation()
+    c.current = method
     if c.settings.precise_nospecializeinfer && method.nospecializeinfer
         method.nospecializeinfer = false
         push!(c.nospecializeinfer, method)

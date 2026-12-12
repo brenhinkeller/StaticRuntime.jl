@@ -289,6 +289,9 @@ Base.@kwdef mutable struct Compilation
     trace::Trace = Trace()                                            # what `STATIC_RUNTIME_TRACE` says, read when the compilation starts
     id::Int = new_compilation_id(settings)                            # the name of this compilation's inference cache (see `purge_inferred!`)
     pass::Int = 0
+    started::Float64 = time()                                         # when the compilation began, and when the pass did (for what is said if it takes long: `progress_report`)
+    pass_started::Float64 = time()
+    current::Any = nothing                                            # the method that inference looked at last (a diagnostic: it is written without a lock, and read from another thread)
     closures::ClosureState = ClosureState(noted = Dict{Any,Vector{Type}}(k => copy(v) for (k, v) in registered.noted)) # (the types registered before the program: callbacks, and noted types)
     boxes::BoxState = BoxState()
     slots::SlotState = SlotState(settings.slots)
@@ -333,6 +336,42 @@ function say_warnings!(c::Compilation)
     return nothing
 end
 
+## Progress
+#
+# A compilation says nothing while it runs, so one that takes long cannot be told from one that is stuck. After `STATIC_RUNTIME_PROGRESS` seconds (60 by default; `0` says nothing) it writes
+# a line to the standard error, and again every that many seconds more: how long it has been, which pass it is in, and the method that inference was last in (where a compilation that is
+# stuck in a loop of inference is). A task of the interactive threads writes it, since the thread that compiles does not stop to write (a Julia that has none says nothing). It is also what
+# is written when the compilation is interrupted with Ctrl-C (`run_passes`).
+function progress_interval()
+    v = tryparse(Float64, get(ENV, "STATIC_RUNTIME_PROGRESS", "60"))
+    return v === nothing ? 60.0 : v
+end
+
+function progress_report(c::Compilation, now::Float64 = time())
+    in_method = c.current isa Method ? string("`", c.current.module, ".", c.current.name, "` (", basename(string(c.current.file)), ":", c.current.line, ")") : "nothing yet"
+    return string(round(Int, now - c.started), " s so far, in pass ", c.pass, " (", round(Int, now - c.pass_started), " s), inference was last in ", in_method)
+end
+
+# the task that writes it, and what stops it
+function start_progress(c::Compilation)
+    interval = progress_interval()
+    (interval > 0 && Threads.nthreads(:interactive) > 0) || return nothing
+    stop = Threads.Atomic{Bool}(false)
+    Threads.@spawn :interactive begin
+        next = c.started + interval
+        while !stop[]
+            sleep(0.25)
+            (time() >= next && !stop[]) || continue
+            @info string("StaticRuntime is still compiling: ", progress_report(c), ". A large program can take minutes. `STATIC_RUNTIME_TRACE=1` writes what each pass does, ",
+                         "Ctrl-C says where it was, and `STATIC_RUNTIME_PROGRESS=0` turns this message off.")
+            next = time() + interval
+        end
+    end
+    return stop
+end
+stop_progress(stop::Nothing) = nothing
+stop_progress(stop::Threads.Atomic{Bool}) = (stop[] = true; nothing)
+
 const CURRENT_COMPILATION = Ref{Union{Nothing,Compilation}}(nothing)
 const COMPILATION_LOCK = ReentrantLock()
 const LAST_COMPILATION = Ref{Union{Nothing,Compilation}}(nothing) # (only for looking at what the last compilation found: `slots_report`)
@@ -360,9 +399,11 @@ function with_compilation(f; target::Target = default_target(), kwargs...)
         previous = CURRENT_COMPILATION[]
         CURRENT_COMPILATION[] = c
         LAST_COMPILATION[] = c
+        progress = start_progress(c)
         try
             return f(c)
         finally
+            stop_progress(progress)
             CURRENT_COMPILATION[] = previous
             restore_nospecializeinfer!(c)
             purge_inferred!(c)

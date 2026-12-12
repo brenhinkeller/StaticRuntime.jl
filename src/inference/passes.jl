@@ -53,6 +53,7 @@ take away the inference results that are no longer right (`invalidate_stale!`, b
 """
 function begin_pass!(c::Compilation)
     c.pass += 1
+    c.pass_started = time()
     begin_pass!(c.closures); begin_pass!(c.boxes); begin_pass!(c.slots); begin_pass!(c.dispatch); begin_pass!(c.objects)
     c.key = inference_key(c)
     c.answers = pass_answers(c)
@@ -86,6 +87,7 @@ function run_passes(c::Compilation, compile)
             if e isa SlotsChanged
                 slots_retry = true
             else
+                e isa InterruptException && println(stderr, "\nStaticRuntime was interrupted: ", progress_report(c), ". `STATIC_RUNTIME_TRACE=1` writes what each pass does.")
                 (e isa UnsupportedCodeError || e isa InferenceError) || rethrow()
                 failure = e
                 had_failure = true

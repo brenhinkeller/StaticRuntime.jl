@@ -1,6 +1,37 @@
 # The state of the process that compiles: what a compilation is made of and leaves behind (`src/inference/compilation.jl`, `src/registry.jl`). This file is the last of the tests, so that what it looks at is
 # what all of the others left.
 
+# A compilation that takes long says so, and says where it is (`STATIC_RUNTIME_PROGRESS` is the seconds that it waits; `0` is never), also when it is interrupted
+@testset "A compilation that takes long says so" begin
+    if Threads.nthreads(:interactive) > 0
+        withenv("STATIC_RUNTIME_PROGRESS" => "0.3") do
+            @test_logs (:info, r"StaticRuntime is still compiling: \d+ s so far, in pass 0") match_mode = :any StaticRuntime.with_compilation(c -> sleep(1.2))
+        end
+        withenv("STATIC_RUNTIME_PROGRESS" => "0") do
+            @test_logs StaticRuntime.with_compilation(c -> sleep(0.8))
+        end
+    end
+    c = StaticRuntime.Compilation()
+    @test occursin("inference was last in nothing yet", StaticRuntime.progress_report(c))
+    c.current = first(methods(sum, (Vector{Int},)))
+    c.pass = 3
+    @test occursin(r"in pass 3 .* inference was last in `Base\.sum`", StaticRuntime.progress_report(c))
+    Sys.iswindows() || @testset "interrupted" begin
+        out = mktemp() do path, io
+            redirect_stderr(io) do
+                try
+                    StaticRuntime.with_compilation(d -> StaticRuntime.run_passes(d, _ -> throw(InterruptException())))
+                catch e
+                    e isa InterruptException || rethrow()
+                end
+            end
+            flush(io)
+            read(path, String)
+        end
+        @test occursin("StaticRuntime was interrupted: ", out) && occursin("in pass 1", out)
+    end
+end
+
 @testset "A compilation is its own" begin
     StaticRuntime.with_compilation() do c
         @test StaticRuntime.compilation() === c
