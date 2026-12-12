@@ -31,7 +31,10 @@ define linkonce_odr void @static_errputs(ptr %msg) {
 ; (the field of the task that has the current scope, 120 bytes before it (152 in Julia 1.14.0-alpha2), is `nothing`, the object that the program has (see `link_runtime!`): the
 ; values of a `ScopedValue` are not set, as it is in a task that none has set one in)
 @static_jl_nothing = external hidden global i8
-@_static_task = internal global { [49 x i64], ptr, [78 x i64] } { [49 x i64] zeroinitializer, ptr getelementptr inbounds (i8, ptr @static_jl_nothing, i64 16), [78 x i64] zeroinitializer }, align 16
+; (the field of the task that has its thread state, `ptls`, 16 bytes after the pointer that `julia.get_pgcstack` gives, is a zeroed dummy of its own: code that was not inlined with the shims, as that of a derivative
+; that Enzyme makes is, polls with `julia.safepoint` by reading `ptls->safepoint`, and a null `ptls` would be a crash. The shim for the poll does nothing with what it reads)
+@_static_ptls = internal global [64 x i64] zeroinitializer, align 16
+@_static_task = internal global { [49 x i64], ptr, [16 x i64], i64, [61 x i64] } { [49 x i64] zeroinitializer, ptr getelementptr inbounds (i8, ptr @static_jl_nothing, i64 16), [16 x i64] zeroinitializer, i64 ptrtoint (ptr @_static_ptls to i64), [61 x i64] zeroinitializer }, align 16
 
 define internal void @_static_oom() noreturn {
   call void @static_errputs(ptr @_static_oom_msg)
@@ -671,7 +674,7 @@ over:
 ok:
   %slot = getelementptr inbounds ptr, ptr @_static_handlers, i64 %n
   store ptr %h, ptr %slot, align 8
-  %scope_now = load ptr, ptr getelementptr inbounds ({ [49 x i64], ptr, [78 x i64] }, ptr @_static_task, i32 0, i32 1), align 8
+  %scope_now = load ptr, ptr getelementptr inbounds ({ [49 x i64], ptr, [16 x i64], i64, [61 x i64] }, ptr @_static_task, i32 0, i32 1), align 8
   %scope_slot = getelementptr inbounds ptr, ptr @_static_scopes, i64 %n
   store ptr %scope_now, ptr %scope_slot, align 8
   %n1 = add i64 %n, 1
@@ -689,7 +692,7 @@ define linkonce_odr void @ijl_pop_handler(ptr %task, i32 %k) {
 restore:
   %old_slot = getelementptr inbounds ptr, ptr @_static_scopes, i64 %m
   %old_scope = load ptr, ptr %old_slot, align 8
-  store ptr %old_scope, ptr getelementptr inbounds ({ [49 x i64], ptr, [78 x i64] }, ptr @_static_task, i32 0, i32 1), align 8
+  store ptr %old_scope, ptr getelementptr inbounds ({ [49 x i64], ptr, [16 x i64], i64, [61 x i64] }, ptr @_static_task, i32 0, i32 1), align 8
   br label %done
 done:
   ret void

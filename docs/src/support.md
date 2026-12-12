@@ -487,6 +487,14 @@ Compiling takes about 10 to 20 seconds for each program.
 Extensions make three choices at compile time that Julia makes when the program runs: whether `f` changes its first argument (from the methods of `f`); the specialization (a program solves the problem as with `FullSpecialize`); and, for the stiff solvers on a `Vector`, how many derivatives ForwardDiff takes at once (one, unless `autodiff = AutoForwardDiff(chunksize = n)` is given). `solve(prob)` without a method (the default one, that picks among many) and the packages that make equations from symbols (`ModelingToolkit`) are not supported. 
 Two things that these packages do are done by extensions: `FunctionWrappers` keeps its function in a pointer to a function of the runtime, which a program does not have (`ext/StaticRuntimeFunctionWrappersExt.jl`: the call is made through the function that the wrapper holds), and a message of `SciMLLogging` (`lazy"..."`) is not made into text: its parts are a tuple whose types are not known when compiling, so a program that shows one stops with an error that says so (the messages are not shown by default).
 
+### Enzyme (automatic differentiation)
+
+`Enzyme.autodiff` works in `Forward` and `Reverse` modes (tests in `test/packages/enzyme.jl`): with numbers (`Active`), vectors and structs (`Duplicated`, `Const`), loops, a function that allocates, the functions of the math library, `x^n` and `x^y`, and with the derivative taken in each step of a loop (gradient descent). The program has the code of the derivative in it, and the compiler that makes it is not in the program.
+Enzyme makes the code of a derivative when `autodiff` is called, and calls it at an address of the process that compiles, which a program does not have. An extension (`ext/StaticRuntimeEnzymeExt.jl`) compiles a call of `autodiff` as one of `autodiff_deferred`, which Enzyme made for the kernels of GPUs, and which leaves the code of the derivative to the compiler that the call is in. It gives the same values: `autodiff_deferred` can also be called by name.
+`x^y` of two floats is a function of Julia (`pow_body`) that works on the bits of the number, whose derivative Enzyme can't find once it is inlined, and the extension gives it as a rule (`EnzymeRules`). The compiled code for a derivative is for `Float32` and `Float64`, and as small as other code (a derivative of a scalar function is 50 to 100 kB for WebAssembly or an executable).
+Not tested: `autodiff_thunk` and the split modes, `BatchDuplicated`, rules of your own (`EnzymeRules` for a function of your program should work, as they are Julia code that the compiler sees), and derivatives through linear algebra or other libraries.
+Enzyme needs its `main` branch for Julia 1.14 (the release of Enzyme does not load there yet: `]add Enzyme#main`).
+
 ### JuMP
 
 `JuMP` with `HiGHS` works for a model made with `direct_model(HiGHS.Optimizer())`, 
