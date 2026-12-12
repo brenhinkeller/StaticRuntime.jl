@@ -109,3 +109,19 @@ bytes_equal(a::Ptr{UInt8}, b::Ptr{UInt8}, n::Int) = ccall(:bcmp, Cint, (Ptr{UInt
     wasm = compile_shlib([(bytes_equal, (Ptr{UInt8}, Ptr{UInt8}, Int))], mktempdir(), "bcmp"; target = "wasm64-unknown-unknown")
     @test isfile(wasm)
 end
+
+# A `musttail` call (as the stubs of `ccall` have in some versions of Julia) needs the feature `tail-call` of WebAssembly, which the modules do not ask of the engine: it is made a plain call
+@testset "musttail calls for WebAssembly" begin
+    LLVM.@dispose ctx = LLVM.Context() begin
+        mod = parse(LLVM.Module, """
+            declare i64 @callee(i64)
+            define i64 @stub(i64 %x) {
+              %r = musttail call i64 @callee(i64 %x)
+              ret i64 %r
+            }""")
+        StaticRuntime.clear_musttail!(mod)
+        @test !occursin("musttail", string(mod))
+        @test occursin("call i64 @callee", string(mod))
+        LLVM.dispose(mod)
+    end
+end

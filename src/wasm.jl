@@ -653,8 +653,19 @@ function lower_fma!(mod::LLVM.Module)
     return mod
 end
 
+# The stubs of `ccall` (`jlplt_name`) of some versions of Julia end in a `musttail` call, which the code generator for WebAssembly only makes with the feature `tail-call`, which the module does not ask of the engine
+# (a `tail` call is a hint that it can leave out, and a `musttail` one is a promise that the caller's frame is gone, which only matters to a program that makes calls so deep that it needs it). A plain call has the same result.
+function clear_musttail!(mod::LLVM.Module)
+    for f in LLVM.functions(mod), bb in LLVM.blocks(f), inst in LLVM.instructions(bb)
+        inst isa LLVM.CallInst || continue
+        LLVM.API.LLVMGetTailCallKind(inst) == LLVM.API.LLVMTailCallKindMustTail && LLVM.API.LLVMSetTailCallKind(inst, LLVM.API.LLVMTailCallKindNone)
+    end
+    return mod
+end
+
 # what is done to the module of a program for wasm64 before its code is made
 function prepare_wasm_module!(mod::LLVM.Module)
+    clear_musttail!(mod)
     devirtualize_ccall_slots!(mod)
     relaxed_fma_requested() && lower_fma!(mod)
     spilled = haskey(ENV, "STATIC_RUNTIME_WASM_NO_SPILL") ? (calls = 0, stores = 0) : spill_gc_roots!(mod) # (the switch is for measuring what the stores cost: a program that has the collector and no stores is not safe)
