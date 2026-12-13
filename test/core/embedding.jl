@@ -206,8 +206,16 @@ end
 @jsimport function lib_path(x::Vector{Float64}, label::String)::Int
     return length(x) + ncodeunits(label)
 end
+@jsimport function lib_samples(n::Int)::Vector{Float64}
+    return fill(0.5, n)
+end
+@jsimport function lib_name(n::Int)::String
+    return "name" * string(n)
+end
 @testset "A function of `@jsimport` in a native program" begin
     @test lib_path([1.0, 2.0], "ab") == 4
+    @test lib_samples(3) == [0.5, 0.5, 0.5] && lib_name(7) == "name7"
+    @test readchomp(`$(compile_executable(() -> (println(sum(lib_samples(opaque(4))), " ", lib_name(opaque(2))); 0), (), mktempdir(), "arrays"))`) == "2.0 name2"
     @test lib_report(41) == 42
     exe = compile_executable(() -> (println(lib_report(opaque(41))); lib_note(1.5); 0), (), mktempdir(), "report")
     @test readchomp(`$exe`) == "42\nnoted 1.5"

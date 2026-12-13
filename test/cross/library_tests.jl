@@ -18,7 +18,8 @@ end
     # in ordinary Julia the body of a function of `@jsimport` is run
     @test LibraryFunctions.steps(4) == 4 && LibraryFunctions.narrowed(1) == 0
     @test_throws ArgumentError @eval @jsimport function takes_a_dict(d::Dict{Int,Int})::Nothing end
-    @test_throws ArgumentError @eval @jsimport function returns_a_string(n::Int)::String end
+    @test_throws ArgumentError @eval @jsimport function returns_a_dict(n::Int)::Dict{Int,Int} end
+    @test LibraryFunctions.greeting("x") == "hello x" && LibraryFunctions.samples(2) == zeros(2)
     # what JavaScript could not give or take is refused, with the reason
     @test_throws "can not take" compile_shlib(length, (String,), dir, "refused"; target = "wasm64-unknown-unknown")
     @test_throws "can not return" compile_shlib(string, (Int,), dir, "refused"; target = "wasm64-unknown-unknown")

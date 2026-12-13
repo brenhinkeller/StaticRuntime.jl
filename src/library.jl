@@ -229,6 +229,8 @@ end
 # function of the page of that name with the values converted (`runtime/wasm/core.js`).
 
 const JS_IMPORT_PREFIX = "__jsimport:"
+# (what takes the array or string that a function of the page returned: it is held by the host, and copied to where Julia has made room for it)
+const JS_TAKE_SYMBOL = string(JS_IMPORT_PREFIX, "%result:Ptr,Int:Nothing")
 
 @noinline js_import(fallback::F, ::Val{name}, ::Type{R}, args::Vararg{Any,N}) where {F,name,R,N} = R === Nothing ? (fallback(args...); nothing)::R : convert(R, fallback(args...))::R
 
@@ -237,9 +239,15 @@ llvm_type_name(T::Type) = T === Nothing ? "void" : T <: Ptr ? "ptr" : T === Floa
 # what an argument can be: a number, or an array of numbers or a string, which the page is given a copy of
 is_js_argument(@nospecialize(T)) = T in SLOT_TYPES || T === String || (T isa DataType && T <: Vector && eltype(T) in SLOT_TYPES)
 js_type_name(@nospecialize(T)) = T <: Vector ? "Vector{$(nameof(eltype(T)))}" : string(nameof(T))
+# what a function of the page can return: a number, `Nothing`, or an array of numbers or a string (which the page makes, and Julia is given a copy of)
+is_js_result(@nospecialize(R)) = R === Nothing || is_js_argument(R)
+js_element(@nospecialize(R)) = R === String ? UInt8 : eltype(R)
 
 @generated function js_call(fallback, ::Val{name}, ::Type{R}, args...) where {name,R}
-    symbol = string(JS_IMPORT_PREFIX, name, ":", join(map(js_type_name, args), ","), ":", nameof(R))
+    symbol = string(JS_IMPORT_PREFIX, name, ":", join(map(js_type_name, args), ","), ":", js_type_name(R))
+    # an array or a string that the page returns is made in two calls: the first gives how many elements it has (the page keeps it), and Julia makes room for them and has the second copy them there
+    returns_array = R === String || R <: Vector
+    answer = returns_array ? Int : R
     # an array or a string is two arguments of the import: where its data is, and how many elements (or bytes) it has
     body = Expr(:block)
     values, passed, kept = Any[], Type[], Symbol[]
@@ -256,11 +264,11 @@ js_type_name(@nospecialize(T)) = T <: Vector ? "Vector{$(nameof(eltype(T)))}" : 
             push!(passed, T)
         end
     end
-    result = llvm_type_name(R)
+    result = llvm_type_name(answer)
     types = [llvm_type_name(T) for T in passed]
     parameters = join((string(t, " %", i - 1) for (i, t) in enumerate(types)), ", ")
     call = string("call ", result, " @\"", symbol, "\"(", parameters, ")")
-    ir_body = R === Nothing ? "$call\n  ret void" : "%result = $call\n  ret $result %result"
+    ir_body = answer === Nothing ? "$call\n  ret void" : "%result = $call\n  ret $result %result"
     ir = """
     declare $result @"$symbol"($(join(types, ", ")))
     define $result @entry($parameters) #0 {
@@ -268,9 +276,26 @@ js_type_name(@nospecialize(T)) = T <: Vector ? "Vector{$(nameof(eltype(T)))}" : 
     }
     attributes #0 = { alwaysinline }
     """
-    llvmcall = :(Base.llvmcall(($ir, "entry"), $R, Tuple{$(passed...)}, $(values...)))
+    llvmcall = :(Base.llvmcall(($ir, "entry"), $answer, Tuple{$(passed...)}, $(values...)))
     # (the arrays and strings are kept while the page copies them)
-    push!(body.args, isempty(kept) ? llvmcall : Expr(:macrocall, GlobalRef(Base.GC, Symbol("@preserve")), LineNumberNode(@__LINE__, Symbol(@__FILE__)), kept..., llvmcall))
+    call_page = isempty(kept) ? llvmcall : Expr(:macrocall, GlobalRef(Base.GC, Symbol("@preserve")), LineNumberNode(@__LINE__, Symbol(@__FILE__)), kept..., llvmcall)
+    if !returns_array
+        push!(body.args, call_page)
+        return body
+    end
+    E = js_element(R)
+    take_ir = """
+    declare void @"$JS_TAKE_SYMBOL"(ptr, i64)
+    define void @entry(ptr %0, i64 %1) #0 {
+      call void @"$JS_TAKE_SYMBOL"(ptr %0, i64 %1)
+      ret void
+    }
+    attributes #0 = { alwaysinline }
+    """
+    push!(body.args, :(n = $call_page),
+                     :(out = Vector{$E}(undef, n)),
+                     :(GC.@preserve out Base.llvmcall(($take_ir, "entry"), Nothing, Tuple{Ptr{$E},Int}, pointer(out), n)),
+                     R === String ? :(String(out)) : :(out))
     return body
 end
 
@@ -282,7 +307,7 @@ replace_on_target!(:wasm, js_import, js_call)
     end
 
 Declare `name` as a function that a page gives to a program or library for WebAssembly (`load(..., { imports: { name: (a, b) => ... } })`). The arguments are `Bool`s, integers up to 64 bits and floats, which the result is
-too, or `Nothing`. An argument can also be a `Vector` of those, or a `String`, which the page is given a copy of (a typed array, a string). Each argument and the result have to be given a type. In ordinary Julia and in programs for other targets the body is run. See [A library for a page](@ref).
+too, or `Nothing`. An argument can also be a `Vector` of those, or a `String`, which the page is given a copy of (a typed array, a string), and so can the result: the page returns a typed array (or a string), and Julia is given a copy of it. Each argument and the result have to be given a type. In ordinary Julia and in programs for other targets the body is run. See [A library for a page](@ref).
 """
 macro jsimport(definition)
     usage = "`@jsimport function name(a::A, ...)::R body end`, with a type for each argument and for the result"
@@ -307,7 +332,7 @@ macro jsimport(definition)
 end
 
 function check_js_types(arguments, R)
-    all(is_js_argument, arguments) && (R === Nothing || R in SLOT_TYPES) ||
-        throw(ArgumentError("a function of `@jsimport` takes $(join(SLOT_TYPES, ", ")), `Vector`s of those and `String`s, and returns one of the numbers or `Nothing`: not `$arguments` and `$R`"))
+    all(is_js_argument, arguments) && is_js_result(R) ||
+        throw(ArgumentError("a function of `@jsimport` takes and returns $(join(SLOT_TYPES, ", ")), `Vector`s of those and `String`s (and a result can be `Nothing`): not `$arguments` and `$R`"))
     return nothing
 end

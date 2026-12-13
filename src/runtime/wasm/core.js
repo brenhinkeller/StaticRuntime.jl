@@ -4,7 +4,7 @@
 // Not a module of its own: `write_wasm_hosts` puts this function after a shell for the platform (`node.mjs`, `browser.mjs`), which gives it what the platform has: `P.fs` (the functions of
 // Node's `fs` that are used here), `P.process` (`env`, `pid`, `cwd`, `chdir`, `hrtime.bigint`, `onExit`), `P.os` (`hostname`, `totalmem`, `freemem`) and `P.sleep(milliseconds)`.
 // A function of the page that the module calls (`@jsimport`): `symbol` is `__jsimport:name:ArgumentTypes:ResultType`, by the names of Julia's types
-function jsImport(symbol, imported, bytes) {
+function jsImport(symbol, imported, bytes, pending) {
   const [, name, list, ret] = symbol.split(':'), args = list === '' ? [] : list.split(',');
   const f = imported[name];
   if (typeof f !== 'function') throw new Error(`the module calls the JavaScript function ${name}: give it as imports.${name}`);
@@ -15,16 +15,30 @@ function jsImport(symbol, imported, bytes) {
     const x = type.startsWith('U') ? BigInt.asUintN(bits, BigInt(v)) : BigInt.asIntN(bits, BigInt(v));
     return x >= BigInt(Number.MIN_SAFE_INTEGER) && x <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(x) : x;
   };
+  // an array or a string that the page returns is kept until the module asks for it (`__jsimport:%result`, after making room for it): what is given back is how many elements it has
+  const arrays = { Bool: Uint8Array, Int8: Int8Array, UInt8: Uint8Array, Int16: Int16Array, UInt16: Uint16Array, Int32: Int32Array, UInt32: Uint32Array, Int64: BigInt64Array, UInt64: BigUint64Array, Float32: Float32Array, Float64: Float64Array };
+  const kept = (v) => {
+    const wrong = () => new TypeError(`imports.${name} has to return a ${ret}, and returned ${v === undefined ? 'nothing' : typeof v === 'object' ? v.constructor.name : typeof v}` + (v === undefined ? ' (a function of the page that is in a worker, with `new Julia({ ... })`, can not answer: only a function that is called where the library is loaded)' : ''));
+    if (ret === 'String') {
+      if (typeof v !== 'string') throw wrong();
+      pending.bytes = new TextEncoder().encode(v);
+      return BigInt(pending.bytes.length);
+    }
+    const TypedArray = arrays[ret.slice(7, -1)];
+    if (!(v instanceof TypedArray)) throw wrong();
+    pending.bytes = new Uint8Array(v.buffer, v.byteOffset, v.byteLength).slice();
+    return BigInt(v.length);
+  };
   const returned = (v) => {
     if (ret === 'Nothing') return undefined;
+    if (ret === 'String' || ret.startsWith('Vector{')) return kept(v);
     const wrong = () => new TypeError(`imports.${name} has to return a ${ret}, and returned ${v}`);
     if (ret === 'Bool') { if (typeof v !== 'boolean') throw wrong(); return v ? 1 : 0; }
     if (ret === 'Float64' || ret === 'Float32') { if (typeof v !== 'number') throw wrong(); return v; }
     if (typeof v !== 'bigint' && !Number.isInteger(v)) throw wrong();
     return ret === 'Int64' || ret === 'UInt64' ? BigInt(v) : Number(v);
   };
-  // an array or a string is two values of the import, its address and its length: the page is given a copy, which it can keep
-  const arrays = { Bool: Uint8Array, Int8: Int8Array, UInt8: Uint8Array, Int16: Int16Array, UInt16: Uint16Array, Int32: Int32Array, UInt32: Uint32Array, Int64: BigInt64Array, UInt64: BigUint64Array, Float32: Float32Array, Float64: Float64Array };
+  // an array or a string that the page is given is two values of the import, its address and its length: the page is given a copy, which it can keep
   const copy = (address, length) => Uint8Array.from(bytes().subarray(Number(address), Number(address) + length));
   return (...values) => {
     let at = 0;
@@ -435,8 +449,18 @@ if (process.env.STATIC_RUNTIME_WASM_PROFILE) {
   process.onExit(() => { fs.writeSync(2, Object.entries(calls).filter(([, n]) => n > 0).sort((a, b) => b[1] - a[1]).map(([k, n]) => `${k}: ${n}`).join('\n') + '\n'); });
 }
 const imports = { env };
+const pending = { bytes: undefined };   // (what a function of the page returned, an array or a string, until the module has copied it)
 for (const i of WebAssembly.Module.imports(module)) {
-  if (i.module === 'env' && i.name.startsWith('__jsimport:')) { env[i.name] = jsImport(i.name, imported, () => u8()); continue; }
+  if (i.module === 'env' && i.name === '__jsimport:%result:Ptr,Int:Nothing') {
+    env[i.name] = (address) => {
+      const held = pending.bytes;
+      if (held === undefined) throw new Error('the module asked for the result of a function of the page, which has none');
+      pending.bytes = undefined;
+      u8().set(held, Number(address));
+    };
+    continue;
+  }
+  if (i.module === 'env' && i.name.startsWith('__jsimport:')) { env[i.name] = jsImport(i.name, imported, () => u8(), pending); continue; }
   if (i.module !== 'env' || !(i.name in env)) throw new Error(`the program needs ${i.module}.${i.name}, which the host does not have`);
 }
 instance = new WebAssembly.Instance(module, imports);

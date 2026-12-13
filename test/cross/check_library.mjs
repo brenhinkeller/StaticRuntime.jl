@@ -8,6 +8,10 @@ const imports = {
   narrow: (a, b, c, x) => { seen.push([a, b, c, x]); return a - 1; },
   done: () => { seen.push('done'); },
   path: (...given) => { seen.push(given); },
+  samples: (n) => new Float64Array(n).map((_, i) => i + 0.5),
+  counts: (n) => new Int32Array([n, 2 * n, -n]),
+  flags: () => new Uint8Array([1, 0, 1, 1]),
+  greeting: (name) => (name === 'wörld' ? 'héllo ' + name : 7),
 };
 const lib = await load({ imports });
 let failed = false;
@@ -43,6 +47,16 @@ library.send(3);
 const described = seen.map((given) => given.map((x) => (typeof x === 'string' ? JSON.stringify(x) : `${x.constructor.name}[${x}]`)).join(' '));
 check('arrays and a string', described[0], 'Float64Array[0.5,1,1.5] BigInt64Array[1,2,3] Uint8Array[1,0,1] Float32Array[1,2,3] "påth 3"');
 check('empty arrays, and the first is not changed', described[1] + ' ' + seen[0][0][0], 'Float64Array[-1,1,1.5] BigInt64Array[] Uint8Array[] Float32Array[] "" 0.5');
+// arrays and strings that the page returns
+const answers = async (replaced, n = 4) => {
+  const given = await load({ imports: { ...imports, ...replaced } });
+  try { return given.fetched(n); } catch (e) { return e.message; }
+};
+// (8000 for the sum of the samples, 8 and 3 elements of the counts, 3 flags, and the 13 bytes of the string)
+check('what the page returned', await answers({}), 3013308008000);
+check('an array of the wrong type', String(await answers({ samples: () => [1, 2] })).includes('has to return a Vector{Float64}'), true);
+check('a string that is not one', String(await answers({ greeting: () => 7 })).includes('has to return a String'), true);
+check('nothing', String(await answers({ flags: () => undefined })).includes('has to return a Vector{Bool}'), true);
 check('a missing function', await load().then(() => 'loaded', (e) => e.message.includes('give it as imports.')), true);
 console.log(failed ? 'failed' : 'ok');
 process.exitCode = failed ? 1 : 0;

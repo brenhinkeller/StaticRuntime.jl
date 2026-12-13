@@ -48,4 +48,24 @@ function send(n::Int)
     path(t, Int64[], Bool[], Float32[], "")
     return nothing
 end
-const LIBRARY = [(send, (Int,)), (steps, (Int,)), (narrowed, (Int,)), (total, (Ptr{Float64}, Int)), (sorted!, (Ptr{Float64}, Int)), (shout, (Ptr{UInt8},)), (even, (Int32,)), (remember, (Int,)), (checked, (Float64,))]
+# arrays and strings that the page returns
+@jsimport function samples(n::Int)::Vector{Float64}
+    return zeros(n)
+end
+@jsimport function counts(n::Int)::Vector{Int32}
+    return Int32[]
+end
+@jsimport function flags()::Vector{Bool}
+    return Bool[]
+end
+@jsimport function greeting(name::String)::String
+    return "hello " * name
+end
+function fetched(n::Int)
+    x = samples(n)
+    c = counts(n)
+    f = flags()
+    s = greeting("wörld")
+    return round(Int, 1000 * sum(x)) + 1_000_000 * sum(c) + 100_000_000 * count(f) + 1_000_000_000 * ncodeunits(s) + 10 * length(samples(0)) + length(c) * 10^12
+end
+const LIBRARY = [(send, (Int,)), (fetched, (Int,)), (steps, (Int,)), (narrowed, (Int,)), (total, (Ptr{Float64}, Int)), (sorted!, (Ptr{Float64}, Int)), (shout, (Ptr{UInt8},)), (even, (Int32,)), (remember, (Int,)), (checked, (Float64,))]
