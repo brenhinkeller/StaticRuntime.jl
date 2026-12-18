@@ -142,6 +142,18 @@ const UNION_TUPLE_ANY = Any[1, 2.5]
     ])
 end
 
+# A table of tuples of different lengths, read by an index that is not known (the nodes of the BDF methods of OrdinaryDiffEq): Julia merges the six into a `Tuple{Vararg{Float64}}`, which has no
+# element that can be read without the runtime; the result is the union of them
+const TUPLE_TABLE = ntuple(n -> ntuple(j -> (1 + cospi((2j - 1) / (2n))) / 2, n), 6)
+tuple_table_sum(n) = (nodes = TUPLE_TABLE[n]; s = 0.0; for i in 1:n; s += nodes[i] * i; end; s)
+@testset "A tuple of tuples of different lengths" begin
+    check_cases([
+        "a loop over one of them"       => () -> (println(tuple_table_sum(1 + Int(opaque(2)))); 0),
+        "the longest"                   => () -> (println(tuple_table_sum(Int(opaque(5)) + 1)); 0),
+        "an index that is out of range" => () -> (try; tuple_table_sum(Int(opaque(6)) + 1); catch e; println(e isa BoundsError); end; 0),
+    ])
+end
+
 # A splat of a tuple that has an element of a few types (`args...` in Base's broadcast of a `Vector{Union{Nothing,Int}}`) is unrolled for each of the cases
 struct SplatCase{T,Ti}; dof::Ti; coefficient::T; end
 @testset "Splats of tuples of a few cases" begin

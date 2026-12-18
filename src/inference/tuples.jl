@@ -277,6 +277,31 @@ end
     return body
 end
 
+# `t[i]` of a tuple of tuples of different types, by an index that is not a constant: a call of `tuple_of_tuples_getindex`, whose
+# result is the union of the elements' types (see there)
+function tuple_of_tuples(@nospecialize(T), limit::Int)
+    T isa DataType && T <: Tuple && isconcretetype(T) && !Base.isvatuple(T) || return false
+    n = fieldcount(T)
+    2 <= n <= limit || return false
+    first_type = fieldtype(T, 1)
+    different = false
+    for k in 1:n
+        F = fieldtype(T, k)
+        (F isa DataType && F <: Tuple && isconcretetype(F)) || return false
+        different |= F !== first_type
+    end
+    return different
+end
+
+function CC.abstract_call_known(interp::OverridesInterpreter, f::typeof(tuple_getindex), arginfo::CC.ArgInfo, si::CC.StmtInfo,
+                                vtypes::VTypes, sv::CC.AbsIntState, max_methods::Int = CC.get_max_methods(interp, f, sv))
+    at = arginfo.argtypes
+    if length(at) == 3 && !(at[3] isa Core.Const) && CC.widenconst(at[3]) === Int && tuple_of_tuples(CC.widenconst(at[2]), compilation().settings.split_limit)
+        return redirect(interp, tuple_of_tuples_getindex, Any[], 2, arginfo, si, vtypes, sv)
+    end
+    return julia_call(interp, f, arginfo, si, vtypes, sv, max_methods)
+end
+
 ## Splats
 
 # A splat of something that is not a tuple, of a vector literal or of a function that folds or prints its arguments

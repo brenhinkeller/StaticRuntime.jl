@@ -2,7 +2,7 @@
 # solved with a method of `OrdinaryDiffEq`. See the extensions of SciMLBase, DiffEqBase and OrdinaryDiffEqDifferentiation. A function that has a signature is kept by the package in a `FunctionWrapper`, which
 # is called through a pointer to a function of the runtime (see `ext/StaticRuntimeFunctionWrappersExt.jl`).
 
-using SciMLBase, OrdinaryDiffEqTsit5, OrdinaryDiffEqVerner, OrdinaryDiffEqLowOrderRK, OrdinaryDiffEqRosenbrock, OrdinaryDiffEqSDIRK, StaticArrays, UnicodePlots
+using SciMLBase, OrdinaryDiffEqTsit5, OrdinaryDiffEqVerner, OrdinaryDiffEqLowOrderRK, OrdinaryDiffEqRosenbrock, OrdinaryDiffEqSDIRK, OrdinaryDiffEqBDF, StochasticDiffEq, NonlinearSolve, LinearSolve, SparseArrays, StaticArrays, UnicodePlots
 
 sc_decay(u, p, t) = -p * u
 sc_decay!(du, u, p, t) = (du[1] = -p * u[1]; du[2] = -2p * u[2]; nothing)
@@ -29,6 +29,20 @@ function sc_readme_example(args::Vector{String})
     println(length(sol.t), " points, ", sol.stats.naccept, " steps")
     return 0
 end
+
+# stiff methods of other families, SDEs, nonlinear and linear problems
+sc_heat!(du, u, p, t) = (n = length(u); for i in 1:n; du[i] = p * ((i > 1 ? u[i-1] : 0.0) - 2u[i] + (i < n ? u[i+1] : 0.0)); end; nothing)
+sc_heat_u0() = [exp(-(i - 10.0)^2 / 4) for i in 1:20]
+sc_tridiagonal() = spdiagm(-1 => ones(19), 0 => ones(20), 1 => ones(19))
+sc_diag!(du, u, p, t) = (for i in eachindex(u); du[i] = -p * i * u[i]; end; nothing)
+sc_vdp!(du, u, p, t) = (du[1] = u[2]; du[2] = p * (1 - u[1]^2) * u[2] - u[1]; nothing)
+sc_sde_f(u, p, t) = 1.01 * u
+sc_sde_g(u, p, t) = 0.87 * u
+sc_sde_f!(du, u, p, t) = (du .= 1.01 .* u; nothing)
+sc_sde_g!(du, u, p, t) = (du .= 0.87 .* u; nothing)
+sc_nl(u, p) = u .* u .- p
+sc_nl!(du, u, p) = (du .= u .* u .- p; nothing)
+sc_ensemble_problem() = EnsembleProblem(ODEProblem(sc_decay!, [1.0, 1.0], (0.0, 1.0), 2.0); prob_func = (p, ctx) -> remake(p; p = 1.0 + ctx.sim_id))
 
 @testset "SciML" begin
     check_cases([
@@ -61,4 +75,61 @@ end
         "the README example: Lorenz, plotted with UnicodePlots" => () -> sc_readme_example([opaque("28")]),
     ]; batch = false) # (a program for each case: the first 24 as one program had not been compiled after half an hour, and the cases one by one take 5 to 15 seconds each, a minute for the stiff solvers in place, of which there are two: the others
     # of them (`Rodas5P`, and `FullSpecialize` for `Rosenbrock23`) would take the test over the six minutes that a package may have)
+
+    @testset "Other stiff methods, and the integrator" begin
+        check_cases([
+            "QNDF, in place"             => sc_coupled(QNDF()),
+            "KenCarp4, in place"         => sc_coupled(KenCarp4()),
+            "Rodas5P, in place"          => sc_coupled(Rodas5P()),
+            "van der Pol, Rodas5P"       => () -> (sol = solve(ODEProblem(sc_vdp!, [2.0, 0.0], (0.0, 20.0), opaque(100.0)), Rodas5P()); println(length(sol.t)); 0),
+            "AutoTsit5(Rosenbrock23())"  => () -> (sol = solve(ODEProblem(sc_vdp!, [2.0, 0.0], (0.0, 20.0), opaque(10.0)), AutoTsit5(Rosenbrock23())); println(length(sol.t)); 0),
+            "a system of 20, dense Jacobian" => () -> (sol = solve(ODEProblem(sc_heat!, sc_heat_u0(), (0.0, 1.0), opaque(1.0)), Rodas5P()); println(round(sum(sol.u[end]); digits = 5)); 0),
+            "sparse jac_prototype, Rodas5P"  => () -> (f = ODEFunction(sc_heat!; jac_prototype = sc_tridiagonal()); sol = solve(ODEProblem(f, sc_heat_u0(), (0.0, 1.0), opaque(1.0)), Rodas5P(linsolve = KLUFactorization())); println(round(sum(sol.u[end]); digits = 5)); 0),
+            "sparse jac_prototype, QNDF"     => () -> (f = ODEFunction(sc_heat!; jac_prototype = sc_tridiagonal()); sol = solve(ODEProblem(f, sc_heat_u0(), (0.0, 1.0), opaque(1.0)), QNDF(linsolve = KLUFactorization())); println(round(sum(sol.u[end]); digits = 5)); 0),
+            "sparse, diagonal (one color)"   => () -> (f = ODEFunction(sc_diag!; jac_prototype = spdiagm(0 => ones(5))); sol = solve(ODEProblem(f, ones(5), (0.0, 1.0), opaque(1.0)), Rodas5P(linsolve = KLUFactorization())); println(round(sum(sol.u[end]); digits = 5)); 0),
+            "init and step!"             => () -> (integ = init(ODEProblem(sc_decay!, [1.0, 1.0], (0.0, 1.0), opaque(2.0)), Tsit5()); for _ in 1:5; step!(integ); end; println(round(integ.t; digits = 5), " ", round(integ.u[1]; digits = 5)); 0),
+            "init and solve!"            => () -> (integ = init(ODEProblem(sc_decay!, [1.0, 1.0], (0.0, 1.0), opaque(2.0)), Tsit5()); sol = solve!(integ); println(round(sol.u[end][1]; digits = 5)); 0),
+            "reinit!"                    => () -> (integ = init(ODEProblem(sc_decay!, [1.0, 1.0], (0.0, 1.0), opaque(2.0)), Tsit5()); solve!(integ); reinit!(integ); solve!(integ); println(round(integ.u[1]; digits = 5)); 0),
+            "retcode"                    => () -> (sol = solve(ODEProblem(sc_decay!, [1.0, 1.0], (0.0, 1.0), opaque(2.0)), Tsit5()); println(sol.retcode == ReturnCode.Success); 0),
+        ]; batch = false)
+        check_cases([
+            "FBDF, in place"             => sc_coupled(FBDF()),
+            "sparse jac_prototype, Rodas5P, default linsolve" => () -> (f = ODEFunction(sc_heat!; jac_prototype = sc_tridiagonal()); sol = solve(ODEProblem(f, sc_heat_u0(), (0.0, 1.0), opaque(1.0)), Rodas5P()); println(round(sum(sol.u[end]); digits = 5)); 0),
+            "sparse jac_prototype, FBDF" => () -> (f = ODEFunction(sc_heat!; jac_prototype = sc_tridiagonal()); sol = solve(ODEProblem(f, sc_heat_u0(), (0.0, 1.0), opaque(1.0)), FBDF(linsolve = KLUFactorization())); println(round(sum(sol.u[end]); digits = 5)); 0),
+        ]; batch = false)
+        # (what does not compile yet: an `EnsembleProblem`)
+        check_cases([
+            "EnsembleProblem, serial"    => () -> (sol = solve(sc_ensemble_problem(), Tsit5(), EnsembleSerial(); trajectories = 4); println(round(sum(s.u[end][1] for s in sol.u); digits = 5)); 0),
+        ]; batch = false, broken = ("EnsembleProblem, serial",))
+    end
+
+    @testset "Stochastic differential equations" begin
+        check_cases([
+            "scalar, EM"                 => () -> (sol = solve(SDEProblem(sc_sde_f, sc_sde_g, 0.5, (0.0, 1.0), nothing), EM(); dt = 0.01, seed = 1 + Int(opaque(0))); println(round(sol.u[end]; digits = 5)); 0),
+            "scalar, SRIW1 (adaptive)"   => () -> (sol = solve(SDEProblem(sc_sde_f, sc_sde_g, 0.5, (0.0, 1.0), nothing), SRIW1(); seed = 1 + Int(opaque(0))); println(round(sol.u[end]; digits = 5), " ", length(sol.t)); 0),
+            "in place, EM"               => () -> (sol = solve(SDEProblem(sc_sde_f!, sc_sde_g!, [0.5, 1.0], (0.0, 1.0), nothing), EM(); dt = 0.01, seed = 2 + Int(opaque(0))); println(round.(sol.u[end]; digits = 5)); 0),
+            "ImplicitEM"                 => () -> (sol = solve(SDEProblem(sc_sde_f, sc_sde_g, 0.5, (0.0, 1.0), nothing), ImplicitEM(); dt = 0.01, seed = 1 + Int(opaque(0))); println(round(sol.u[end]; digits = 5)); 0),
+        ]; batch = false)
+    end
+
+    @testset "Nonlinear and linear problems" begin
+        check_cases([
+            "NonlinearProblem, scalar"   => () -> (sol = solve(NonlinearProblem(sc_nl, 1.0 + opaque(0.0), 2.0), NewtonRaphson()); println(round(sol.u; digits = 8)); 0),
+            "NonlinearProblem, in place" => () -> (sol = solve(NonlinearProblem(sc_nl!, [1.0, opaque(1.0)], [2.0, 3.0]), NewtonRaphson()); println(round.(sol.u; digits = 8)); 0),
+            "LinearProblem, LU"          => () -> (A = [4.0 1.0; 1.0 3.0 + opaque(0.0)]; sol = solve(LinearProblem(A, [1.0, 2.0]), LUFactorization()); println(round.(sol.u; digits = 8)); 0),
+            "LinearProblem, default"     => () -> (A = [4.0 1.0; 1.0 3.0 + opaque(0.0)]; sol = solve(LinearProblem(A, [1.0, 2.0])); println(round.(sol.u; digits = 8)); 0),
+            "LinearProblem, QR"          => () -> (A = [4.0 1.0; 1.0 3.0 + opaque(0.0)]; sol = solve(LinearProblem(A, [1.0, 2.0]), QRFactorization()); println(round.(sol.u; digits = 8)); 0),
+            "LinearProblem, sparse, default" => () -> (A = spdiagm(-1 => fill(-1.0, 19), 0 => fill(2.0 + opaque(0.0), 20), 1 => fill(-1.0, 19)); sol = solve(LinearProblem(A, ones(20))); println(round(sum(sol.u); digits = 6)); 0),
+            "LinearProblem, sparse (supernodal LU)" => () -> (A = spdiagm(-1 => fill(-1.0, 19), 0 => fill(2.0 + opaque(0.0), 20), 1 => fill(-1.0, 19)); sol = solve(LinearProblem(A, ones(20)), SupernodalLUFactorization()); println(round(sum(sol.u); digits = 6)); 0),
+            "LinearProblem, sparse (KLU)" => () -> (A = sparse([4.0 1.0; 1.0 3.0 + opaque(0.0)]); sol = solve(LinearProblem(A, [1.0, 2.0]), KLUFactorization()); println(round.(sol.u; digits = 8)); 0),
+        ]; batch = false)
+        # (what does not compile yet: an out of place problem of a vector, the other methods, the default method, and Krylov, which has a message that it prints)
+        check_cases([
+            "NonlinearProblem, vector, out of place" => () -> (sol = solve(NonlinearProblem(sc_nl, [1.0, opaque(1.0)], [2.0, 3.0]), NewtonRaphson()); println(round.(sol.u; digits = 8)); 0),
+            "NonlinearProblem, TrustRegion"          => () -> (sol = solve(NonlinearProblem(sc_nl, [1.0, opaque(1.0)], [2.0, 3.0]), TrustRegion()); println(round.(sol.u; digits = 8)); 0),
+            "NonlinearProblem, LevenbergMarquardt"   => () -> (sol = solve(NonlinearProblem(sc_nl, [1.0, opaque(1.0)], [2.0, 3.0]), LevenbergMarquardt()); println(round.(sol.u; digits = 8)); 0),
+            "NonlinearProblem, default algorithm"    => () -> (sol = solve(NonlinearProblem(sc_nl, [1.0, opaque(1.0)], [2.0, 3.0])); println(round.(sol.u; digits = 8)); 0),
+            "LinearProblem, GMRES"                   => () -> (A = [4.0 1.0; 1.0 3.0 + opaque(0.0)]; sol = solve(LinearProblem(A, [1.0, 2.0]), KrylovJL_GMRES()); println(round.(sol.u; digits = 6)); 0),
+        ]; batch = false, broken = ("NonlinearProblem, vector, out of place", "NonlinearProblem, TrustRegion", "NonlinearProblem, LevenbergMarquardt", "NonlinearProblem, default algorithm", "LinearProblem, GMRES"))
+    end
 end

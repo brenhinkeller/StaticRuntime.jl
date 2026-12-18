@@ -37,7 +37,7 @@ end
 # `Union` is made by the runtime (the `iterate` of an array returns such a tuple, and the element is taken out of it by
 # `y[1]`); nor is the method that calls these, unless it is `@inline`. Not a generated function: they can't be inferred
 # for a tuple type that is not concrete, as `Tuple{Union{Int,String},Int}`, the type of what `iterate` returns, is not.
-@inline tuple_getindex(t::Tuple, i::Int) = getfield(t, i)
+@inline tuple_pick(t::Tuple, i::Int) = getfield(t, i)
 
 for n in 2:32
     pattern = Expr(:curly, :Tuple, ntuple(_ -> :Any, n)...)
@@ -45,7 +45,20 @@ for n in 2:32
     for k in n:-1:1
         chain = :(i == $k ? getfield(t, $k) : $chain)
     end
-    @eval @inline tuple_getindex(t::$pattern, i::Int) = $chain
+    @eval @inline tuple_pick(t::$pattern, i::Int) = $chain
+end
+
+# (the call that the compiler looks at, to give a tuple of tuples the type of its elements: see below)
+@inline tuple_getindex(t::Tuple, i::Int) = tuple_pick(t, i)
+
+# `t[i]` of a tuple whose elements are tuples of different types (a table of `NTuple{n,Float64}` for n = 1 to 6, as `ntuple(n ->
+# ntuple(..., n), 6)`), with an `i` that is not known: the chain above merges them, which Julia does for more than a few
+# into `Tuple{Vararg{Float64}}`, a type that has no length, and so no element that can be read without the runtime. The result is
+# the union of the types of the elements, and is split when it is used. (For a concrete type of the tuple: see
+# `tuple_of_tuples` in inference/tuples.jl, which sends the calls here.)
+@generated function tuple_of_tuples_getindex(t::Tuple, i::Int)
+    U = Union{fieldtypes(t)...}
+    return :(Core.typeassert(tuple_pick(t, i), $U))
 end
 
 # (`@consistent_override`, as for `vect` above and `prod` below: the only ones of this package that need it. They give what
