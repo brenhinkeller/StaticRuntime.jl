@@ -168,6 +168,10 @@ end
             "Poisson problem"       => () -> sum(poisson_solution(opaque(8))[1]),
             "Poisson, max and norm" => () -> (u = poisson_solution(opaque(8))[1]; maximum(u) * 1000 + norm(u)),
             "Poisson on triangles"  => () -> sum(poisson_triangles(opaque(6))),
+        ])
+        # (a program of three different Dirichlet conditions is not compiled yet, and each of these is compiled alone: a group of all of them
+        # is tried first, and falls back to one program for each, which costs a minute more. See "A zip of an abstract type of more than three types" in `test/core/tuples.jl`.)
+        check_cases([
             "elasticity"            => () -> (u = elasticity_solution(opaque(4)); sum(u) * 1.0e3 + maximum(u)),
         ])
     end

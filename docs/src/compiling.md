@@ -53,6 +53,7 @@ Use `@override` when the argument types alone decide the replacement and the fun
 | `getfield(x, name)` with a `name` that is not a constant              | `struct_field`, `index_field`: a comparison with each name | otherwise `jl_f_getfield`, of the runtime                          |
 | a read of a pointer field that an extension makes again               | `remade_field`                                   | the field is null in the binary, and is made again when it is first read (FreeType faces, Cairo surfaces) |
 | `apply_type(F, A)` with `A` one of a few types                        | `split_apply_type`                               | a binary can not make types                                                 |
+| `apply_type(F, p, flag)` with a `Bool` `flag` that is not known       | `split_apply_flag`                               | a type made of a value (`Batch{3,n % 3 == 0}`) is one of two; any other value (an `Int`) is not |
 | `tuple(...)`, and `getfield` of a tuple, with an element of a `Union` | `split_tuple`, `split_getfield`                  | otherwise `jl_f_tuple`, of the runtime                                      |
 | `isdefined(x, name)` with a `name` that is not a constant             | `struct_isdefined`                               | a builtin of the runtime                                                    |
 | a vector literal with a splat of something that is not a tuple        | `splat_vector`                                   | otherwise the runtime's apply                                               |

@@ -13,6 +13,34 @@ split_apply_type(::Type{F}, ::Type{A}, ::Type{B}) where {F,A,B} = F{A,B}
 
 split_apply_type(::Type{F}, ::Type{A}, ::Type{B}, ::Type{C}) where {F,A,B,C} = F{A,B,C}
 
+# `F{flag}` and `F{p,flag}` where `flag` is a `Bool` that is only known when the program runs (`Batch{3,n % 3 == 0}`), and `p` is a
+# constant: the type is one of two, each made with constants (which `@constprop` gives the body of the method, as the constants
+# are what makes them)
+Base.@constprop :aggressive split_apply_flag(::Type{F}, flag::Bool) where {F} = flag ? F{true} : F{false}
+Base.@constprop :aggressive split_apply_flag(::Type{F}, p, flag::Bool) where {F} = flag ? F{p,true} : F{p,false}
+
+# the types that `apply_type` makes of a type and a `Bool` that is not known, with a constant before it or none
+function flag_applied_types(argtypes)
+    1 < length(argtypes) - 1 <= 3 || return nothing
+    exact_type_argument(argtypes[2]) || return nothing
+    flag = argtypes[end]
+    flag === Bool || return nothing # (not `Const`, and not what a `Vararg` has)
+    length(argtypes) == 3 || (argtypes[3] isa CC.Const && !(argtypes[3].val isa Type)) || return nothing
+    F = argtypes[2] isa CC.Const ? argtypes[2].val : Base.type_parameter(argtypes[2])
+    F isa Union{DataType,UnionAll} || return nothing
+    made = Any[]
+    for value in (true, false)
+        R = try
+            length(argtypes) == 3 ? Core.apply_type(F, value) : Core.apply_type(F, argtypes[3].val, value)
+        catch e
+            rethrow_interrupt(e)
+            return nothing
+        end
+        push!(made, Core.TypeEgal{R})
+    end
+    return Union{made...}
+end
+
 # whether the type of an argument of `apply_type` is one type that is known (`Type{X}`, or a constant type), or a union
 # of a few such (`Type{X}` is a `Core.TypeEq`, and in what inference has, a `Core.TypeEgal{X}`, which is a subtype of
 # it)
@@ -63,6 +91,8 @@ function CC.abstract_call_known(interp::OverridesInterpreter, f::typeof(Core.app
         T = applied_types(argtypes)
         return redirect(interp, split_apply_type, Any[], 2, arginfo, si, vtypes, sv; then = T === nothing ? nothing : result_of_type, with = T)
     end
+    flag_types = flag_applied_types(argtypes)
+    flag_types === nothing || return redirect(interp, split_apply_flag, Any[], 2, arginfo, si, vtypes, sv; then = result_of_type, with = flag_types)
     return julia_call(interp, f, arginfo, si, vtypes, sv, max_methods)
 end
 

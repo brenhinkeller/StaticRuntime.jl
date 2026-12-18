@@ -116,6 +116,7 @@ sc_ensemble_problem() = EnsembleProblem(ODEProblem(sc_decay!, [1.0, 1.0], (0.0, 
         check_cases([
             "NonlinearProblem, scalar"   => () -> (sol = solve(NonlinearProblem(sc_nl, 1.0 + opaque(0.0), 2.0), NewtonRaphson()); println(round(sol.u; digits = 8)); 0),
             "NonlinearProblem, in place" => () -> (sol = solve(NonlinearProblem(sc_nl!, [1.0, opaque(1.0)], [2.0, 3.0]), NewtonRaphson()); println(round.(sol.u; digits = 8)); 0),
+            "NonlinearProblem, in place, a length that is not known" => () -> (n = 2 + Int(opaque(1)); sol = solve(NonlinearProblem(sc_nl!, fill(1.0, n), fill(2.0, n)), NewtonRaphson()); println(round.(sol.u; digits = 8)); 0),
             "LinearProblem, LU"          => () -> (A = [4.0 1.0; 1.0 3.0 + opaque(0.0)]; sol = solve(LinearProblem(A, [1.0, 2.0]), LUFactorization()); println(round.(sol.u; digits = 8)); 0),
             "LinearProblem, default"     => () -> (A = [4.0 1.0; 1.0 3.0 + opaque(0.0)]; sol = solve(LinearProblem(A, [1.0, 2.0])); println(round.(sol.u; digits = 8)); 0),
             "LinearProblem, QR"          => () -> (A = [4.0 1.0; 1.0 3.0 + opaque(0.0)]; sol = solve(LinearProblem(A, [1.0, 2.0]), QRFactorization()); println(round.(sol.u; digits = 8)); 0),
@@ -130,6 +131,6 @@ sc_ensemble_problem() = EnsembleProblem(ODEProblem(sc_decay!, [1.0, 1.0], (0.0, 
             "NonlinearProblem, LevenbergMarquardt"   => () -> (sol = solve(NonlinearProblem(sc_nl, [1.0, opaque(1.0)], [2.0, 3.0]), LevenbergMarquardt()); println(round.(sol.u; digits = 8)); 0),
             "NonlinearProblem, default algorithm"    => () -> (sol = solve(NonlinearProblem(sc_nl, [1.0, opaque(1.0)], [2.0, 3.0])); println(round.(sol.u; digits = 8)); 0),
             "LinearProblem, GMRES"                   => () -> (A = [4.0 1.0; 1.0 3.0 + opaque(0.0)]; sol = solve(LinearProblem(A, [1.0, 2.0]), KrylovJL_GMRES()); println(round.(sol.u; digits = 6)); 0),
-        ]; batch = false, broken = ("NonlinearProblem, vector, out of place", "NonlinearProblem, TrustRegion", "NonlinearProblem, LevenbergMarquardt", "NonlinearProblem, default algorithm", "LinearProblem, GMRES"))
+        ]; batch = false, broken = ("NonlinearProblem, LevenbergMarquardt", "NonlinearProblem, default algorithm", "LinearProblem, GMRES"))
     end
 end

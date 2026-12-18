@@ -91,16 +91,34 @@ function CC.optimize(interp::OverridesInterpreter, opt::CC.OptimizationState, ca
     end
 end
 
-# A method of a package or a program that is declared `Base.@constprop :aggressive` has code that depends on the constants it is called with (Ferrite's
-# `start_assemble(K, f; atomic = false)` makes a type with `atomic` as a parameter). Julia inlines such a call only when it is cheap,
-# and else calls the method as it is, with the constants as arguments: the type is then made when the program runs (`jl_f_apply_type`).
-# Here it is inlined, as the code that was inferred for the constants, which is code that knows them.
-function CC.src_inlining_policy(interp::OverridesInterpreter, mi::Core.MethodInstance, @nospecialize(src), @nospecialize(info::CC.CallInfo), stmt_flag::UInt32)
-    CC.@invoke(CC.src_inlining_policy(interp::CC.AbstractInterpreter, mi::Core.MethodInstance, src::Any, info::CC.CallInfo, stmt_flag::UInt32)) && return true
-    # (not Julia's own: the methods of Base and the standard libraries that ask for constants are written for the way Julia compiles them, and inlining them changed what is inferred of a program that has many of them)
-    (mi.def isa Method && CC.is_aggressive_constprop(mi.def) && !CC.hasgenerator(mi) && !julia_owned_module(mi.def.module)) || return false
-    src isa CC.OptimizationState && (src = src.src)
-    return src isa CC.MaybeCompressed
+# A call that inference made with the constants that it has (`start_assemble(K, f; atomic = false)`), and whose type is a type that the constants
+# decide (`CSCAssembler{..., atomic}` for any `atomic::Bool` without them), is not a call that can be left as it is: Julia inlines such a call only
+# when the method is small, and else calls the method as it is, with the constants as arguments, which makes the type when the program runs
+# (`jl_f_apply_type`). Here it is inlined, as the code that was inferred for the constants. Not a call that is constant for another reason (`tA`
+# of `generic_matvecmul!`, which has a type of the same kind of result for each of its values), and not one whose type is `Any` or abstract.
+function constants_decide_the_type(interp, mi::Core.MethodInstance, result::CC.InferenceResult)
+    result.overridden_by_const === nothing && return false
+    rt = CC.widenconst(result.result)
+    isconcretetype(rt) || return false
+    ci = CC.get(CC.code_cache(interp), mi, nothing)
+    ci isa Core.CodeInstance || return false
+    generic = ci.rettype
+    generic !== rt && rt <: generic || return false
+    generic isa UnionAll && return !isabstracttype(Base.unwrap_unionall(generic))
+    return generic isa DataType && !isconcretetype(generic) && !isabstracttype(generic)
+end
+
+function CC.resolve_todo(mi::Core.MethodInstance, call_result::CC.LocalInferenceResult, call_edge::Union{Nothing,Core.MethodInstance,Core.CodeInstance},
+                         @nospecialize(info::CC.CallInfo), flag::UInt32, state::CC.InliningState{<:OverridesInterpreter})
+    item = @invoke CC.resolve_todo(mi::Core.MethodInstance, call_result::Union{Nothing,CC.LocalInferenceResult}, call_edge::Union{Nothing,Core.MethodInstance,Core.CodeInstance},
+                                   info::CC.CallInfo, flag::UInt32, state::CC.InliningState)
+    item isa CC.InvokeCase || return item
+    (CC.OptimizationParams(state.interp).inlining && !CC.is_stmt_noinline(flag)) || return item
+    constants_decide_the_type(state.interp, mi, call_result.result) || return item
+    inferred = CC.get_local_code(call_result)
+    inferred isa CC.InferredCode && inferred.src isa Union{Core.CodeInfo,CC.IRCode,CC.OptimizationState} || return item
+    ir, spec_info, debuginfo = CC.retrieve_ir_for_inlining(mi, inferred.src, true)
+    return CC.InliningTodo(mi, ir, spec_info, debuginfo, inferred.effects)
 end
 
 function CC.ssa_inlining_pass!(ir::CC.IRCode, state::CC.InliningState{<:OverridesInterpreter}, propagate_inbounds::Bool)

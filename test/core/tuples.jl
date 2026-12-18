@@ -154,6 +154,52 @@ tuple_table_sum(n) = (nodes = TUPLE_TABLE[n]; s = 0.0; for i in 1:n; s += nodes[
     ])
 end
 
+# A type that has a `Bool` in it that is only known when the program runs is one of two types
+struct FlagBatch{B,A}; n::Int; end
+struct FlagOnly{A}; n::Int; end
+flag_batch(b, n) = FlagBatch{3, n % b == 0}(n)
+flag_aligned(::FlagBatch{B,A}) where {B,A} = A
+flag_only(n) = FlagOnly{iseven(n)}(n)
+flag_value(::FlagOnly{A}) where {A} = A
+@testset "A type with a Bool that is not known" begin
+    check_cases([
+        "a flag and a constant, true"  => () -> (println(flag_aligned(flag_batch(Int(opaque(3)), 6))); 0),
+        "a flag and a constant, false" => () -> (println(flag_aligned(flag_batch(Int(opaque(4)), 6))); 0),
+        "a flag alone, true"           => () -> (println(flag_value(flag_only(Int(opaque(2))))); 0),
+        "a tuple type with a Vararg"   => () -> (println(string(typeof(Any[1 "a"; 2.5 :s])) == "Matrix{Any}"); 0),
+        "a flag alone, false"          => () -> (println(flag_value(flag_only(Int(opaque(3))))); 0),
+    ])
+end
+
+# A `zip` of a `Vector` of an abstract type that the program makes more than three types of: Julia merges the types of the elements
+# into the abstract type, and the tuple that `zip` makes of them is one of the types that the program makes
+abstract type ZipShape end
+struct ZipA <: ZipShape; x::Int; end
+struct ZipB <: ZipShape; x::Int; end
+struct ZipC <: ZipShape; x::Int; end
+struct ZipD <: ZipShape; x::Int; end
+struct ZipE <: ZipShape; x::Int; end
+zip_size(s::ZipA) = s.x
+zip_size(s::ZipB) = 2s.x
+zip_size(s::ZipC) = 3s.x
+zip_size(s::ZipD) = 4s.x
+zip_size(s::ZipE) = 5s.x
+zip_shapes(n) = ZipShape[ZipA(n), ZipB(n), ZipC(n), ZipD(n), ZipE(n)]
+function zip_total(n)
+    total = 0
+    for (name, shape) in zip([:a, :b, :c, :d, :e], zip_shapes(n))
+        total += zip_size(shape) + (name === :c ? 100 : 0)
+    end
+    return total
+end
+# (the pairs, collected, are not compiled yet: the tuple of `(shape, state)` has the abstract type in its type, which Julia builds with the runtime)
+@testset "A zip of an abstract type of more than three types" begin
+    check_cases([
+        "a loop over the zip"  => () -> (println(zip_total(Int(opaque(2)))); 0),
+        "the pairs, collected" => () -> (println(length(collect(zip([:a, :b, :c, :d, :e], zip_shapes(Int(opaque(1))))))); 0),
+    ]; broken = ("the pairs, collected",))
+end
+
 # A splat of a tuple that has an element of a few types (`args...` in Base's broadcast of a `Vector{Union{Nothing,Int}}`) is unrolled for each of the cases
 struct SplatCase{T,Ti}; dof::Ti; coefficient::T; end
 @testset "Splats of tuples of a few cases" begin
