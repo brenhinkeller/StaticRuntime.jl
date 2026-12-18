@@ -91,6 +91,18 @@ function CC.optimize(interp::OverridesInterpreter, opt::CC.OptimizationState, ca
     end
 end
 
+# A method of a package or a program that is declared `Base.@constprop :aggressive` has code that depends on the constants it is called with (Ferrite's
+# `start_assemble(K, f; atomic = false)` makes a type with `atomic` as a parameter). Julia inlines such a call only when it is cheap,
+# and else calls the method as it is, with the constants as arguments: the type is then made when the program runs (`jl_f_apply_type`).
+# Here it is inlined, as the code that was inferred for the constants, which is code that knows them.
+function CC.src_inlining_policy(interp::OverridesInterpreter, mi::Core.MethodInstance, @nospecialize(src), @nospecialize(info::CC.CallInfo), stmt_flag::UInt32)
+    CC.@invoke(CC.src_inlining_policy(interp::CC.AbstractInterpreter, mi::Core.MethodInstance, src::Any, info::CC.CallInfo, stmt_flag::UInt32)) && return true
+    # (not Julia's own: the methods of Base and the standard libraries that ask for constants are written for the way Julia compiles them, and inlining them changed what is inferred of a program that has many of them)
+    (mi.def isa Method && CC.is_aggressive_constprop(mi.def) && !CC.hasgenerator(mi) && !julia_owned_module(mi.def.module)) || return false
+    src isa CC.OptimizationState && (src = src.src)
+    return src isa CC.MaybeCompressed
+end
+
 function CC.ssa_inlining_pass!(ir::CC.IRCode, state::CC.InliningState{<:OverridesInterpreter}, propagate_inbounds::Bool)
     mi = ir.debuginfo.def
     c = compilation()

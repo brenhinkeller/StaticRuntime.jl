@@ -389,6 +389,34 @@ for n in 1:SPLAT_MAX_PARTS
     end
 end
 
+# A splat of a tuple that is one of a few (`f(t...)` where `t` is a `Union{Tuple{Nothing},Tuple{Int}}`, which is what a tuple with an
+# element of a few types is when it is made in cases, see `split_tuple`) is a call of the runtime in Julia's code: its optimizer
+# unrolls a splat of one tuple type. Here each case is a branch in which the tuple has its type. (`f(p1..., p2...)`, for the parts of
+# which some are of a few cases: `abstract_call_known` for `Core._apply_iterate` in tuples.jl.)
+const SPLAT_CASES_LIMIT = 16
+
+function splat_cases_body(parts)
+    n = length(parts)
+    call = Expr(:call, :f, (Expr(:..., Symbol(:p, k)) for k in 1:n)...)
+    function nest(k)
+        k > n && return call
+        cases = Base.uniontypes(parts[k])
+        length(cases) == 1 && return nest(k + 1)
+        chain = :(error("a splat of a tuple that is not one of the cases that were found"))
+        for c in reverse(cases)
+            chain = :($(Symbol(:p, k)) isa $c ? $(nest(k + 1)) : $chain)
+        end
+        return chain
+    end
+    return nest(1)
+end
+for n in 1:SPLAT_MAX_PARTS
+    args = [Symbol(:p, k) for k in 1:n]
+    @eval @generated function splat_cases(f, $(args...))
+        return splat_cases_body(($(args...),))
+    end
+end
+
 # `getfield(x, i)` with an `i::Int` that is not known when compiling (`getfield(nt, i)` in a loop over the fields of a
 # `NamedTuple`, as `Makie`'s `node_pairs` does) is the same: a comparison with each index.
 @generated function index_field(x, i::Int)

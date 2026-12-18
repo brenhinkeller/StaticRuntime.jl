@@ -285,6 +285,7 @@ end
 # iterates), as its call info says (an `ApplyCallInfo` with the iteration of each non-tuple part).
 function CC.abstract_call_known(interp::OverridesInterpreter, f::typeof(Core._apply_iterate), arginfo::CC.ArgInfo, si::CC.StmtInfo,
                                 vtypes::VTypes, sv::CC.AbsIntState, max_methods::Int = CC.get_max_methods(interp, f, sv))
+    splat_of_cases(arginfo.argtypes) && return redirect(interp, splat_cases, Any[], 3, arginfo, si, vtypes, sv)
     plan = splat_plan(arginfo.argtypes)
     plan === nothing && return julia_call(interp, f, arginfo, si, vtypes, sv, max_methods)
     parts = Any[CC.widenconst(t) for t in arginfo.argtypes[4:end]]
@@ -300,6 +301,25 @@ function CC.abstract_call_known(interp::OverridesInterpreter, f::typeof(Core._ap
 end
 
 fixed_tuple(@nospecialize(P)) = P isa DataType && P <: Tuple && !any(Base.isvarargtype, P.parameters)
+
+# whether the call is a splat into a function of tuples, of which some are one of a few (`Union{Tuple{Nothing},Tuple{Int}}`), each a fixed tuple: see `splat_cases`
+function splat_of_cases(argtypes::Vector{Any})
+    length(argtypes) >= 4 && CC.singleton_type(argtypes[2]) === Base.iterate || return false
+    parts = Any[CC.widenconst(t) for t in argtypes[4:end]]
+    length(parts) <= SPLAT_MAX_PARTS || return false
+    cases = 1
+    some = false
+    for P in parts
+        if P isa Union
+            all(fixed_tuple, Base.uniontypes(P)) || return false
+            some = true
+            cases *= length(Base.uniontypes(P))
+        else
+            fixed_tuple(P) || return false
+        end
+    end
+    return some && cases <= SPLAT_CASES_LIMIT
+end
 
 function julia_iterates_all(@nospecialize(info), parts::Vector{Any})
     info isa CC.ApplyCallInfo && length(info.arginfo) == length(parts) || return false

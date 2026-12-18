@@ -129,11 +129,18 @@ function registered_union_(c::Compilation, @nospecialize(T), show::Bool, univers
         for t in universe_extras(c, T)
             t in found || push!(found, t)
         end
-        return isempty(found) ? nothing : Union{found...}
+        # (a type of the program's or of a package, none of whose objects the program makes, has no objects at all: a call on one
+        # is a `MethodError`, as for a type that is not registered, and not a call that is left for the runtime to look up.
+        # The `Vector{AlgebraicVariable}` of a package that nothing is ever added to is the case.)
+        return isempty(found) ? (user_abstract_type(T) ? Union{} : nothing) : Union{found...}
     end
     1 <= length(found) <= c.settings.split_limit || return nothing
     return Union{found...}
 end
+
+# whether `T` is an abstract type (or a `UnionAll` of one) that is not one of Julia's own, so that its objects are all among the types that the program makes
+user_abstract_type(@nospecialize(T)) = (U = Base.unwrap_unionall(T); U isa DataType && isabstracttype(U) && !julia_owned_module(U.name.module)) ||
+                                       (T isa UnionAll && (U = Base.unwrap_unionall(T)) isa DataType && !julia_owned_module(U.name.module))
 
 # (The calls that were made over the registered types, for the warning: function, and the types of its arguments:
 # `DispatchState.registered_calls`.)
@@ -202,6 +209,12 @@ function close_abstract_arguments(c::Compilation, interp, arginfo::CC.ArgInfo, m
             reads_universe(c, T, isshow) && depends!(c, sv, (:universe,)) # (see passes.jl)
             u = registered_union(c, T, isshow)
             u === nothing && continue
+            if u === Union{} # (no object of the type: the call is not made, until the program is found to make one: another pass, as for the types of the universe)
+                note_dispatch_used!(c, sv)
+                argtypes[i] = Union{}
+                changed = true
+                continue
+            end
             reg = true
             depends!(c, sv, (:pruned,)) # (the types that the call is not made over: see `prune_unviable!`)
             u = without_pruned(c, arginfo, u)
@@ -359,6 +372,9 @@ function CC.abstract_call_gf_by_type(interp::OverridesInterpreter, @nospecialize
     registered = false
     slot_argtypes = arginfo.argtypes # (what the arguments were before they were closed: see below)
     closed = close_abstract_arguments(c, interp, arginfo, max_methods, sv)
+    # (an argument that is an object of a type that the program makes none of, see `registered_union_`: the call is a `MethodError` that is not reached)
+    closed !== nothing && any(a -> a === Union{}, closed[1].argtypes) &&
+        return CC.Future(CC.CallMeta(Union{}, MethodError, CC.EFFECTS_THROWS, CC.NoCallInfo()))
     # (a call that none of the types that the arguments are closed to has a method for is left as it is: it is not known
     # what the arguments are, and the result of the call is not that it is an error, which would make what calls it one
     # too)

@@ -142,6 +142,16 @@ const UNION_TUPLE_ANY = Any[1, 2.5]
     ])
 end
 
+# A splat of a tuple that has an element of a few types (`args...` in Base's broadcast of a `Vector{Union{Nothing,Int}}`) is unrolled for each of the cases
+struct SplatCase{T,Ti}; dof::Ti; coefficient::T; end
+@testset "Splats of tuples of a few cases" begin
+    check_cases([
+        "broadcast assignment of a Vector of a union"  => () -> (v = Union{Nothing,Int}[nothing, 2, nothing]; v .= v[sortperm([opaque(3), 1, 2])]; count(!isnothing, v) * 10 + something(v[2], 0)),
+        "with a struct"                                => () -> (v = Union{Nothing,SplatCase{Float64,Int}}[nothing, SplatCase(1, 2.5), nothing]; v .= v[sortperm([opaque(3), 1, 2])]; count(!isnothing, v) * 10 + Int(something(v[2], SplatCase(0, 0.0)).coefficient)),
+        "into a function of two tuples"                => () -> (f(a, b, c) = a + b + c; t = (opaque(1) > 1 ? (1, 2) : (3, opaque(4.5))); u = (opaque(1) > 1 ? (5,) : (opaque(6.5),)); f(t..., u...)),
+    ])
+end
+
 # A splat of a vector into a function that folds its arguments, or prints them (`splat_call`)
 sp_ints() = [opaque(3), 1, 4, 1, 5]
 sp_words() = [opaque("ab"), "cd"]

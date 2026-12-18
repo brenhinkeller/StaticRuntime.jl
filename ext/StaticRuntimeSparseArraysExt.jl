@@ -63,4 +63,26 @@ end
 Base.@assume_effects :foldable integer_eltype(::Type{T}) where {T} = T <: Union{Integer,Complex{<:Integer}}
 @override SparseArrays._hermitian_solve(A::SparseArrays.AbstractSparseMatrixCSC) = !integer_eltype(eltype(A)) && ishermitian(A)
 
+# A matrix of numbers written out (`[1.0 2.0; 3.0 4.0]`, which is `hvcat` of the rows and the numbers) is, with SparseArrays loaded, a call
+# of the method of Base through `invoke(hvcat, signature, rows, n1, ns...)`: a splat of all the numbers, which inference does not unroll
+# for more than 32 of them (a table of quadrature points), and then needs the runtime. This is what Base's method does, with the numbers
+# read from the tuple that they are given in.
+function dense_hvcat(::Type{T}, rows::Tuple{Vararg{Int}}, n1, ns::Tuple) where {T}
+    nr = length(rows)
+    nc = rows[1]
+    a = Matrix{T}(undef, nr, nc)
+    length(a) == 1 + length(ns) || throw(ArgumentError("argument count does not match specified shape (expected $(length(a)), got $(1 + length(ns)))"))
+    k = 0
+    @inbounds for i in 1:nr
+        nc == rows[i] || throw(DimensionMismatch("row $(i) has mismatched number of columns (expected $nc, got $(rows[i]))"))
+        for j in 1:nc
+            a[i, j] = k == 0 ? n1 : ns[k]
+            k += 1
+        end
+    end
+    return a
+end
+@override Base.hvcat(rows::Tuple{Vararg{Int}}, n1::Number, ns::Vararg{Number}) = dense_hvcat(Base.promote_typeof(n1, ns...), rows, n1, ns)
+@override Base.hvcat(rows::Tuple{Vararg{Int}}, n1::N, ns::Vararg{N}) where {N<:Number} = dense_hvcat(N, rows, n1, ns)
+
 end

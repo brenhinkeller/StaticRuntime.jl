@@ -267,3 +267,51 @@ const D_UNVIABLE_HOLDER = Any[DUnviable(1), 2] # (the program has the type: it i
     @test status == :ok
     @test detail == ""
 end
+
+# An abstract type of the program (that can't be listed: it has a parametric subtype) of which the program makes no object has no objects at all: a call on one is a `MethodError`, as for
+# a type that is not registered, and is not left to the runtime. (The `Vector{AlgebraicVariable}` of Ferrite's `DofHandler`, which nothing is ever added to.)
+abstract type DNothing end
+struct DNothingA{N} <: DNothing; xs::NTuple{N,Int}; end
+mutable struct DNothingHolder; items::Vector{DNothing}; end
+@noinline dnothing_holder(n) = DNothingHolder(Vector{DNothing}(undef, n))
+dnothing_size(a::DNothing) = length(a.xs)
+@testset "An abstract type that nothing makes an object of" begin
+    check_cases([
+        "a loop over a Vector of it that is empty"    => () -> (h = dnothing_holder(opaque(0)); s = 0; for a in h.items; s += dnothing_size(a); end; s + opaque(7)),
+        "a field read of its elements that is empty"  => () -> (h = dnothing_holder(opaque(0)); length(h.items) + sum(a -> length(a.xs), h.items; init = 0) + opaque(2)),
+    ])
+end
+
+# A method that is declared `Base.@constprop :aggressive` has code that depends on its constants: a type with a keyword as a parameter. It is called with them where it is inlined (Julia inlines only
+# what is small), and not with the keyword as an argument, which makes the type when the program runs.
+struct DConstant{F}; x::Int; end
+Base.@constprop :aggressive function dconstant(x::Int, n::Int; flag::Bool = false)
+    s = x
+    for i in 1:n
+        s = s * 31 + i
+        s ⊻= s >> 7
+        s += (i % 3 == 0 ? 11 : 5) * (s & 15)
+        s -= (i % 5 == 0 ? 3 : 1) * (s & 7)
+    end
+    for i in 1:n
+        s = s * 17 + i * x
+        s ⊻= s >> 5
+        s += (i % 7 == 0 ? 13 : 3) * (s & 31)
+        s -= (i % 11 == 0 ? 5 : 2) * (s & 3)
+        s = s % 1000003 + (flag ? 1 : 0)
+    end
+    for i in 1:n
+        s = s * 19 + i * x
+        s ⊻= s >> 3
+        s += (i % 7 == 0 ? 13 : 3) * (s & 31)
+        s -= (i % 11 == 0 ? 5 : 2) * (s & 3)
+        s = s % 1000033
+    end
+    return DConstant{flag}(s)
+end
+dconstant_flag(::DConstant{F}) where {F} = F
+@testset "A method that asks for constants gets them" begin
+    check_cases([
+        "a type made from a keyword"         => () -> (a = dconstant(opaque(3), 5); b = dconstant(opaque(3), 5; flag = true); Int(dconstant_flag(a)) * 100 + Int(dconstant_flag(b)) * 10 + (a.x == b.x)),
+    ])
+end

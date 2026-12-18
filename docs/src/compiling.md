@@ -127,6 +127,8 @@ Which types the union has depends on the type of the argument:
   - the types that the program makes, or that are in its constants, that are not Julia's own (yours and those of packages: found when compiling, see the slots below);
   - the types that are *registered*: the numbers, `String`, `Char`, `Symbol`, `Nothing` and `Missing` (the same types that `show` of a value of `Any` uses, so `println(x)` of an element of a `Vector{Any}` works), and what you add.
 
+  An abstract type of yours or of a package that the program makes no object of (the `Vector{AlgebraicVariable}` in Ferrite's `DofHandler`, that nothing is ever added to) has no objects at all: a call on one is a `MethodError`, which is not reached, and not a call that the runtime would have to look up.
+
 What is read from a container or a field of the type `Any` is first given the types that the program stores in it (see the slots below), so most programs need to add nothing. What is left is a value of one of Julia's own types other than those (a `Vector{Int}`, a `Tuple{Int,Float64}`) that reaches a call as an `Any` in a way that is not a store that is seen (a value from an `inferencebarrier`, say), or a program compiled with `STATIC_RUNTIME_UNIVERSE=0`:
 
 ```julia

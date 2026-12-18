@@ -12,6 +12,9 @@
             "identity and diagonals"  => () -> (A = sparse(I, 3, 3); nnz(A) + Int(tr(A)) + nnz(spdiagm(0 => [1.0, 2, 3]))),
             "sparse vectors"          => () -> (v = sparsevec([1, 4], [1.0, 2.0], 5); Int(sum(v)) + nnz(v)),
             "show"                    => () -> (println(sparse([1, 2], [1, 2], [1.0, 2.0])); 0),
+            # (a matrix of numbers written out, which with SparseArrays loaded is a call through `invoke` with a splat of all the numbers: more than 32 of them is not unrolled)
+            "a large dense literal"   => () -> (A = [opaque(1.0) 2.0 3.0; 4.0 5.0 6.0; 7.0 8.0 9.0; 1.0 2.0 3.0; 4.0 5.0 6.0; 7.0 8.0 9.0; 1.0 2.0 3.0; 4.0 5.0 6.0; 7.0 8.0 9.0; 1.0 2.0 3.0; 4.0 5.0 6.0; 7.0 8.0 9.0]; Int(sum(A)) * 100 + size(A, 1)),
+            "a mixed dense literal"   => () -> (A = [opaque(1) 2.5 3; 4 5 6.5; 7 8 9; 1 2 3; 4 5 6; 7 8 9; 1 2 3; 4 5 6; 7 8 9; 1 2 3; 4 5 6; 7 8 9]; Int(sum(A)) * 100 + size(A, 2)),
         ])
     end
 

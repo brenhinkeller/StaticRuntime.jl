@@ -587,6 +587,10 @@ as well as a broader range of packages from the ecosystem, including:
   `SimpleGraph` and `SimpleDiGraph` (building, querying, subgraphs, the generators, `erdos_renyi` with a seed), `bfs_tree`, `dfs_tree`, `dijkstra`, `bellman_ford`, `floyd_warshall`, `a_star`, connected and strongly connected components, `topological_sort`, `kruskal_mst` and `prim_mst`, `maximal_cliques`, `greedy_color`, `label_propagation`, `pagerank`, `betweenness_centrality`,
   `closeness_centrality`, `eigenvector_centrality`, and the adjacency and Laplacian matrices.
 
+* **Ferrite.jl** (with Tensors.jl): 46 of 46 cases of the survey: 
+  `generate_grid` (quadrilaterals, triangles, hexahedra) and its facet sets, `Lagrange` interpolations, `QuadratureRule`, `CellValues` and `FacetValues`, the `DofHandler` (`add!`, `close!`, `celldofs`), `CellIterator` and `FacetIterator`, `allocate_matrix`, `start_assemble` and `assemble!` into a sparse matrix, `ConstraintHandler` with `Dirichlet` conditions (`apply!`) and the solve with `\`, 
+  for a scalar problem (Poisson, on quadrilaterals and on triangles) and a vector problem (linear elasticity with a traction on a boundary); and the tensors: `Vec`, `Tensor`, `SymmetricTensor`, `det`, `inv`, `dev`, `⊗`, `⊡`, and `gradient` of a function of a tensor.
+
 * **OptParse.jl**: 26 of 26 cases of the survey, with its static (`juliac`) code, which is chosen with a preference:
   `LocalPreferences.toml` (or `[preferences.OptParse]` in the `Project.toml` of the environment) has `juliac = true`, set before the package is precompiled. Without it OptParse takes types out of values when it runs, and a program is
   rejected when compiling. `@parser` structs and `record`, `option`, `flag`, `arg`, `optional`, `default`, `many`, `many1`, `choice`, the value parsers (`str`, `integer`, `flt64`, ...), subcommands (`command`, `or`, `lift`),
