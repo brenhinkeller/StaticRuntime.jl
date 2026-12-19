@@ -308,3 +308,39 @@ function inner_mapslices_val!(::Val{D}, R, indices, f, A, Aslice, safe_for_reuse
         end
     end
 end
+
+# `t[i:j]` of a tuple (Base's method has `@nospecialize` on the tuple, which makes the function that `ntuple` is given return an `Any`, and a length that is not known a call of `collect` of those, whose
+# first element has a type that is all of those that the program has: about 30 calls over the types of it for each slice, 0.5 s). The same method, for the type of the tuple that it is given.
+@override function Base.getindex(t::Tuple, r::AbstractUnitRange)
+    @inline
+    Base.require_one_based_indexing(r)
+    if length(r) <= 10
+        return ntuple(i -> t[i + first(r) - 1], length(r))
+    elseif first(r) == 1
+        last(r) == length(t)   && return t
+        last(r) == length(t)-1 && return Base.front(t)
+        last(r) == length(t)-2 && return Base.front(Base.front(t))
+    elseif last(r) == length(t)
+        first(r) == 2 && return Base.tail(t)
+        first(r) == 3 && return Base.tail(Base.tail(t))
+    end
+    return (eltype(t)[t[ri] for ri in r]...,)
+end
+
+# Reading a `ScopedValue` (what `@info` and the logging of a program do) is `get(Fix1(getdefault, val), scope.values, val)`: a `Fix` that is called with no argument, which puts its own between the
+# arguments that it is given by taking the tuple of them apart (`Base._split_tuple`), and that is a good deal of code for what is a lookup that has a default (0.4 s, for a program that reads one, even
+# when the slices of the tuple are as above). The value that is looked up, or the default when there is none, is what it is.
+@override function Base.ScopedValues.get(val::Base.ScopedValues.AbstractScopedValue{T}) where {T}
+    scope = Core.current_scope()::Union{Base.ScopedValues.Scope,Nothing}
+    if scope === nothing
+        Base.ScopedValues.hasdefault(val) || return nothing
+        return Some{T}(Base.ScopedValues.getdefault(val))
+    end
+    scope = scope::Base.ScopedValues.Scope
+    v = Base.KeyValue.get(scope.values, val)
+    if Base.ScopedValues.hasdefault(val)
+        return Some{T}(v === nothing ? Base.ScopedValues.getdefault(val) : something(v)::T)
+    end
+    v === nothing && return nothing
+    return Some{T}(something(v)::T)
+end

@@ -256,3 +256,38 @@ end
 @testset "Splats into other folds" begin
     check_cases([splat_other_folds])
 end
+
+# `t[i:j]` of a tuple by a range of a length that is not known (and so what a `Fix` that is called with arguments does, which is how a `ScopedValue` is read, and so what `@info` does) is not a call
+# of `collect` over the types of the program (`STATIC_RUNTIME_CENSUS`: `typejoin` and `setindex!` of the `collect` that `ntuple` makes, of the elements of an `Any`)
+fix_one(a) = a + 10
+fix_sub(a, b, c) = a * 100 + b * 10 + c
+fix_keyword(a, b; scale = 1) = (a - b) * scale
+fix_too_few() = try; Base.Fix{3}(fix_sub, 1)(opaque(1)); 0; catch e; e isa ArgumentError ? 1 : 2; end
+const FIX_SCOPED = Base.ScopedValues.ScopedValue(7)
+const FIX_SCOPED_NONE = Base.ScopedValues.ScopedValue{Int}()
+slice_unknown() = (t = (1, 2, 3, 4, 5); k = Int(opaque(3)); println(length(t[2:k]), " ", length(t[1:k]), " ", length(t[k:5]), " ", t[2:5], " ", t[1:4], " ", t[3:5]); 0) # (a length that is not known is only given as a length: a tuple of it is not one type)
+slice_mixed() = (t = (opaque(1), 2.5, "a"); println(t[1:2], " ", t[2:3], " ", length(t[opaque(2):3])); 0)
+slice_scoped() = (println(Base.ScopedValues.with(() -> FIX_SCOPED[] + 1, FIX_SCOPED => opaque(40)), " ", FIX_SCOPED[], " ", Base.ScopedValues.get(FIX_SCOPED_NONE)); 0)
+@testset "A tuple indexed by a range, and a Fix called with arguments" begin
+    check_cases([
+        "a slice, not known"  => slice_unknown,
+        "a mixed slice"       => slice_mixed,
+        "Fix{1}, no more"     => () -> Base.Fix1(fix_one, opaque(3))(),
+        "Fix{1}, two more"    => () -> Base.Fix{1}(fix_sub, opaque(1))(2, 3),
+        "Fix{2}, two more"    => () -> Base.Fix{2}(fix_sub, opaque(2))(1, 3),
+        "Fix{3}, two more"    => () -> Base.Fix{3}(fix_sub, opaque(3))(1, 2),
+        "Fix{2}, one more"    => () -> Base.Fix{2}(fix_keyword, opaque(1))(5),
+        "keywords"            => () -> Base.Fix{1}(fix_keyword, opaque(5))(2; scale = 10),
+        "too few arguments"   => fix_too_few,
+        "a ScopedValue"       => () -> FIX_SCOPED[] + opaque(1),
+        "with, and no default" => slice_scoped,
+    ])
+    for (name, f) in ("a slice" => () -> (t = (1, 2, 3, 4, 5); k = Int(opaque(3)); length(t[2:k])), "a ScopedValue" => () -> FIX_SCOPED[] + opaque(1))
+        main = StaticRuntime.make_main(f)
+        census = tempname()
+        withenv("STATIC_RUNTIME_CENSUS" => census) do
+            @test isfile(compile_executable(main, (Int, Ptr{Ptr{UInt8}}), mktempdir(), string(nameof(main))))
+        end
+        @test !isfile(census) || !occursin(r"\btypejoin\b|\b_setindex!", read(census, String))
+    end
+end

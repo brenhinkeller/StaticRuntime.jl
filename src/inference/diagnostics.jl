@@ -351,7 +351,7 @@ function census_chain(@nospecialize(sv))
     while sv isa CC.InferenceState || sv isa CC.IRInterpretationState
         mi = sv isa CC.InferenceState ? sv.linfo : sv.mi
         push!(names, mi isa Core.MethodInstance && mi.def isa Method ? string(mi.def.name) : string(mi))
-        length(names) >= 12 && break
+        length(names) >= 40 && break
         sv = CC.frame_parent(sv)
     end
     return join(names, " < ")
@@ -362,7 +362,7 @@ function note_census!(c::Compilation, @nospecialize(sv), original, closed::CC.Ar
     caller = sv isa CC.InferenceState ? sv.linfo : sv isa CC.IRInterpretationState ? sv.mi : nothing
     f = closed.argtypes[1]
     callee = CC.widenconst(f)
-    callee = callee isa DataType && isdefined(callee, :instance) ? nameof(callee.instance) : callee
+    callee = callee isa DataType && isdefined(callee, :instance) ? (callee.instance isa Union{Function,Module,DataType} ? nameof(callee.instance) : nameof(callee)) : callee # (a function that is a value of a type of its own: `Base.BottomRF`)
     for i in 2:length(original)
         original[i] isa Core.TypeofVararg && continue
         T0 = CC.widenconst(original[i])
