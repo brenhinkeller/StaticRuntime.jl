@@ -55,9 +55,11 @@ function begin_pass!(c::Compilation)
     c.pass += 1
     c.pass_started = time()
     begin_pass!(c.closures); begin_pass!(c.boxes); begin_pass!(c.slots); begin_pass!(c.dispatch); begin_pass!(c.objects)
+    started = time()
     c.key = inference_key(c)
     c.answers = pass_answers(c)
     invalidate_stale!(c)
+    note_time!(:begin_pass, started)
     return c
 end
 
@@ -178,9 +180,12 @@ function GPUCompiler.drive_inference!(interp::OverridesInterpreter, mi::Core.Met
         t1 = time()
         replay_findings!(c, interp, root)
         t2 = time()
+        add_time!(:inference, t1 - t0)
+        add_time!(:replay_findings, t2 - t1)
         try
             analyze_slots!(c, interp, root)
         finally
+            note_time!(:analyze_slots, t2)
             trace_on() && trace("inference of ", mi.def isa Method ? mi.def.name : mi, ": ", round(t1 - t0; digits = 1), " s; findings replayed: ", round(t2 - t1; digits = 1), " s; slots analyzed: ", round(time() - t2; digits = 1), " s")
         end
     end

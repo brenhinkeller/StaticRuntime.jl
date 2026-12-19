@@ -41,7 +41,7 @@ common_cache(::Type{T}) where {T} = StaticRuntime.per_program(CommonCache{T})
 # What `LibSuiteSparse.init_suitesparse` (a `OncePerProcess`, which the factorizations ask for first) does, without the check of the version of the library that is linked: it compares what the library says
 # with the version that Julia was built with, and warns (with the path of the library, in a message that is made with the logging code) if they differ. A program is linked with the library that it
 # was made with. That comparison is a call of `ident_cmp` over the types that a tuple of identifiers can have, which is most of the cases of the calls that are split in a program that solves with a
-# `cholesky`. What is left is the start of the library, the functions that allocate memory, and the end of it when the program ends.
+# `cholesky`. What is left is the start of the library and the functions that allocate memory. (Base also registers `SuiteSparse_finish` to run when the program ends, which frees the workspace of the library: the program ends right after, and a function of `atexit` that is made here is one more type of the hooks, which the call that runs them over all of them does not have a method for with two of them.)
 const InitSuiteSparse = typeof(LibSuiteSparse.init_suitesparse.initializer)
 @override function (::InitSuiteSparse)()
     LibSuiteSparse.SuiteSparse_start()
@@ -49,7 +49,6 @@ const InitSuiteSparse = typeof(LibSuiteSparse.init_suitesparse.initializer)
     LibSuiteSparse.SuiteSparse_config_calloc_func_set(cglobal(:jl_calloc, Ptr{Cvoid}))
     LibSuiteSparse.SuiteSparse_config_realloc_func_set(cglobal(:jl_realloc, Ptr{Cvoid}))
     LibSuiteSparse.SuiteSparse_config_free_func_set(cglobal(:jl_free, Ptr{Cvoid}))
-    atexit(() -> LibSuiteSparse.SuiteSparse_finish())
     return nothing
 end
 

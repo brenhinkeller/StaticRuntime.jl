@@ -21,6 +21,24 @@ end
 # the name of the function of the program that a root is compiled as (the compiler adds `julia_` and a number)
 cfunction_root_name(id::Integer) = string("cfunction_target_", id)
 
+# The functions of the program that are the same code are merged (LLVM's `MergeFunctions`): one is kept, and calls of the others call it. The roots of `@cfunction`s are found by their names
+# (`cfunction_root_function`), and a root whose code is another's would be gone, so each root has an attribute of its own while they are merged, which makes them different.
+function merge_functions!(mod::LLVM.Module)
+    roots = LLVM.Function[fn for fn in LLVM.functions(mod) if !LLVM.isdeclaration(fn) && startswith(LLVM.name(fn), "julia_cfunction_target_")]
+    attributes = [LLVM.StringAttribute("static-cfunction-root", LLVM.name(fn)) for fn in roots]
+    for (fn, attribute) in zip(roots, attributes)
+        push!(LLVM.function_attributes(fn), attribute)
+    end
+    try
+        run!(MergeFunctionsPass(), mod)
+    finally
+        for (fn, attribute) in zip(roots, attributes)
+            delete!(LLVM.function_attributes(fn), attribute)
+        end
+    end
+    return mod
+end
+
 # The function that a thunk of `jl_get_abi_converter` calls by dispatch: the roots that are for the type of its
 # function, and have the types that it has
 function cfunction_root_function(mod::LLVM.Module, thunk::LLVM.Function, roots::AbstractVector{CFunctionRoot})

@@ -168,6 +168,7 @@ function early_entry_check(c, @nospecialize(args), @nospecialize(rooted); method
     started = time()
     try
         check_entry(args[1], args[2]; method_table, params, target)
+        note_time!(:entry_check, started)
         trace_on() && trace("check of the entry point: ", round(time() - started; digits = 1), " s")
         return
     catch e
@@ -176,11 +177,13 @@ function early_entry_check(c, @nospecialize(args), @nospecialize(rooted); method
         # from the one that was there)
         (e isa InferenceError && c.slots.mode === :on && c.slots.passes < SLOT_PASS_LIMIT) || rethrow()
     end
+    note_time!(:entry_check, started)
     trace_on() && trace("check of the entry point (not settled): ", round(time() - started; digits = 1), " s")
     job = StaticCompiler.static_job(rooted[1], rooted[2]; method_table, params, target)
     precompile(job)
     started = time()
     check_entry(args[1], args[2]; method_table, params, target)
+    note_time!(:entry_check, started)
     trace_on() && trace("check of the entry point, again: ", round(time() - started; digits = 1), " s")
     return
 end
@@ -235,16 +238,20 @@ end
 # The code keeps its debug information until it has been accepted, which is what says where in the Julia code the calls of the runtime that it refuses are:
 # `link_runtime!` removes it then, as `strip` says. (The code was made without it, and made again with it when it was refused: that was twice the time of what is
 # refused.) `inspect_llvm`, for the tests, is given the module as it is before the runtime is linked to it, and does not change it (see `input_dependent_cases` in testing.jl).
-function link_step(; bounded, strict, stub_errors, allow, gc, libraries, optimize, strip, replace_libs, inspect_llvm)
+function link_step(; bounded, strict, stub_errors, allow, gc, libraries, optimize, merge_functions, strip, replace_libs, inspect_llvm)
     return function (mod)
         comp = compilation()
         report_registered_dispatch(comp)
         inspect_llvm === nothing || inspect_llvm(mod)
+        # (the functions that are the same code, which are the specializations of one method for types that are laid out alike: `print` of each kind of number. One stands for the others. This is before the runtime
+        # is linked and the code inlined, which make them different, and after the tests' look at the code, which is of the functions of the cases)
+        merge_functions && Runtime.merge_functions!(mod)
         replace_libs && register_regex_constants!(mod, comp)
         started = time()
         linked = link_runtime!(mod; system = system_of(comp.target), strict, stub_errors, allow, gc, libraries, optimize, strip, bounded,
                                cfunctions = comp.closures.cfunction_roots, libraries_used = comp.libraries,
                                known_objects = vcat(comp.objects.keyed_objects, collect(Any, keys(comp.slots.scan_cache))))
+        note_time!(:link_runtime, started)
         trace_on() && trace("linking the runtime (and embedding the constants): ", round(time() - started; digits = 1), " s")
         return linked
     end
@@ -253,7 +260,7 @@ end
 # `make(entry_args, job, kw)` makes the code of the entry point: `job` is what StaticCompiler is asked with (`method_table`, `params`, `target` (a `Target`: see cross.jl), `llvm_postprocess`, `strip`, `small`), and `kw` the other keywords.
 function front_end(make, name::Symbol, @nospecialize(args...); program::Bool = false, foreign::Bool = false, bounded::Bool = false, product::Symbol = :executable,
                    method_table = method_table, params = nothing, strict::Bool = true, stub_errors::Bool = true, allow = (), gc = default_gc(), target = default_target(),
-                   libraries::Union{Symbol,Nothing} = nothing, small::Bool = false, optimize::Union{Bool,Symbol} = default_optimize(), strip::Bool = true, llvm_postprocess = nothing, inspect_llvm = nothing,
+                   libraries::Union{Symbol,Nothing} = nothing, small::Bool = false, optimize::Union{Bool,Symbol} = default_optimize(), merge_functions::Bool = true, strip::Bool = true, llvm_postprocess = nothing, inspect_llvm = nothing,
                    split_limit::Int = DEFAULT_SPLIT_LIMIT, dispatch_limit::Int = DEFAULT_DISPATCH_LIMIT, slot_limit::Int = DEFAULT_SLOT_LIMIT, regexes = (), kwargs...)
     # (before the target is looked at: what the toolchain is says which C library a program for Windows has)
     get(kwargs, :llvm_to_clang, false) === true && target isa Target && (target = ir_target(target))
@@ -262,7 +269,7 @@ function front_end(make, name::Symbol, @nospecialize(args...); program::Bool = f
     # With a postprocess of the caller's, the code is given to it as `strip` says.
     stages = optimize_stages(optimize)
     ours = llvm_postprocess === nothing
-    postprocess = ours ? link_step(; bounded, strict, stub_errors, allow, gc, libraries, optimize = stages.llvm, strip, replace_libs, inspect_llvm) : llvm_postprocess
+    postprocess = ours ? link_step(; bounded, strict, stub_errors, allow, gc, libraries, optimize = stages.llvm, merge_functions, strip, replace_libs, inspect_llvm) : llvm_postprocess
     kw = NamedTuple(kwargs)
     # (the closures below take the arguments from `entry`: a closure has the types of what it captures, so that one that captured the function of the program would be compiled again
     # for each program, and `Ref{Any}` is the same type for all of them)
@@ -348,6 +355,7 @@ The argument `types` may be specified as a tuple of types, or as the equivalent 
 * `regexes` is a collection of the patterns (strings, `Regex`es or `(pattern, options)`) of the `Regex`es that the program makes when it runs, for `libraries = :replace`, which makes a program for each pattern when it compiles: the ones that are constants of the program need no mention (see [Regex without PCRE2](@ref)). It is for this compilation, and for no other.
 * `gc` says whether the program has a garbage collector: `:auto` (the default, where the collector is available) has one only if the program needs it, `true` always, `false` never, and a number (`gc = 100`) is `true` that also collects every that many allocations, for finding bugs in the collector (see [Memory and the garbage collector](@ref)).
 * `optimize = true` optimizes the program once more after it is linked, which can make recursion and allocation faster, and for WebAssembly has `wasm-opt` of [Binaryen](https://github.com/WebAssembly/binaryen) optimize the module too (see [WebAssembly](@ref)). `optimize = :llvm` is the first only, and `optimize = :wasm` the second only (it does not change the order of the sums of a reduction, as the first can). And `small = true` makes a smaller file, by leaving out what the program does not look at (see [Binary size](@ref)).
+* `merge_functions` (`true` by default; `false` leaves them) merges the functions that are the same code before the runtime is linked (LLVM's `MergeFunctions`): the specializations of one method for types that are laid out alike (`print` of each kind of number) become one. A program that prints and shows many types is up to a fifth smaller; one that does not is as it was.
 * `method_table` is the table of overrides that is compiled with ([`StaticRuntime.method_table`](@ref) by default, see [`@override`](@ref)).
 """
 compile_executable(f::Function; kwargs...) = compile_executable(f, NoArguments; kwargs...)

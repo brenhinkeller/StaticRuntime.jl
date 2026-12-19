@@ -97,11 +97,13 @@ struct Trace
     census_sets::String
     flow::Bool
     precision::String   # (`""`: none) the file that the report of where inference is less precise than Julia's is written to when a compilation ends (`write_precision_report`)
+    times::Bool         # (`STATIC_RUNTIME_TRACE=times`) the time of each kind of work, written when a compilation ends (`report_times`)
 end
 function Trace(v::AbstractString = get(ENV, "STATIC_RUNTIME_TRACE", "0"))
-    on = !(v == "0" || isempty(v))
+    on = !(v == "0" || v == "times" || isempty(v))
     return Trace(on, v == "methoderrors", startswith(v, "ir:") ? String(v[4:end]) : "", v == "dispatch",
-                 get(ENV, "STATIC_RUNTIME_CENSUS", ""), get(ENV, "STATIC_RUNTIME_CENSUS_FLOW", ""), get(ENV, "STATIC_RUNTIME_CENSUS_SETS", ""), haskey(ENV, "STATIC_RUNTIME_FLOW"), get(ENV, "STATIC_RUNTIME_PRECISION", ""))
+                 get(ENV, "STATIC_RUNTIME_CENSUS", ""), get(ENV, "STATIC_RUNTIME_CENSUS_FLOW", ""), get(ENV, "STATIC_RUNTIME_CENSUS_SETS", ""), haskey(ENV, "STATIC_RUNTIME_FLOW"), get(ENV, "STATIC_RUNTIME_PRECISION", ""),
+                 v == "times" || on)
 end
 # (that of the running compilation, or of the environment outside of one: the runtime's linker is also used alone)
 current_trace() = (c = CURRENT_COMPILATION[]; c === nothing ? Trace() : c.trace)
@@ -112,6 +114,18 @@ census_on() = (t = current_trace(); t.dispatch || !isempty(t.census) || !isempty
 census_pass_on() = (t = current_trace(); t.dispatch || !isempty(t.census) || !isempty(t.census_flow) || !isempty(t.census_sets))
 flow_shadow_on() = current_trace().flow
 trace(args...) = (println(stderr, "[static-runtime] ", args...); nothing)
+times_on() = current_trace().times
+
+# The time that a kind of work took, kept in the compilation that is running (`report_times` says them when it ends). Work that is made outside of a compilation is not kept.
+function add_time!(phase::Symbol, elapsed::Float64)
+    c = CURRENT_COMPILATION[]
+    c === nothing && return nothing
+    seconds, n = get(c.times, phase, (0.0, 0))
+    c.times[phase] = (seconds + elapsed, n + 1)
+    return nothing
+end
+note_time!(phase::Symbol, started::Float64) = add_time!(phase, time() - started)
+
 
 ## The state of each concern
 #
@@ -291,6 +305,8 @@ Base.@kwdef mutable struct Compilation
     pass::Int = 0
     started::Float64 = time()                                         # when the compilation began, and when the pass did (for what is said if it takes long: `progress_report`)
     pass_started::Float64 = time()
+    created::Float64 = time()                                         # when the compilation was made (`report_times`)
+    times::Dict{Symbol,Tuple{Float64,Int}} = Dict{Symbol,Tuple{Float64,Int}}() # the seconds and the number of times of each kind of work (`note_time!`)
     unreplaced::Set{Any} = Set{Any}()                                 # the functions of libraries that `libraries = :replace` has no replacement for and that the program calls (said once each: `warn_unreplaced!`)
     current::Any = nothing                                            # the method that inference looked at last (a diagnostic: it is written without a lock, and read from another thread)
     closures::ClosureState = ClosureState(noted = Dict{Any,Vector{Type}}(k => copy(v) for (k, v) in registered.noted)) # (the types registered before the program: callbacks, and noted types)
@@ -392,6 +408,22 @@ function compilation()
 end
 
 "Run `f(c)` with the compilation `c` that is made for it, and put back what was changed in the methods of Julia (`@nospecializeinfer`) and the compilation that was made before (if there was one), when it ends, however it does."
+# What a compilation took, by kind of work, when `STATIC_RUNTIME_TRACE` is `times` (or any other that is on): inference of the program (the methods are optimized in it), what is made of the findings after it, the checks
+# of the entry point, taking away what a pass found that is not right any more, and the code that is made (LLVM's optimization, linking the runtime). What is not in the list is `other`: the code that is
+# emitted, the linking of the executable, and what the passes do between them.
+function report_times(c::Compilation)
+    c.trace.times || return nothing
+    total = time() - c.created
+    rows = sort!(collect(c.times); by = last -> -last[2][1])
+    accounted = sum((r[2][1] for r in rows); init = 0.0)
+    trace("time of the compilation: ", round(total; digits = 1), " s, in ", c.pass, " pass", c.pass == 1 ? "" : "es")
+    for (phase, (seconds, n)) in rows
+        trace(rpad(string(phase), 22), lpad(round(seconds; digits = 2), 8), " s  ", lpad(round(Int, 100 * seconds / max(total, eps())), 3), " %  (", n, n == 1 ? " time)" : " times)")
+    end
+    trace(rpad("other", 22), lpad(round(max(total - accounted, 0.0); digits = 2), 8), " s  ", lpad(round(Int, 100 * max(total - accounted, 0.0) / max(total, eps())), 3), " %")
+    return nothing
+end
+
 function with_compilation(f; target::Target = default_target(), kwargs...)
     lock(COMPILATION_LOCK) do
         # (a compilation is made of what it is given and of what was registered, and of nothing that another compilation
@@ -405,6 +437,7 @@ function with_compilation(f; target::Target = default_target(), kwargs...)
             return f(c)
         finally
             stop_progress(progress)
+            report_times(c)
             CURRENT_COMPILATION[] = previous
             restore_nospecializeinfer!(c)
             purge_inferred!(c)

@@ -149,6 +149,25 @@ end
     @test isfile(path2) && startswith(read(path2, String), "# ") # (written for a compilation that failed too)
 end
 
+# `STATIC_RUNTIME_TRACE=times`: the time of each kind of work of a compilation, when it ends; without the line for each pass that the other values write
+@testset "The time of each kind of work of a compilation" begin
+    main = StaticRuntime.make_main(inference_split)
+    path = tempname()
+    open(path, "w") do io
+        redirect_stderr(io) do
+            withenv("STATIC_RUNTIME_TRACE" => "times") do
+                @test isfile(compile_executable(main, (Int, Ptr{Ptr{UInt8}}), mktempdir(), string(nameof(main))))
+            end
+        end
+    end
+    text = read(path, String)
+    @test occursin(r"time of the compilation: [\d.]+ s, in \d+ passes?", text)
+    for phase in ("entry_check", "link_runtime", "llvm_optimization", "other")
+        @test occursin(phase, text)
+    end
+    @test !occursin("pass 1:", text) # (no line for a pass)
+end
+
 # A call that needs the runtime and is only on the way to a `throw` (the message of an error, a method looked up to say which one) is not refused: it stops the program, with a message, if it is reached
 # (src/runtime/strict.jl). The same call where the program goes on is.
 cold_dynamic_only(x::Int) = x > 0 ? x * 2 : (io = Base.inferencebarrier(STDOUT)::IO; println(io, "bad value"); throw(ArgumentError("bad")))

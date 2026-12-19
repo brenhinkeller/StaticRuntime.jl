@@ -19,10 +19,10 @@ module Runtime
 import StaticCompiler
 import StaticTools
 using LLVM: LLVM, @dispose, run!
-using LLVM.Passes: GlobalDCEPass
+using LLVM.Passes: GlobalDCEPass, MergeFunctionsPass
 using StaticCompiler: isinttoptr, constant_address # from the pointer check
 
-export link_runtime!, UnsupportedCodeError, LibraryCallError
+export link_runtime!, merge_functions!, UnsupportedCodeError, LibraryCallError
 
 # LLVM helpers
 

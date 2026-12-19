@@ -212,6 +212,7 @@ function GPUCompiler.optimize!(job::GPUCompiler.CompilerJob{<:StaticCompiler.Sta
         GPUCompiler.optimize_module!(job, mod)
         LLVM.run!(LLVM.DeadArgumentEliminationPass(), mod, tm)
     end
+    note_time!(:llvm_optimization, started)
     trace_on() && trace("LLVM optimization: ", round(time() - started; digits = 1), " s, ", count(_ -> true, LLVM.functions(mod)), " functions")
     return
 end

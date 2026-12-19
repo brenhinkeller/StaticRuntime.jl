@@ -65,6 +65,7 @@ end
 cov_cmp_ints(a::Ptr{Cint}, b::Ptr{Cint})::Cint = (x = unsafe_load(a); y = unsafe_load(b); x < y ? Cint(-1) : x > y ? Cint(1) : Cint(0))
 cov_cmp_desc(a::Ptr{Cdouble}, b::Ptr{Cdouble})::Cint = (x = unsafe_load(a); y = unsafe_load(b); x > y ? Cint(-1) : x < y ? Cint(1) : Cint(0))
 cov_cmp_alloc(a::Ptr{Cint}, b::Ptr{Cint})::Cint = (v = [unsafe_load(a), unsafe_load(b)]; v[1] < v[2] ? Cint(-1) : v[1] > v[2] ? Cint(1) : Cint(0)) # (allocates)
+cov_cmp_ints_again(a::Ptr{Cint}, b::Ptr{Cint})::Cint = cov_cmp_ints(a, b) # (the same code as `cov_cmp_ints`)
 const cov_cmp_count = Ref(0)
 cov_cmp_counting(a::Ptr{Cint}, b::Ptr{Cint})::Cint = (cov_cmp_count[] += 1; cov_cmp_ints(a, b))
 const cov_flag = Ref(0)
@@ -88,4 +89,8 @@ cov_inc(x::Cint)::Cint = x + Cint(1)
         "a lambda"                  => () -> (f = @cfunction(x -> x * Cint(2), Cint, (Cint,)); Int(ccall(f, Cint, (Cint,), 21))),
         "the pointer is not null"   => () -> Int(UInt(@cfunction(cov_inc, Cint, (Cint,))) > opaque(UInt(4096))),
     ]; batch = false)
+    # callbacks that are the same code are merged with the other functions of the program (`merge_functions`), and each is still found; the program is the same without it
+    same = () -> (a = qsorted(Cint[3, 1, 2], @cfunction(cov_cmp_ints, Cint, (Ptr{Cint}, Ptr{Cint}))); b = qsorted(Cint[9, 7, 8], @cfunction(cov_cmp_ints_again, Cint, (Ptr{Cint}, Ptr{Cint}))); digits3(a) * 1000 + digits3(b))
+    check_cases(["two callbacks that are the same code" => same]; batch = false)
+    check_cases(["two callbacks that are the same code, not merged" => same]; batch = false, merge_functions = false)
 end
