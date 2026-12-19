@@ -172,7 +172,8 @@ end
         # (a program of three different Dirichlet conditions is not compiled yet, and each of these is compiled alone: a group of all of them
         # is tried first, and falls back to one program for each, which costs a minute more. See "A zip of an abstract type of more than three types" in `test/core/tuples.jl`.)
         check_cases([
-            "elasticity"            => () -> (u = elasticity_solution(opaque(4)); sum(u) * 1.0e3 + maximum(u)),
+            # (rounded: a solve differs in the last bits between platforms, which Windows shows)
+            "elasticity"            => () -> (u = elasticity_solution(opaque(4)); round(sum(u) * 1.0e3 + maximum(u); digits = 8)),
         ])
     end
 end

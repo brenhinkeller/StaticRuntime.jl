@@ -242,7 +242,7 @@ function static_status(f; inputs::Union{Nothing,Base.RefValue{Union{Missing,Bool
         rethrow_interrupt(e)
         status = e isa ProcessFailedException || occursin("failed process", sprint(showerror, e)) ?
                  :link_error : :compile_error
-        return status, first(sprint(showerror, e), detail_limit())
+        return status, first(e isa InferenceError ? brief(e) : sprint(showerror, e), detail_limit())
     end
     err_path = tempname()
     out = try

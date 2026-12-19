@@ -83,6 +83,25 @@ inference_always() = inference_leaf(-1) + error("never")
     @test err isa InferenceError
     @test err.rt === Union{}
     @test occursin("inference_always()", text) && occursin("inference_leaf(::Int64)", text) && occursin("always throws", text)
+    # (the types of a package are left out of the message past two levels, and the brief form that the test helpers use ends at the last call)
+    @test StaticRuntime.abbreviate_types("f(::A{B{C{D}}, E})") == "f(::A{B{C{…}}, E})"
+    @test StaticRuntime.abbreviate_types("f(::A{B{C{D{E}}}}, ::F)") == "f(::A{B{C{…}}}, ::F)"
+    @test length(StaticRuntime.abbreviate_types("x" ^ 500; width = 50)) == 50
+    brief = StaticRuntime.brief(err)
+    @test startswith(brief, "InferenceError: ") && occursin("error(::String)", brief) && length(brief) < 1000
+end
+
+# A path of more than eight calls is followed to its end (a limit on the depth stopped it, at a call that the message then said always throws)
+inference_deep_0(x::Int) = error("deep")
+for i in 1:12
+    @eval $(Symbol(:inference_deep_, i))(x::Int) = $(Symbol(:inference_deep_, i - 1))(x) + 1
+end
+inference_deep_main() = inference_deep_12(-1)
+@testset "A deep path that does not infer" begin
+    main = StaticRuntime.make_main(inference_deep_main)
+    err = try; compile_executable(main, (Int, Ptr{Ptr{UInt8}}), mktempdir(), string(nameof(main))); nothing; catch e; e; end
+    @test err isa InferenceError
+    @test length(err.path) > 10 && occursin("inference_deep_0", err.path[end-1])
 end
 
 # A call that was made over the types of the program (for a value that is not known to be one type) says so, when the case that only throws is where the program does not infer: here with the slots

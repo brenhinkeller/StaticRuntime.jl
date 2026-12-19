@@ -19,6 +19,41 @@ struct InferenceError <: Exception
     notes::Vector{String} # what is wrong with the arguments of that call
 end
 
+# A type as it is said in a message: the parameters of a type that has parameters of parameters are left out (`ODEProblem{Vector{Float64}, …}`, which is what the types of a
+# package are, a line of a thousand characters), and the line is cut at `width`
+function abbreviate_types(s::AbstractString; keep::Int = 2, width::Int = 220)
+    out = IOBuffer()
+    depth = 0
+    skipped = false
+    for ch in s
+        if ch == '{'
+            depth += 1
+            depth <= keep ? print(out, ch) : (skipped || print(out, "{…"); skipped = true)
+        elseif ch == '}'
+            depth <= keep ? print(out, ch) : (depth == keep + 1 && print(out, "}"); true)
+            depth == keep + 1 && (skipped = false)
+            depth -= 1
+        elseif depth <= keep
+            print(out, ch)
+        end
+    end
+    r = String(take!(out))
+    return length(r) > width ? string(first(r, width - 1), "…") : r
+end
+
+"""
+    brief(e::InferenceError) -> String
+
+The few lines of the message that say where it ended: the entry point, the last call of the path (the one that was `Union{}`), and what the compiler found about it.
+"""
+function brief(e::InferenceError)
+    io = IOBuffer()
+    println(io, "InferenceError: ", e.call, " is `", e.rt, "`; the path has ", length(e.path), " calls, the last is")
+    isempty(e.path) || println(io, "  ", abbreviate_types(last(e.path); width = 160))
+    isempty(e.notes) || println(io, abbreviate_types(first(e.notes); width = 520))
+    return String(take!(io))
+end
+
 function Base.showerror(io::IO, e::InferenceError)
     println(io, "InferenceError: ", e.call, " does not infer to a concrete type: it is `", e.rt, "`")
     if e.rt === Union{}
@@ -29,7 +64,7 @@ function Base.showerror(io::IO, e::InferenceError)
     if !isempty(e.path)
         println(io, "\nThe calls that it comes from, from the entry point:")
         for (i, line) in enumerate(e.path)
-            println(io, "  " ^ i, line)
+            println(io, "  " ^ min(i, 6), abbreviate_types(line))
         end
     end
     for note in e.notes
@@ -88,7 +123,7 @@ end
 # the calls, inside the code of `f(types...)`, that have the type `Union{}` (what makes it that), as lines to say; and
 # what is wrong with the arguments of the last one
 function explain_inference!(path::Vector{String}, notes::Vector{String}, f, tt::Type, seen::Set; depth::Int = 0, kwargs...)
-    depth > 8 && return false
+    depth > 40 && return false
     ci = try
         first(only(StaticCompiler.static_code_typed(f, tt; kwargs...)))
     catch e
@@ -128,7 +163,7 @@ function split_case_note(ci::Core.CodeInfo, st::Expr, line::AbstractString)
         info = narrowed_argument(ci, a)
         info === nothing && continue
         origin = info.value isa Core.SSAValue && info.value.id <= length(ci.code) ? string("`", first(string(ci.code[info.value.id]), 70), "`") : string(info.value)
-        return string("The call `", line, "` is one case of a call that was made for each of the types that its argument ", k, " can be: inference has that value (", origin, ") as `", info.from,
+        return string("The call `", abbreviate_types(line; width = 160), "` is one case of a call that was made for each of the types that its argument ", k, " can be: inference has that value (", origin, ") as `", info.from,
                       "`, which is not one type, so the call is made over the types that the program is known to have (the registered types, those that it makes, and those that are stored in a field of ",
                       "the type `Any`), and a case that has no method is the end of the path. Where the type of the value is known (a field that is declared with a type, a type parameter), that case does not come up.")
     end
@@ -136,7 +171,7 @@ function split_case_note(ci::Core.CodeInfo, st::Expr, line::AbstractString)
 end
 
 function explain_codeinfo!(path::Vector{String}, notes::Vector{String}, ci::Core.CodeInfo, seen::Set; depth::Int = 0, kwargs...)
-    depth > 14 && return false
+    depth > 40 && return false
     for allow_throwers in (false, true), (i, st) in enumerate(ci.code)
         T = ci.ssavaluetypes isa Vector ? ci.ssavaluetypes[i] : Any
         T === Union{} || continue
@@ -161,7 +196,14 @@ function explain_codeinfo!(path::Vector{String}, notes::Vector{String}, ci::Core
                     callee = inferred_codeinfo(st.args[1])
                     found = callee !== nothing && explain_codeinfo!(path, notes, callee, seen; depth = depth + 1, kwargs...)
                 end
-                found || push!(notes, string("The call `", line, "` always throws, as far as the compiler can tell (it ends in `throw`, or in a call that has no method)."))
+                if !found
+                    thrown = thrower_call(ci, st)
+                    push!(notes, string("The call `", abbreviate_types(line; width = 160), "` always throws, as far as the compiler can tell (it ends in `throw`, or in a call that has no method).",
+                                        thrown ? "" : string(
+                                            " Inferred again on its own, with the types of its arguments and nothing else, no statement of it is `Union{}`, so what makes it so is what the compilation knows of the call: ",
+                                            "an argument that is a constant (a type, a closure, an object that holds one), the slots of the types of the containers, or the objects that it knows by their fields. ",
+                                            "`STATIC_RUNTIME_TRACE=1` writes what each pass did, and `STATIC_RUNTIME_SLOTS=0` compiles without the slots, which says whether they are what makes it so.")))
+                end
                 return true
             end
         else
@@ -179,10 +221,10 @@ function explain_codeinfo!(path::Vector{String}, notes::Vector{String}, ci::Core
             end
             abstract = [T for T in argtypes if !isconcretetype(T) && !(T isa Union && all(isconcretetype, Base.uniontypes(T)))]
             if !isempty(abstract)
-                push!(notes, string("The call `", line, "` has arguments whose types are not concrete (", join(unique(string.(abstract)), ", "),
+                push!(notes, string("The call `", abbreviate_types(line; width = 160), "` has arguments whose types are not concrete (", join(unique(string.(abstract)), ", "),
                                    "), so no method could be chosen when compiling: its result is `Union{}` for the compiler, whatever it does when the program runs."))
             else
-                push!(notes, string("The call `", line, "` is the last in the program that the compiler found to be `Union{}`: it throws, or no method of it fits those argument types."))
+                push!(notes, string("The call `", abbreviate_types(line; width = 160), "` is the last in the program that the compiler found to be `Union{}`: it throws, or no method of it fits those argument types."))
             end
             return true
         end

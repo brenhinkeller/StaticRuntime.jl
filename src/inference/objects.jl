@@ -520,7 +520,7 @@ end
 function CC.maybe_get_const_prop_profitable(interp::OverridesInterpreter, result::CC.MethodCallResult, @nospecialize(f), arginfo::CC.ArgInfo, si::CC.StmtInfo,
                                             match::Core.MethodMatch, sv::CC.AbsIntState)
     c = CURRENT_COMPILATION[]
-    if c !== nothing && c.settings.objects && !result.edgecycle && any(a -> a isa Core.Const && leads_to_object_slots(c, a.val), arginfo.argtypes)
+    if c !== nothing && c.settings.objects && !result.edgecycle && given_constants(c, arginfo)
         depends!(c, sv, (:objready,)); depends!(c, sv, (:mode,)) # (see passes.jl)
         if c.objects.ready && c.slots.mode === :on
             mi = CC.specialize_method(match; preexisting = false)
@@ -531,8 +531,19 @@ function CC.maybe_get_const_prop_profitable(interp::OverridesInterpreter, result
                                                       match::Core.MethodMatch, sv::CC.AbsIntState)
 end
 
+# Whether a call is given what it is inferred again for: a known object (see above), or a type that is called (a constructor: `BatchSizeSettings(1, n)` is the type of a settings that has `1` in it, which
+# Julia does not infer with the constant, as the method is one that is inlined) with a constant. A type that is an argument is not (`Int64` of `convert(Int64, x)`, the type of an exception that is made to
+# be thrown): a type is a constant to inference already, as `Type{Int64}`, and a call for each of those was inferred twice.
+function given_constants(c::Compilation, arginfo::CC.ArgInfo)
+    argtypes = arginfo.argtypes
+    any(a -> a isa Core.Const && leads_to_object_slots(c, a.val), argtypes) && return true
+    f = argtypes[1]
+    return f isa Core.Const && f.val isa Type && !(f.val <: Exception) && any(a -> a isa Core.Const && !(a.val isa Type), @view argtypes[2:end])
+end
+
 # (whether an object is, or holds in a field or the element of a tuple, an object whose fields are kept by object)
 function leads_to_object_slots(c::Compilation, @nospecialize(x), depth::Int = 0)
+    x isa Type && return false # (a type is a constant to inference already, as `Type{Int64}`: see `given_constants`)
     T = typeof(x)
     holds_object_slots(T) && return true
     (depth < 2 && isstructtype(T) && !ismutabletype(T) && tracked_object_type(T)) || return false

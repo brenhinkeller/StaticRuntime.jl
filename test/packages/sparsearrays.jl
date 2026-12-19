@@ -38,4 +38,15 @@
             "complex"                 => () -> (A = sparse([4.0 + 1im 1; 1 3.0]); r6(real(sum(A \ [1.0 + 0im, 2])))),
         ])
     end
+
+    # The start of SuiteSparse does not check the version of the library (what Base does, with a warning that is made with the logging code and the path of the library): a program is linked with the
+    # one that it was made with, and the comparison of the versions (`ident_cmp`) was most of the calls that are made over the types of a program that has a `cholesky` (`STATIC_RUNTIME_CENSUS`)
+    @testset "No check of the version of the library" begin
+        main = StaticRuntime.make_main(() -> (F = cholesky(Symmetric(sparse([4.0 1; 1 3.0]))); Int(round(1000 * sum(F \ [1.0, 2.0])))))
+        census = tempname()
+        withenv("STATIC_RUNTIME_CENSUS" => census) do
+            @test isfile(compile_executable(main, (Int, Ptr{Ptr{UInt8}}), mktempdir(), string(nameof(main))))
+        end
+        @test !occursin("ident_cmp", isfile(census) ? read(census, String) : "")
+    end
 end
