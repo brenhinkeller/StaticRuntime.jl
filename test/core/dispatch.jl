@@ -116,6 +116,7 @@ dopen(a::DOpenE) = 5
         end
         add_dispatch_candidates!(DUnregistered)
         @test static_result(() -> (v = Any[1, DUnregistered(5)]; s = 0; for x in v; s += dnamed(x); end; s)) == 1 + 5
+        reset_registrations!() # (what was registered here is for this test: the files after it are compiled with the types that the tests have in common)
     end
 
     @testset "compiling says what was resolved over the registered types" begin

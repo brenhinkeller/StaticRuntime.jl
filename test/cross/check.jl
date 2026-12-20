@@ -10,16 +10,18 @@ function run_program(command::Cmd)
 end
 
 # the programs of a directory that did not do what the native ones did: each is `(; name, got, want)`, where `got` and `want` are what it did and what it should have done (see `run_program`)
-function check_programs(outdir::AbstractString; node = Cmd([get(ENV, "NODE", "node")]))
+function check_programs(outdir::AbstractString; node = Cmd([get(ENV, "NODE", "node")]), skip = ())
     failures = NamedTuple[]
     for name in sort(readdir(outdir))
+        name in skip && (println("skipped ", name); continue)
         dir = joinpath(outdir, name)
         # (a program for WebAssembly is `exe.wasm`, with the host `exe.mjs` that runs it with Node.js 24 or later: `NODE` is the path of `node`)
         # (a cosmopolitan executable, `exe.com`, is a shell script that the shell runs where the system would not, and the program that Windows runs: `StaticCompiler.ape_command`)
         command = isfile(joinpath(dir, "exe")) ? `$(joinpath(dir, "exe"))` : isfile(joinpath(dir, "exe.exe")) ? `$(joinpath(dir, "exe.exe"))` : isfile(joinpath(dir, "exe.mjs")) ? `$node $(joinpath(dir, "exe.mjs"))` :
                   isfile(joinpath(dir, "exe.com")) ? (Sys.iswindows() ? `$(joinpath(dir, "exe.com"))` : `/bin/sh $(joinpath(dir, "exe.com"))`) : continue
         # (an artifact that was downloaded has lost the permission to run, which a program made by a build has)
-        isfile(joinpath(dir, "exe")) && chmod(joinpath(dir, "exe"), 0o755)
+        # (a cosmopolitan executable needs it too: without it the script that starts it tries to extract its loader instead, and fails)
+        for name in ("exe", "exe.com"); isfile(joinpath(dir, name)) && !Sys.iswindows() && chmod(joinpath(dir, name), 0o755); end
         got = run_program(command)
         # (what Windows says of the exit status of a cosmopolitan executable is the status in the second byte, as `wait` gives it (3 is 768): that is the status)
         if Sys.iswindows() && isfile(joinpath(dir, "exe.com")) && got[3] >= 256 && got[3] % 256 == 0

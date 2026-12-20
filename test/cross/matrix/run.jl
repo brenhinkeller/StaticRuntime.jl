@@ -10,7 +10,9 @@ rows = NamedTuple[]
 for made_on in sort(readdir(dir)), triple in sort(readdir(joinpath(dir, made_on)))
     runs_here(triple) || continue
     println("\n## made on ", made_on, " for ", triple)
-    failures = check_programs(joinpath(dir, made_on, triple); node = something(node_command(), `node`))
+    # (Windows has no `echo` for a cosmopolitan program to start: `process` is for the systems that have one)
+    skip = Sys.iswindows() && occursin("cosmopolitan", triple) ? ("process",) : ()
+    failures = check_programs(joinpath(dir, made_on, triple); node = something(node_command(), `node`), skip)
     count = length(readdir(joinpath(dir, made_on, triple)))
     push!(rows, (; made_on, triple, count, failures, ok = isempty(failures)))
 end

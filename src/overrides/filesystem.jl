@@ -323,7 +323,13 @@ end
 ## where things are, and temporary files
 
 @override Base.homedir() = program_system() isa Windows ? (h = get(ENV, "USERPROFILE", ""); isempty(h) ? "C:\\" : h) : (h = get(ENV, "HOME", ""); isempty(h) ? "/" : h)
-@override Base.tempdir() = program_system() isa Windows ? windows_tempdir() : (t = get(ENV, "TMPDIR", ""); isempty(t) ? "/tmp" : (endswith(t, "/") && length(t) > 1 ? t[1:end-1] : t))
+@override Base.tempdir() = program_system() isa Windows ? windows_tempdir() : unix_tempdir()
+# (`TMPDIR`, else `/tmp`; a cosmopolitan program may be on Windows, which has no `/tmp` but has `TEMP`, and where the other systems have none)
+function unix_tempdir()
+    t = get(ENV, "TMPDIR", "")
+    program_system() === Linux{:cosmo}() && isempty(t) && (t = get(ENV, "TEMP", ""))
+    return isempty(t) ? "/tmp" : (endswith(t, "/") && length(t) > 1 ? t[1:end-1] : t)
+end
 
 # (a name that does not exist, made as `mkstemp` makes one)
 @override function Base.tempname(parent::AbstractString = tempdir(); max_tries::Int = 100, cleanup::Bool = true)

@@ -182,6 +182,10 @@ end
 # The call of the outer function on the result of the inner one is the same, and is what each `ComposedFunction` of a
 # chain is.
 @override (c::ComposedFunction)(x...; kw...) = c.outer(c.inner(x...; kw...))
+# (a method for one argument and one for two, as for `sprint` (`overrides/printing.jl`): the argument of `!isempty` on the elements of a `Vector` of an abstract type is a value of the type `Any`, which as
+# `x...` is a `Tuple{Any}`, whose layout is not known: the argument is taken out of it by a call of the runtime, which a call over the registered types does not make of it)
+@override (c::ComposedFunction)(x; kw...) = c.outer(c.inner(x; kw...))
+@override (c::ComposedFunction)(x, y; kw...) = c.outer(c.inner(x, y; kw...))
 
 ## `Dict` of pairs of different types
 #

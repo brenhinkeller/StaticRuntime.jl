@@ -131,6 +131,6 @@ sc_ensemble_problem() = EnsembleProblem(ODEProblem(sc_decay!, [1.0, 1.0], (0.0, 
             "NonlinearProblem, LevenbergMarquardt"   => () -> (sol = solve(NonlinearProblem(sc_nl, [1.0, opaque(1.0)], [2.0, 3.0]), LevenbergMarquardt()); println(round.(sol.u; digits = 8)); 0),
             "NonlinearProblem, default algorithm"    => () -> (sol = solve(NonlinearProblem(sc_nl, [1.0, opaque(1.0)], [2.0, 3.0])); println(round.(sol.u; digits = 8)); 0),
             "LinearProblem, GMRES"                   => () -> (A = [4.0 1.0; 1.0 3.0 + opaque(0.0)]; sol = solve(LinearProblem(A, [1.0, 2.0]), KrylovJL_GMRES()); println(round.(sol.u; digits = 6)); 0),
-        ]; batch = false, broken = ("NonlinearProblem, LevenbergMarquardt", "NonlinearProblem, default algorithm", "LinearProblem, GMRES"))
+        ]; batch = false, broken = ("NonlinearProblem, LevenbergMarquardt", "LinearProblem, GMRES"))
     end
 end
