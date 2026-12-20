@@ -15,10 +15,16 @@ function check_programs(outdir::AbstractString; node = Cmd([get(ENV, "NODE", "no
     for name in sort(readdir(outdir))
         dir = joinpath(outdir, name)
         # (a program for WebAssembly is `exe.wasm`, with the host `exe.mjs` that runs it with Node.js 24 or later: `NODE` is the path of `node`)
-        command = isfile(joinpath(dir, "exe")) ? `$(joinpath(dir, "exe"))` : isfile(joinpath(dir, "exe.exe")) ? `$(joinpath(dir, "exe.exe"))` : isfile(joinpath(dir, "exe.mjs")) ? `$node $(joinpath(dir, "exe.mjs"))` : continue
+        # (a cosmopolitan executable, `exe.com`, is a shell script that the shell runs where the system would not, and the program that Windows runs: `StaticCompiler.ape_command`)
+        command = isfile(joinpath(dir, "exe")) ? `$(joinpath(dir, "exe"))` : isfile(joinpath(dir, "exe.exe")) ? `$(joinpath(dir, "exe.exe"))` : isfile(joinpath(dir, "exe.mjs")) ? `$node $(joinpath(dir, "exe.mjs"))` :
+                  isfile(joinpath(dir, "exe.com")) ? (Sys.iswindows() ? `$(joinpath(dir, "exe.com"))` : `/bin/sh $(joinpath(dir, "exe.com"))`) : continue
         # (an artifact that was downloaded has lost the permission to run, which a program made by a build has)
         isfile(joinpath(dir, "exe")) && chmod(joinpath(dir, "exe"), 0o755)
         got = run_program(command)
+        # (what Windows says of the exit status of a cosmopolitan executable is the status in the second byte, as `wait` gives it (3 is 768): that is the status)
+        if Sys.iswindows() && isfile(joinpath(dir, "exe.com")) && got[3] >= 256 && got[3] % 256 == 0
+            got = (got[1], got[2], got[3] >> 8)
+        end
         want = (read(joinpath(dir, "stdout"), String), read(joinpath(dir, "stderr"), String), parse(Int, read(joinpath(dir, "status"), String)))
         if got == want
             println("ok      ", name)

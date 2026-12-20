@@ -78,7 +78,7 @@ function attempt(f, default = nothing)
     end
 end
 
-using ..StaticRuntime: System, Windows, WebAssembly, host_system, host_system_symbol, system_symbol
+using ..StaticRuntime: System, Linux, Windows, WebAssembly, host_system, host_system_symbol, system_symbol
 
 # What this module finds out about the process that it is in, as it is first asked for: the addresses of its objects and the tags of its types, which are different in every process, and the IR of the heap and of
 # the loader, which refers to them. One value, which `forget_process_state!` replaces, so that no part of it can be left behind.

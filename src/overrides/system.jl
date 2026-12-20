@@ -77,7 +77,10 @@ end
 
 # The clocks (`jl_hrtime` and `jl_clock_now` are libjulia's, which is not there): those of StaticTools, which are `clock_gettime` of libc, and the
 # performance counter and the file time of the system on Windows
-@override Base.time_ns() = StaticTools.time_ns()
+@override Base.time_ns() = monotonic_clock_ns(program_system())
+@inline monotonic_clock_ns(::System) = StaticTools.time_ns()
+# (the C library of cosmopolitan has some of its constants as symbols, which are the numbers of the system that the program runs on: `CLOCK_MONOTONIC` is 1 on Linux, and another number on macOS and the BSDs)
+@inline monotonic_clock_ns(::Linux{:cosmo}) = StaticTools.clock_gettime_ns(unsafe_load(cglobal(:CLOCK_MONOTONIC, Int32)))
 
 @override Base.time() = StaticTools.realtime_ns() / 1e9
 
@@ -353,6 +356,9 @@ function free_memory_bytes()
         host = ccall(:mach_host_self, UInt32, ())
         ok = GC.@preserve info ccall(:host_statistics, Cint, (UInt32, Cint, Ptr{UInt32}, Ptr{UInt32}), host, 2, pointer(info), count) == 0
         return ok ? UInt64(info[1]) * UInt64(ccall(:sysconf, Clong, (Cint,), 29)) : UInt64(0) # (2: `HOST_VM_INFO`; 29: `_SC_PAGESIZE`)
+    elseif program_system() isa Linux{:cosmo}
+        # (a file that is not there on the systems that are not Linux, which `sysconf` of the C library of cosmopolitan has the answer of, on all of them)
+        return UInt64(ccall(:sysconf, Clong, (Cint,), 86)) * UInt64(ccall(:sysconf, Clong, (Cint,), 30)) # (`_SC_AVPHYS_PAGES`, `_SC_PAGESIZE`)
     else
         for line in eachline("/proc/meminfo")
             startswith(line, "MemAvailable:") && return parse(UInt64, split(line)[2]) * UInt64(1024)

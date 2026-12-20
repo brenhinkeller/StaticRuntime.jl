@@ -66,7 +66,8 @@ function Target(static::StaticCompiler.StaticTarget)
     system = typeof(resolve_system(system_of(triple), static))
     arch = Symbol(triple_arch(triple))
     StaticCompiler.is_retargeted(static) || return HostTarget{system}(static, triple, arch)
-    foreign = !is_host(triple)
+    # (a program for cosmopolitan is always another system than the host's: it is linked statically with a C library of its own, and finds none of what the host has)
+    foreign = !is_host(triple) || system <: Linux{:cosmo}
     return CrossTarget{system}(static, triple, arch, foreign)
 end
 Target(target::Target) = target
@@ -74,6 +75,7 @@ Target(target::Target) = target
 # the system of the target, with what its `StaticTarget` says of it: the C library of a program for Windows is that of its toolchain
 resolve_system(system::System, static::StaticCompiler.StaticTarget) = system
 resolve_system(::Windows, static::StaticCompiler.StaticTarget) = Windows{windows_crt(static)}()
+resolve_system(::Linux, static::StaticCompiler.StaticTarget) = static.toolchain isa StaticCompiler.CosmopolitanToolchain ? Linux{:cosmo}() : Linux{:glibc}()
 
 # the same target, with another `StaticTarget` in it (a toolchain, an `llc`): it is made again from it, so that what it says is what the target is
 with_static(::Target, static::StaticCompiler.StaticTarget) = Target(static)
@@ -344,7 +346,7 @@ function rename_system_symbols!(mod::LLVM.Module, system::System)
     # (a declaration that nothing calls is no use of the function: the module can have those of code that was not kept, and they are not linked)
     used(w) = (v = named_value(mod, w); v !== nothing && (!(v isa LLVM.Function) || LLVM.isdeclaration(v)) && !isempty(collect(LLVM.uses(v)))) # (what the program defines itself is not one that the system has to: see `WINDOWS_LOADER_IR`)
     found = String[w for w in wrong if used(w)]
-    system == host_system() || append!(found, String[w for w in host_flags() if used(w)]) # (what the host's packages chose for the host's system is right for the host's system)
+    system_symbol(system) == system_symbol(host_system()) || append!(found, String[w for w in host_flags() if used(w)]) # (what the host's packages chose for the host's system is right for the host's system)
     isempty(found) || throw(ArgumentError(string("the program uses ", join(("`$w`" for w in found), ", "), ", which a program for ", system_symbol(system), " does not have, or has other arguments for (the code of the host's system, chosen when a package was compiled)")))
     return mod
 end
@@ -356,6 +358,8 @@ end
 # these are from what is not: packages that choose by the host's system, as `Mmap` does with the flags of `mmap`, which are Julia's).
 # (both directions: the code is made on the host, and the names are those of the host's system, which is Linux on a Linux host, and macOS on a Mac, whichever the target is)
 renames(::Linux) = ["__stdoutp" => "stdout", "__stderrp" => "stderr", "__stdinp" => "stdin", "sigsetjmp" => "__sigsetjmp"]
+# (cosmopolitan has `sigsetjmp` as a function, as macOS does: glibc has the macro of `__sigsetjmp`)
+renames(::Linux{:cosmo}) = ["__stdoutp" => "stdout", "__stderrp" => "stderr", "__stdinp" => "stdin", "__sigsetjmp" => "sigsetjmp"]
 renames(::MacOS) = ["stdout" => "__stdoutp", "stderr" => "__stderrp", "stdin" => "__stdinp", "__sigsetjmp" => "sigsetjmp"]
 
 # what only macOS has, and what only Linux has: the other does not have it, and a program that calls it is refused
@@ -389,17 +393,86 @@ end
 
 # what makes a program smaller: the symbols are left out of it (the options of the linker, which the driver of the C compiler is given as `-Wl,`)
 small_flags(target::Target{MacOS}) = target.static.toolchain isa StaticCompiler.CCToolchain ? `-Wl,-x -Wl,-no_data_const` : `-x -no_data_const`
-small_flags(::Target{Linux}) = `-s`
+small_flags(::Target{<:Linux}) = `-s`
 
 # (the math library: its functions, which Julia code calls by name, are in `libm`, which is not linked by default, as it is on macOS)
-driver_flags(::Target{Linux}, small, shared) = small ? `-lm -ldl -Wl,-s` : `-lm -ldl`
+driver_flags(::Target{<:Linux}, small, shared) = small ? `-lm -ldl -Wl,-s` : `-lm -ldl`
 # (clang does not find out which linker it has, and so gives it the version of the system with the option that is the old one, `-macosx_version_min`, which the linker of recent versions says has been
 # renamed, once for each program that is made. With the version of the linker said, it gives the new one, `-platform_version`, which linkers have understood since Xcode 11 (version 520))
 driver_flags(::Target{MacOS}, small, shared) = small ? `-mlinker-version=900 -Wl,-x -Wl,-no_data_const` : `-mlinker-version=900`
 
-function link_failed(target::Target{Linux}, err::ProcessFailedException)
+function link_failed(target::Target{<:Linux}, err::ProcessFailedException)
     tc = StaticCompiler.toolchain(target.static)
     tc isa StaticCompiler.LLDToolchain && warn_glibc_too_old(tc)
+end
+
+## Cosmopolitan
+
+# A program that runs on every system of an architecture: linked statically with the C library of cosmopolitan (which has the numbers and layouts of Linux, and does what the host system needs of them when it runs: see `Linux{:cosmo}`), by the
+# tools of a `cosmocc` distribution (StaticCompiler's `CosmopolitanToolchain`). The program for each architecture is made as any program for a Linux target is, and the two are merged into one file by `apelink`: the code for each architecture
+# is made by a compilation of its own, as what a program is made for (`program_arch()`) decides what inference reads.
+
+"""
+    cosmopolitan_targets(; cosmocc = nothing, archs = ("x86_64", "aarch64"), llc = Dict(), flags = ``) -> Vector{Target}
+    cosmopolitan_target(arch; cosmocc = nothing, llc = Dict(), flags = ``) -> Target
+
+The targets of an executable that runs on Linux, macOS, Windows and the BSDs, one for each of the architectures `archs` (a file that is a program for all of them: an "actually portable executable"), for [`compile_executable`](@ref):
+`target = cosmopolitan_targets()`, or `target = :cosmopolitan`. The program is made once for each architecture, and linked with the C library of [cosmopolitan](https://justine.lol/cosmopolitan/) by the tools of a `cosmocc`
+distribution: `cosmocc` is its directory, by default the one that [`StaticCompiler.cosmocc_dir`](@ref) finds (`COSMOCC`, or `cosmocc` on the `PATH`, or the part of it that is a lazy artifact that is downloaded when it is first needed).
+`flags` are flags of `cosmocc` of which what matters to a program that Julia's compiler makes is used (``flags = `-mtiny -s` `` makes a program about half the size): see [`StaticCompiler.cosmocc_flags`](@ref). Where Julia's LLVM has not the code generator for an architecture (the one that is not the host's), `llc` is the `llc` of the same version of LLVM that has it, as
+`llc = Dict("x86_64" => `/path/to/llc`)` (or the environment variable `STATIC_RUNTIME_CROSS_LLC`, as for [`cross_target`](@ref)).
+
+Each is a target of its own (Linux, with the C library of cosmopolitan), and a vector of them, or one, given as `target`, makes the executable of the architectures that it has: `cosmopolitan_target("aarch64")` is an executable for AArch64 alone.
+The file is run by the shell where the system would not run it itself (`sh program.com`; `./program.com` from a shell). A library is not made: cosmopolitan has no shared libraries.
+"""
+function cosmopolitan_targets(; cosmocc = nothing, archs = StaticCompiler.COSMOPOLITAN_ARCHS, llc = Dict(), flags = ``)
+    toolchain = StaticCompiler.CosmopolitanToolchain(StaticCompiler.cosmocc_dir(cosmocc); flags)
+    # (the code is the host's, made for its generic CPU, and retargeted: see `generic_host_target`)
+    return [Target(static) for static in StaticCompiler.cosmopolitan_static_targets(toolchain, archs; llc, retarget = generic_host_target())]
+end
+cosmopolitan_target(arch::AbstractString; kwargs...) = only(cosmopolitan_targets(; archs = (arch,), kwargs...))
+
+# whether a target is of cosmopolitan
+is_cosmopolitan(::Target{<:Linux{:cosmo}}) = true
+is_cosmopolitan(::Any) = false
+
+# The targets that `compile_executable` makes the executable of, one file for them all, or `nothing` if the target is not for cosmopolitan: `:cosmopolitan`, one target of it, or a vector of them
+resolve_cosmopolitan(target::Symbol) = target === :cosmopolitan ? cosmopolitan_targets() : nothing
+resolve_cosmopolitan(target::Target) = is_cosmopolitan(target) ? [target] : nothing
+function resolve_cosmopolitan(targets::Union{AbstractVector,Tuple})
+    all(is_cosmopolitan, targets) && !isempty(targets) && return collect(targets)
+    throw(ArgumentError("several targets are given for the executable of cosmopolitan, which is one file for the architectures of all of them: they are made by `cosmopolitan_targets()` or `cosmopolitan_target(arch)`"))
+end
+resolve_cosmopolitan(target) = nothing
+
+# (a vector of targets, and `:cosmopolitan`, are what `compile_executable` is given for the executable of cosmopolitan, and are looked at there: for anything else they are refused. See also `check_options`, which says which function it is)
+const COSMOPOLITAN_ONLY = "a cosmopolitan target is for `compile_executable`, which makes the program of each architecture and merges them into one file: a library, or the code of a program, is not made for it"
+resolve_target(::Union{AbstractVector,Tuple}) = throw(ArgumentError(COSMOPOLITAN_ONLY))
+function resolve_target(target::Symbol)
+    target === :cosmopolitan && throw(ArgumentError(COSMOPOLITAN_ONLY))
+    throw(ArgumentError("`target` is a triple, a `cross_target`, `cosmopolitan_targets()` or a `StaticTarget`, not `$(repr(target))`"))
+end
+
+# What the code of cosmopolitan may not do is in `StaticCompiler.cosmopolitan_static_target` (on AArch64 the registers `x18` and `x28` are not used by the program) and `StaticCompiler.cosmopolitan_finalize` (on x86-64
+# there is no red zone, which is an attribute of each function: the hook is the module's when it is complete)
+after_renaming!(mod, target::Target{<:Linux{:cosmo}}; prepare) = (StaticCompiler.cosmopolitan_finalize(target.static.toolchain, String(target.arch))(mod); nothing)
+
+# What `small = true` is for cosmopolitan: no symbol table in the executable (`-s` of `cosmocc`, which `apelink` does: the linker's own `-s` leaves `fixupobj` with no symbols, and fails), and the tiny libraries (`-mtiny`: about half the size)
+# unless a mode of the libraries was chosen. It is the toolchain's, which all the targets share
+function small_cosmopolitan(static::StaticCompiler.StaticTarget)
+    tc = static.toolchain
+    flags = StaticCompiler.CosmoccFlags(tc.flags; strip = true, mode = tc.flags.mode === :default ? :tiny : tc.flags.mode)
+    return StaticCompiler.StaticTarget(static; toolchain = StaticCompiler.CosmopolitanToolchain(tc.root, flags))
+end
+small_flags(::Target{<:Linux{:cosmo}}) = ``
+
+# the executable of all the architectures: each program as `compile_executable` makes it for its target, merged (what StaticCompiler does for any program: see `generate_cosmopolitan`)
+function make_cosmopolitan(targets, @nospecialize(args...); output::Symbol = :executable, kwargs...)
+    output === :executable || throw(ArgumentError("a cosmopolitan target makes executables (`output = :executable`), not `$(repr(output))`"))
+    statics = StaticCompiler.StaticTarget[get(kwargs, :small, false) ? small_cosmopolitan(t.static) : t.static for t in targets]
+    return StaticCompiler.generate_cosmopolitan(statics) do static
+        compile_program(args...; kwargs..., target = Target(static))
+    end
 end
 
 ## Windows

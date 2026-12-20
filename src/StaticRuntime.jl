@@ -216,6 +216,9 @@ end
 # whether those with a replacement in Julia are replaced.
 function check_options(name::Symbol, foreign::Bool, target, libraries, gc, product)
     libraries === nothing || libraries in (:system, :bundle, :replace, :error) || throw(ArgumentError("`libraries` is `:system`, `:bundle`, `:replace` or `:error`, not `$(repr(libraries))`"))
+    # (a cosmopolitan target is a program for the architecture that it is of, which `compile_executable` makes, and merges with those of the others, in one file: a library, or the code of a program, is not made for it)
+    name === :compile_executable || !(target === :cosmopolitan || target isa Union{AbstractVector,Tuple} || is_cosmopolitan(target)) ||
+        throw(ArgumentError("$COSMOPOLITAN_ONLY (not `$name`)"))
     target = resolve_target(target)
     product in (:executable, :object, :llvmir) || throw(ArgumentError("`output` is `:executable`, `:object` or `:llvmir`, not `$(repr(product))`"))
     # (another system or architecture than the host's: the code is made for the host and the last steps are the target's, see cross.jl. Only a program is made for it, and not what looks at the code or a library)
@@ -364,6 +367,12 @@ function compile_executable(f::Function, types::Type{<:Union{CommandLine,NoArgum
     return compile_executable(entry_point(types, f, name), CMain, path, String(name); kwargs...)
 end
 function compile_executable(@nospecialize(args...); output::Symbol = :executable, kwargs...)
+    cosmopolitan = resolve_cosmopolitan(get(kwargs, :target, nothing))
+    cosmopolitan === nothing || return make_cosmopolitan(cosmopolitan, args...; output, (k => v for (k, v) in kwargs if k !== :target)...)
+    return compile_program(args...; output, kwargs...)
+end
+# (the program for one target: for the host, another system or architecture, or one architecture of an executable of cosmopolitan)
+function compile_program(@nospecialize(args...); output::Symbol = :executable, kwargs...)
     return run_front_end(:compile_executable, args...; program = true, foreign = true, bounded = true, product = output, kwargs...) do (@nospecialize entry_args), job, kw
         (output === :executable ? make_executable : make_object)(entry_args...; job..., output, kw...)
     end
@@ -487,7 +496,7 @@ function static_code_native(f, types; io::IO = stdout, target = default_target()
     return nothing
 end
 
-export compile_script, compile_script_string, cross_target
+export compile_script, compile_script_string, cross_target, cosmopolitan_target, cosmopolitan_targets
 export compile_executable, compile_shlib, static_code_llvm, static_code_typed, static_code_native,
        static_llvm_module, @override, @device_override, @consistent_override
 export UnsupportedCodeError, LibraryCallError, InferenceError, add_dispatch_candidates!, clear_dispatch_candidates!, clear_assumptions!, add_deserialize_types!, @assume, @assume_field, @assume_field_embedded

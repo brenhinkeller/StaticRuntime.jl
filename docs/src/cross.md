@@ -105,6 +105,26 @@ headers of the universal one, so the program is given what its C library has not
 
 On a Windows host, the host's own target is made as a program for `x86_64-w64-mingw32` is on any host: the code is linked by `lld` with the libraries of `Mingw_jll` (`msvcrt`). It was linked by the host's `clang` (`Clang_jll`), which links MinGW's libgcc, whose `Float16` conversions pass the value in a register of another kind than the code generator does and gave wrong answers (the program defines its own, but as weak symbols). A `StaticTarget` that is given a toolchain is as it was given.
 
+## Cosmopolitan
+
+`target = cosmopolitan_targets()` (or `target = :cosmopolitan`) makes one file that runs on Linux, macOS, Windows and the BSDs, on x86-64 and AArch64: a program for each architecture, linked statically with the C library of
+[cosmopolitan](https://justine.lol/cosmopolitan/) (which has the numbers and structures of Linux, and gives the system that it runs on what it needs), and merged by `apelink`. The tools are those of `cosmocc`, which StaticCompiler finds
+(`COSMOCC`, or `cosmocc` on the `PATH`), or downloads the part of that is needed (`StaticCompiler.cosmocc_dir`).
+
+```julia
+julia> compile_executable(hello, (), "./", "hello"; target = cosmopolitan_targets(flags = `-mtiny -s`))
+"/home/user/hello.com"
+
+shell> ./hello.com
+Hello, world!
+```
+
+`flags` are flags of `cosmocc`, of which what matters to a program that Julia's compiler makes is used (`StaticCompiler.cosmocc_flags` says which): `-mtiny` makes a program about half the size.
+`cosmopolitan_target("aarch64")` is one architecture's target (an executable for AArch64 alone), and the targets are real targets (Linux, with the C library of cosmopolitan), which a vector of makes the executable of all of them.
+The code of each architecture is a compilation of its own (what the program is made for decides what inference reads), so a program takes twice as long to make as one for a single architecture (`archs = ("aarch64",)`), and the other architecture than the host's needs an `llc` (see above).
+The file is run by the shell where the system would not run it itself. Not made: a library (cosmopolitan has no shared libraries). The name of the program is the name of its entry point in the file, so it must not be that of a function of the C library (`chmod`, `write`, ...), or of the start of the program of cosmopolitan (`cosmo`): the program would call itself, or be started wrongly. The constants that cosmopolitan has as symbols, which are the numbers of the system that runs the program, are read from them (the clock); the sockets
+of the standard library are not tried.
+
 ## WebAssembly
 
 `target = "wasm64-unknown-unknown"` makes a program for WebAssembly with 64-bit memory (`memory64`), which is the only kind that is possible: the objects of Julia have 8-byte pointers in them, so `wasm32` is not. `compile_executable` writes `name.wasm` and, next to it, `name.mjs`, the host that runs it with Node.js 24 or later (where `memory64` is on by default): `node name.mjs arguments...`. The host is a file of JavaScript, `src/runtime/wasm/core.js` (with `node.mjs`), that has the functions of the C library that the runtime and the programs call (`write`, `fwrite`, `printf`, `calloc`, the `memcpy` family, the clock, `getentropy`, the system (process id, host name, time zone, `sysconf`, environment variables), libm (`erf`, `erfc`, `tgamma` and `lgamma` are series and continued fractions that are accurate to a unit or two of the last digit: not those of a C library), and the 128-bit integer arithmetic that WebAssembly has no instructions for). The string functions (`strlen`, `strcmp`, `memcmp`, ...), `qsort` and `bsearch` are not the host's: they are in the module (a call of the host costs a few hundred times a call of a function), and `qsort` is a shell sort, which is not stable.

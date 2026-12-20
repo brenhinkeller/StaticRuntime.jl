@@ -3,6 +3,8 @@ name: Cross-compilation matrix
 # machine of its target (test/cross/run.jl). It is the same as the workflow of StaticCompiler.jl, with the programs of this package, which are made for Linux, macOS, Windows and WebAssembly.
 # Windows is a host too: its programs are made by `lld` and the libraries of MinGW-w64 (Mingw_jll), as they are made on the other hosts for Windows.
 # This is where the cross-compilation of the package is tested in CI: the tests of `CI.yml` do not have the group `Cross` (`test/cross/runtests.jl` is for a machine of someone: `GROUP=Cross`, or `All`).
+# Cosmopolitan is made here too, for the architecture of each host (one executable, `exe.com`, of each program, linked with the lazy artifact of `cosmocc`): it runs on every system, so each machine runs the ones of its architecture whatever
+# host made them (`test/cross/run.jl`: x86-64 on the runners of Linux, Windows and Intel macOS, AArch64 on those of Linux and Apple Silicon macOS).
 # A host makes what Julia's LLVM has the code generator for (its own architecture, and WebAssembly), and what it has the libraries for: those of Linux are fetched (Glibc_jll); the SDK of macOS is Xcode's, or one that is
 # downloaded (phracker/MacOSX-SDKs) on a Linux host; the other architecture's code generator (an `llc` for x86-64 on an Apple Silicon Mac: LLVM_full_jll, which Rosetta runs) is 2 GB and is left out here: a run of the group `Cross` on a machine of someone does that (test/cross/host.jl),
 # and the targets of the other architecture are said not to have been tried.
@@ -83,6 +85,7 @@ jobs:
           - ubuntu-latest
           - ubuntu-24.04-arm
           - macos-latest
+          - macos-15-intel # (the last runner with an Intel CPU: it runs the x86-64 cosmopolitan executables, and the programs for x86-64 macOS natively)
           - windows-latest
         include:
           - os: ubuntu-latest
@@ -91,6 +94,8 @@ jobs:
             arch: aarch64
           - os: macos-latest
             arch: aarch64
+          - os: macos-15-intel
+            arch: x64
           - os: windows-latest
             arch: x64
     steps:

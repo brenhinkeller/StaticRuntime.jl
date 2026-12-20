@@ -8,11 +8,13 @@
 # then what the program finds where it runs that the host does not know (the libraries that BLAS is in).
 abstract type System end
 struct MacOS         <: System end
-struct Linux         <: System end
+# (the C library, as `Windows` has its: `:glibc` is Linux as it is, and `:cosmo` is a program that is linked statically with the C library of cosmopolitan, which has the numbers and layouts of Linux and runs on other systems too)
+struct Linux{LIBC}   <: System end
 struct Windows{CRT}  <: System end
 struct WebAssembly   <: System end
 struct UnknownSystem <: System end
 Windows() = Windows{:unknown}()
+Linux() = Linux{:glibc}()
 
 system_symbol(::MacOS) = :macos
 system_symbol(::Linux) = :linux
@@ -84,4 +86,7 @@ and not `Sys.iswindows()`, which is the host's. Outside of a compilation they ar
 """
 program_system() = host_system()
 @doc (@doc program_system) program_arch() = Sys.ARCH
+
+# The architecture that the layout of the C structures (`struct stat`, ...) is that of: the program's, except for cosmopolitan, whose C library has its own structures, which are those of x86-64 Linux on both architectures
+layout_arch() = program_system() isa Linux{:cosmo} ? :x86_64 : program_arch()
 

@@ -10,7 +10,7 @@ import Pkg
 host_arch() = Sys.ARCH === :aarch64 ? "aarch64" : Sys.ARCH === :x86_64 ? "x86_64" : string(Sys.ARCH)
 host_system() = Sys.isapple() ? "macos" : Sys.islinux() ? "linux" : Sys.iswindows() ? "windows" : string(Sys.KERNEL)
 triple_arch(triple::AbstractString) = (a = String(first(split(triple, '-'))); a == "arm64" ? "aarch64" : a == "amd64" ? "x86_64" : a)
-triple_system(triple::AbstractString) = occursin("apple", triple) ? "macos" : occursin("linux", triple) ? "linux" : startswith(triple, "wasm") ? "wasm" : occursin(r"mingw|windows", triple) ? "windows" : "?"
+triple_system(triple::AbstractString) = occursin("cosmopolitan", triple) ? "cosmopolitan" : occursin("apple", triple) ? "macos" : occursin("linux", triple) ? "linux" : startswith(triple, "wasm") ? "wasm" : occursin(r"mingw|windows", triple) ? "windows" : "?"
 # whether to download what is not there (`big`: a large download)
 function fetch_allowed(; big::Bool = false)
     setting = get(ENV, "STATIC_RUNTIME_CROSS_FETCH", "")
@@ -22,10 +22,12 @@ end
 # whether a program for x86-64 macOS runs here: on an Apple Silicon Mac, with Rosetta
 rosetta() = Sys.isapple() && Sys.ARCH === :aarch64 && success(pipeline(`arch -x86_64 /usr/bin/true`; stderr = devnull))
 
-# whether a program for the triple runs here: the system and the architecture, or x86-64 macOS by Rosetta, or WebAssembly by Node.js 24
+# whether a program for the triple runs here: the system and the architecture, or x86-64 macOS by Rosetta, or WebAssembly by Node.js 24, or the architecture of a cosmopolitan executable (`x86_64-unknown-cosmopolitan`: not a triple of LLVM, the name of a directory)
 function runs_here(triple::AbstractString)
     system, arch = triple_system(triple), triple_arch(triple)
     system == "wasm" && return node_command() !== nothing
+    # (a cosmopolitan executable runs on any system, for the architecture that it has)
+    system == "cosmopolitan" && return arch == host_arch()
     system == host_system() || return false
     arch == host_arch() && return true
     return system == "macos" && arch == "x86_64" && rosetta()

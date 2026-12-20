@@ -101,7 +101,7 @@ end
 @testset "A target has a StaticTarget" begin
     SC = StaticRuntime.StaticCompiler
     linux = StaticRuntime.cross_target("aarch64-unknown-linux-gnu"; sysroot = "/some/root", cflags = `-lfoo`, cpu = "cortex-a72", features = "+neon")
-    @test linux isa StaticRuntime.CrossTarget{StaticRuntime.Linux} && SC.is_retargeted(linux.static) && linux.triple == "aarch64-unknown-linux-gnu" && linux.arch === :aarch64
+    @test linux isa StaticRuntime.CrossTarget{<:StaticRuntime.Linux} && SC.is_retargeted(linux.static) && linux.triple == "aarch64-unknown-linux-gnu" && linux.arch === :aarch64
     # a target that is made for by retargeting is a cross one for what the program finds where it runs, whichever machine: the host's own triple too (the libraries of BLAS are not where the host had them, on another machine of that system)
     host_triple = SC.target_triple(SC.StaticTarget())
     @test StaticRuntime.is_cross(StaticRuntime.cross_target(host_triple)) && !StaticRuntime.is_cross(StaticRuntime.default_target())
@@ -313,4 +313,28 @@ end
     @test_logs (:warn, r"LLD_jll.*--version") StaticRuntime.link_failed(StaticRuntime.cross_target("x86_64-w64-mingw32"), failed)
     cc = StaticRuntime.Target(StaticRuntime.StaticCompiler.StaticTarget("x86_64-w64-mingw32"; toolchain = StaticRuntime.StaticCompiler.CCToolchain(`clang`)))
     @test_logs (:warn, r"Clang_jll.*--version") StaticRuntime.link_failed(cc, failed)
+end
+
+# A cosmopolitan target is a program for the architecture that it is of, merged with those of the others in one file by `compile_executable`: the other entry points say so (the targets are made by hand: nothing is looked for or fetched)
+@testset "A cosmopolitan target is for executables" begin
+    if isdefined(StaticRuntime.StaticCompiler, :CosmoccFlags)
+        tc = StaticRuntime.StaticCompiler.CosmopolitanToolchain("/nonexistent")
+        one = StaticRuntime.Target(StaticRuntime.StaticCompiler.cosmopolitan_static_target(tc, "x86_64"; retarget = StaticRuntime.generic_host_target()))
+        @test one isa StaticRuntime.CrossTarget{StaticRuntime.Linux{:cosmo}} && StaticRuntime.is_foreign(one) && one.arch === :x86_64
+        for target in (one, [one], (one,), :cosmopolitan)
+            @test_throws r"is for `compile_executable`" compile_shlib(() -> 1, (), mktempdir(), "x"; target)
+            @test_throws r"is for `compile_executable`" StaticRuntime.static_code_typed(() -> 1, (); target)
+        end
+        @test_throws ArgumentError compile_executable(() -> 1, (), mktempdir(), "x"; target = [one], output = :object)
+        @test_throws r"one file for the architectures of all" compile_executable(() -> 1, (), mktempdir(), "x"; target = [one, StaticRuntime.cross_target("aarch64-unknown-linux-gnu")])
+        @test_throws r"not `:nonsense`" StaticRuntime.resolve_target(:nonsense)
+        # `small = true` is the tiny libraries and no symbol table, unless the libraries of a mode were chosen
+        SC = StaticRuntime.StaticCompiler
+        small(flags) = StaticRuntime.small_cosmopolitan(SC.StaticTarget("x86_64-unknown-linux-gnu"; toolchain = SC.CosmopolitanToolchain("/nonexistent"; flags), retarget = true, llc = `llc`)).toolchain.flags
+        @test small(``).mode === :tiny && small(``).strip
+        @test small(`-moptlinux`).mode === :optlinux && small(`-moptlinux`).strip
+        @test small(`-mtiny -Xx86_64-mavx2`).features == Dict("x86_64" => ["+avx2"])
+    else
+        @test true
+    end
 end

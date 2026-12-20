@@ -1,6 +1,6 @@
 name = "StaticRuntime"
 uuid = "d747b762-a330-4f6e-bc20-fedef305c130"
-version = "0.3.1"
+version = "0.3.2"
 authors = ["C. Brenhin Keller and contributors"]
 
 [deps]
@@ -51,6 +51,9 @@ SpecializedDeepcopy = "d9f839d0-568b-4a2d-afd8-98575451154f"
 StaticArrays = "90137ffa-7385-5640-81b9-e52037218182"
 StyledStrings = "f489334b-da3d-4c2e-b8f0-e476e12c162b"
 UnicodePlots = "b8865327-cd53-5732-bb35-84acbb429228"
+
+[sources]
+StaticCompiler = {rev = "cosmopolitan", url = "https://github.com/tshort/StaticCompiler.jl.git"}
 
 [extensions]
 StaticRuntimeAutomaExt = "Automa"
@@ -128,7 +131,7 @@ SparseArrays = "1"
 SpecialFunctions = "2"
 SpecializedDeepcopy = "0.2"
 StaticArrays = "1"
-StaticCompiler = "0.8.2"
+StaticCompiler = "0.8.3"
 StaticTools = "0.9.6"
 StyledStrings = "1"
 Test = "1"

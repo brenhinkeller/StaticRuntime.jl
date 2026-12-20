@@ -14,6 +14,8 @@ using Sockets: Sockets, TCPSocket, IPAddr, IPv4, IPv6, InetAddr, DNSError
 
 af_inet6(::MacOS) = Int32(30)
 af_inet6(::Linux) = Int32(10)
+# (the C library of cosmopolitan has the numbers of the system that the program runs on for these, as symbols: `AF_INET6` is 30 on macOS, as it is there, and 10 on Linux)
+af_inet6(::Linux{:cosmo}) = unsafe_load(cglobal(:AF_INET6, Int32))
 
 # (`errno`s, and the names that libuv, so Julia, has for them)
 error_name(::MacOS, code) = code == 61 ? "connection refused (ECONNREFUSED)" : code == 60 ? "connection timed out (ETIMEDOUT)" :
@@ -34,6 +36,7 @@ addrinfo_address(::Linux) = 24
 # a write to a connection that the other end has closed must be an error, not the signal that ends the program
 send_flags(::MacOS) = Int32(0)
 send_flags(::Linux) = Int32(0x4000) # MSG_NOSIGNAL
+send_flags(::Linux{:cosmo}) = unsafe_load(cglobal(:MSG_NOSIGNAL, Int32))
 no_signal(::Linux, fd::Int32) = nothing
 function no_signal(::MacOS, fd::Int32)
     on = Ref(Int32(1))

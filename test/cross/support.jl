@@ -11,6 +11,9 @@ include("host.jl")
 # the targets: the triples of the systems that StaticRuntime makes programs for (Windows too)
 const CROSS_TARGETS = ["aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu", "aarch64-apple-macosx11.0.0", "x86_64-apple-macosx11.0.0", "x86_64-w64-mingw32", "wasm64-unknown-unknown"]
 
+# the targets of cosmopolitan: one executable for every system, of an architecture (not triples of LLVM: the names of the directories that `matrix.jl` keeps them in, which `run.jl` runs wherever the architecture is)
+const COSMOPOLITAN_TARGETS = ["aarch64-unknown-cosmopolitan", "x86_64-unknown-cosmopolitan"]
+
 # the version of Julia's LLVM, which an `llc` has to be (`18.1.7`, `23.1.4`: the versions of `LLVM_full_jll`)
 llvm_version() = Base.libllvm_version
 
@@ -39,6 +42,7 @@ and the reason that there is none.
 """
 function target_for(triple::AbstractString)
     arch, system = triple_arch(triple), triple_system(triple)
+    system == "cosmopolitan" && return cosmopolitan_target_for(arch)
     llc = nothing
     if !StaticRuntime.julia_llvm_has(triple)
         llc = other_llc(arch)
@@ -60,6 +64,23 @@ function target_for(triple::AbstractString)
     end
     target = try
         StaticRuntime.cross_target(triple; sysroot, llc)
+    catch e
+        return (nothing, first(split(sprint(showerror, e), '\n')))
+    end
+    return (target, "")
+end
+
+# The target of cosmopolitan for an architecture: the executable that is made for it is the file for that architecture alone, which runs on every system (`runs_here`). The tools are those of `cosmocc` (which StaticCompiler finds, or
+# downloads), and the code generator for the architecture is Julia's or an `llc` as for any other target.
+function cosmopolitan_target_for(arch::AbstractString)
+    isdefined(StaticRuntime.StaticCompiler, :CosmopolitanToolchain) || return (nothing, "StaticCompiler has no cosmopolitan toolchain (it is an older version)")
+    llc = nothing
+    if !StaticRuntime.julia_llvm_has("$arch-unknown-linux-gnu")
+        llc = other_llc(arch)
+        llc === nothing && return (nothing, "no code generator for $arch: it needs an `llc` of LLVM $(llvm_version().major) that has it (`STATIC_RUNTIME_CROSS_LLC`)")
+    end
+    target = try
+        StaticRuntime.cosmopolitan_target(arch; llc = llc === nothing ? Dict() : Dict(arch => llc))
     catch e
         return (nothing, first(split(sprint(showerror, e), '\n')))
     end

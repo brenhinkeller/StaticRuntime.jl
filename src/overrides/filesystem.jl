@@ -93,7 +93,7 @@ function stat_struct(path::AbstractString, call)
         return Base.Filesystem.StatStruct(path, UInt(load_at(Int32, buf, 0) % UInt32), UInt(load_at(UInt64, buf, 8)), UInt(load_at(UInt16, buf, 4)), Int(load_at(UInt16, buf, 6)),
             UInt(load_at(UInt32, buf, 16)), UInt(load_at(UInt32, buf, 20)), UInt(load_at(Int32, buf, 24) % UInt32), load_at(Int64, buf, 96), Int64(load_at(Int32, buf, 112)),
             load_at(Int64, buf, 104), time_at(buf, 48), time_at(buf, 64), Int32(0))
-    elseif program_arch() === :aarch64
+    elseif layout_arch() === :aarch64
         return Base.Filesystem.StatStruct(path, UInt(load_at(UInt64, buf, 0)), UInt(load_at(UInt64, buf, 8)), UInt(load_at(UInt32, buf, 16)), Int(load_at(UInt32, buf, 20)),
             UInt(load_at(UInt32, buf, 24)), UInt(load_at(UInt32, buf, 28)), UInt(load_at(UInt64, buf, 32)), load_at(Int64, buf, 48), Int64(load_at(Int32, buf, 56)),
             load_at(Int64, buf, 64), time_at(buf, 88), time_at(buf, 104), Int32(0))

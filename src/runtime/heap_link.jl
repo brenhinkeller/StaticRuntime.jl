@@ -196,6 +196,33 @@ function stack_functions_ir(system::Symbol)
           %n = call i64 @pthread_get_stacksize_np(ptr %t)
           ret i64 %n
         }"""
+    # cosmopolitan: its C library has no `__libc_stack_end`, and the stack of the main thread is the one that it set up (not the system's): `pthread_getattr_np` of the thread says where it is, as on Linux, and how far it reaches
+    system === :cosmo && return """
+        declare ptr @pthread_self()
+        declare i32 @pthread_getattr_np(ptr, ptr)
+        declare i32 @pthread_attr_getstack(ptr, ptr, ptr)
+        define fastcc i64 @static_stack_base() {
+          %attr = alloca [256 x i8], align 16
+          %addr = alloca ptr, align 8
+          %size = alloca i64, align 8
+          %t = call ptr @pthread_self()
+          %a = call i32 @pthread_getattr_np(ptr %t, ptr %attr)
+          %b = call i32 @pthread_attr_getstack(ptr %attr, ptr %addr, ptr %size)
+          %low = load i64, ptr %addr
+          %n = load i64, ptr %size
+          %high = add i64 %low, %n
+          ret i64 %high
+        }
+        define fastcc i64 @static_stack_size() {
+          %attr = alloca [256 x i8], align 16
+          %addr = alloca ptr, align 8
+          %size = alloca i64, align 8
+          %t = call ptr @pthread_self()
+          %a = call i32 @pthread_getattr_np(ptr %t, ptr %attr)
+          %b = call i32 @pthread_attr_getstack(ptr %attr, ptr %addr, ptr %size)
+          %n = load i64, ptr %size
+          ret i64 %n
+        }"""
     system === :linux && return """
         @__libc_stack_end = external global ptr
         define fastcc i64 @static_stack_base() {
@@ -258,9 +285,13 @@ function stack_functions_ir(system::Symbol)
         }"""
 end
 
+# what the stack functions are chosen by: the system, and for a program with the C library of cosmopolitan that, which is not the one of the system that it runs on
+stack_system(target::System) = system_symbol(target)
+stack_system(::Linux{:cosmo}) = :cosmo
+
 # a program for another system than the host's: the functions of the heap that ask the system for the stack are the ones of that system
 function replace_stack_functions!(heap::LLVM.Module, target::System)
-    system = system_symbol(target)
+    system = stack_system(target)
     # (the heap has the code of the system that it is compiled on for macOS and Linux; for any other target, and on a Windows host, the functions are those of `stack_functions_ir`)
     system === host_system_symbol() && system in (:macos, :linux) && return
     link_ir!(heap, stack_functions_ir(system))
