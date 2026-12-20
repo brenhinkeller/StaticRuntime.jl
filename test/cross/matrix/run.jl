@@ -1,9 +1,9 @@
-# Runs the programs that `test/cross/matrix.jl` kept, where they can run: `julia test/cross/run.jl dir`. It needs only Julia (and Node.js 24 or later, for WebAssembly: `STATIC_RUNTIME_NODE`, or `node`, or it is fetched).
+# Runs the programs that `test/cross/matrix/matrix.jl` kept, where they can run: `julia test/cross/matrix/run.jl dir`. It needs only Julia (and Node.js 24 or later, for WebAssembly: `STATIC_RUNTIME_NODE`, or `node`, or it is fetched).
 # `dir/<host>/<triple>/<program>/` was made on `<host>` for `<triple>`. The triples that this machine can run (its system and its architecture; x86-64 macOS on Apple Silicon, by Rosetta; WebAssembly, by Node.js)
 # are checked: each program has to do what the native one did (`test/cross/check.jl`). Exits with a status that is not 0 if one did not.
 
-include("host.jl")
-include("check.jl")
+include("../host.jl")
+include("../check.jl")
 
 dir = abspath(ARGS[1])
 rows = NamedTuple[]

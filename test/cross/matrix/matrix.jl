@@ -1,11 +1,11 @@
-# What programs of StaticRuntime can be made from this machine, for each target: `julia --project=test/cross test/cross/matrix.jl [outdir]`.
-# For each target of `CROSS_TARGETS` (`test/cross/support.jl` says which can be made here, and what is fetched for it) it makes the programs of `CrossPrograms.programs_for` (`test/cross/programs.jl`: all of them for WebAssembly, and all but the slow ones for the others) and records what
+# What programs of StaticRuntime can be made from this machine, for each target: `julia --project=test/cross/matrix test/cross/matrix/matrix.jl [outdir]`.
+# For each target of `CROSS_TARGETS` (`test/cross/support.jl` says which can be made here, and what is fetched for it) it makes the programs of `CrossPrograms.programs_for` (`test/cross/programs.jl`: all of them for WebAssembly, and all but the ones for WebAssembly only for the others) and records what
 # the same program does natively. The table says how many were made, and why a target was not tried; it is printed, and written to `$GITHUB_STEP_SUMMARY` where there is one. With `outdir`, the programs are kept as
-# `outdir/<host>/<triple>/<program>/{exe,stdout,stderr,status}`, for `test/cross/run.jl` to run on a machine of the target (for cosmopolitan, `<arch>-unknown-cosmopolitan`, any machine of the architecture) (the workflow `.github/workflows/cross.yml` does this on every kind of host).
+# `outdir/<host>/<triple>/<program>/{exe,stdout,stderr,status}`, for `test/cross/matrix/run.jl` to run on a machine of the target (for cosmopolitan, `<arch>-unknown-cosmopolitan`, any machine of the architecture) (the workflow `.github/workflows/cross.yml` does this on every kind of host).
 
 using StaticRuntime
-include("support.jl")
-include("programs.jl")
+include("../support.jl")
+include("../programs.jl")
 
 host = string(host_arch(), "-", host_system())
 outdir = length(ARGS) >= 1 ? abspath(ARGS[1]) : nothing

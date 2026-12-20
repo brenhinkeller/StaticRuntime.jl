@@ -26,7 +26,7 @@ const COSMOPOLITAN_HERE = !Sys.iswindows() && isdefined(StaticRuntime.StaticComp
         runners = [exe -> Cmd([prefix.exec; StaticRuntime.StaticCompiler.ape_command(exe).exec]) for prefix in prefixes]
         # (the flags of `cosmocc`: the tiny libraries make a smaller program that does the same, and `-s` leaves out the symbols)
         @testset "-mtiny -s" begin
-            main = StaticRuntime.make_main(CrossPrograms.PROGRAMS[1].second)
+            main = StaticRuntime.make_main(CrossPrograms.program("hello"))
             tiny = compile_executable(main, entry, mktempdir(), "tiny"; target = StaticRuntime.cosmopolitan_targets(; archs, llc, flags = `-mtiny -s`))
             full = compile_executable(main, entry, mktempdir(), "full"; target = spec)
             @test filesize(tiny) < filesize(full)
@@ -36,7 +36,7 @@ const COSMOPOLITAN_HERE = !Sys.iswindows() && isdefined(StaticRuntime.StaticComp
         end
         # (`small = true` is `-mtiny -s` of `cosmocc`: the tiny libraries, and no symbol table in the file. It is not the linker's own `-s`, which leaves `fixupobj` with nothing to read; and a mode that was chosen is kept)
         @testset "small = true" begin
-            main = StaticRuntime.make_main(CrossPrograms.PROGRAMS[1].second)
+            main = StaticRuntime.make_main(CrossPrograms.program("hello"))
             small = compile_executable(main, entry, mktempdir(), "small"; target = spec, small = true)
             full = compile_executable(main, entry, mktempdir(), "full"; target = spec)
             dashs = compile_executable(main, entry, mktempdir(), "dashs"; target = StaticRuntime.cosmopolitan_targets(; archs, llc, flags = `-mtiny -s`))
@@ -58,10 +58,9 @@ const COSMOPOLITAN_HERE = !Sys.iswindows() && isdefined(StaticRuntime.StaticComp
                 end
             end
         end
-        for (name, f) in CrossPrograms.PROGRAMS
-            name in CrossPrograms.QUICK || continue
-            @testset "$name" begin
-                main = StaticRuntime.make_main(f)
+        for program in CrossPrograms.programs(; quick = true)
+            @testset "$(program.name)" begin
+                main = StaticRuntime.make_main(program.run)
                 native = compile_executable(main, entry, mktempdir(), "native")
                 dir = mktempdir()
                 exe = compile_executable(main, entry, dir, "exe"; target = spec)

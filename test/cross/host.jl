@@ -1,5 +1,5 @@
-# What this machine can run, and the tools that are fetched for it (the standard library only: `test/cross/run.jl` uses it on machines that have only Julia).
-# `include`d by `test/cross/support.jl` (the tests, and `test/cross/matrix.jl`) and by `test/cross/run.jl`.
+# What this machine can run, and the tools that are fetched for it (the standard library only: `test/cross/matrix/run.jl` uses it on machines that have only Julia).
+# `include`d by `test/cross/support.jl` (the tests, and `test/cross/matrix/matrix.jl`) and by `test/cross/matrix/run.jl`.
 #
 # What is fetched is said by `STATIC_RUNTIME_CROSS_FETCH`: `0` fetches nothing (the cases that need a tool that is not there are skipped, with a message that says so), and `all` fetches everything. Unset, the small things
 # (Node.js 24: 50 MB) are fetched, and the large ones (an `llc` of another architecture: 2 GB) only in a run of the cross-compilation tests (`GROUP` is `Cross`, or `All`, which is the default of `Pkg.test`) outside of CI (the environment

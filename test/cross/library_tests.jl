@@ -1,6 +1,75 @@
-# `compile_shlib` for WebAssembly: the functions of `library.jl` made into a library, and called from JavaScript (`check_library.mjs`)
+# `compile_shlib` for WebAssembly: library functions made into a library, and called from JavaScript (`check_library.mjs`)
 module LibraryFunctions
-include("library.jl")
+total(x::Ptr{Float64}, n::Int) = (s = 0.0; for i in 1:n; s += unsafe_load(x, i); end; s)
+function sorted!(x::Ptr{Float64}, n::Int)
+    v = sort!([unsafe_load(x, i) for i in 1:n])
+    for i in 1:n; unsafe_store!(x, v[i], i); end
+    return nothing
+end
+function shout(s::Ptr{UInt8})
+    text = uppercase(unsafe_string(s))
+    println(text)
+    return length(text)
+end
+even(x::Int32) = iseven(x)
+# (state that stays between calls, and enough allocation that the collector runs)
+const SEEN = Dict{Int,String}()
+function remember(k::Int)
+    for i in 1:20_000; join(string.(1:20)); end
+    SEEN[k] = string(k)^3
+    return sum(length, values(SEEN); init = 0)
+end
+checked(x::Float64) = x < 0 ? error("negative") : sqrt(x)
+# functions of the page (`@jsimport`), which JavaScript gives when it loads the library
+using StaticRuntime: @jsimport
+@jsimport function progress(step::Int, total::Int, fraction::Float64)::Bool
+    return true
+end
+@jsimport function narrow(a::Int8, b::UInt16, c::Bool, x::Float32)::Int32
+    return Int32(0)
+end
+@jsimport function done()::Nothing
+end
+function steps(n::Int)
+    i = 0
+    while i < n
+        i += 1
+        progress(i, n, i / n) || break
+    end
+    done()
+    return i
+end
+narrowed(x::Int) = narrow((-x) % Int8, 0xffff, true, 1.5f0)
+@jsimport function path(t::Vector{Float64}, steps::Vector{Int64}, flags::Vector{Bool}, small::Vector{Float32}, label::String)::Nothing
+end
+function send(n::Int)
+    t = [i / 2 for i in 1:n]
+    path(t, collect(1:n), [isodd(i) for i in 1:n], Float32[i for i in 1:n], "påth " * string(n))
+    t[1:min(n, 1)] .= -1.0 # (what the page was given is a copy)
+    path(t, Int64[], Bool[], Float32[], "")
+    return nothing
+end
+# arrays and strings that the page returns
+@jsimport function samples(n::Int)::Vector{Float64}
+    return zeros(n)
+end
+@jsimport function counts(n::Int)::Vector{Int32}
+    return Int32[]
+end
+@jsimport function flags()::Vector{Bool}
+    return Bool[]
+end
+@jsimport function greeting(name::String)::String
+    return "hello " * name
+end
+function fetched(n::Int)
+    x = samples(n)
+    c = counts(n)
+    f = flags()
+    s = greeting("wörld")
+    return round(Int, 1000 * sum(x)) + 1_000_000 * sum(c) + 100_000_000 * count(f) + 1_000_000_000 * ncodeunits(s) + 10 * length(samples(0)) + length(c) * 10^12
+end
+const LIBRARY = [(send, (Int,)), (fetched, (Int,)), (steps, (Int,)), (narrowed, (Int,)), (total, (Ptr{Float64}, Int)), (sorted!, (Ptr{Float64}, Int)), (shout, (Ptr{UInt8},)), (even, (Int32,)), (remember, (Int,)), (checked, (Float64,))]
 end
 
 @testset "A library for a page" begin
@@ -9,11 +78,11 @@ end
     @test isfile(wasm) && isfile(joinpath(dir, "library.browser.mjs"))
     node = node_command()
     if node !== nothing
-        @test readchomp(ignorestatus(`$node $(joinpath(@__DIR__, "check_library.mjs")) $(joinpath(dir, "library.mjs"))`)) |> output -> endswith(output, "ok")
+        @test readchomp(ignorestatus(`$node $(joinpath(@__DIR__, "js", "check_library.mjs")) $(joinpath(dir, "library.mjs"))`)) |> output -> endswith(output, "ok")
         # the worker that is written with it, and the client of it that a page has (`check_worker.mjs`)
         worker = read(joinpath(dir, "library.worker.mjs"), String)
         @test occursin("\"total\": 2", worker) && occursin("\"shout\": 1", worker) && !occursin("__NAME__", worker) && !occursin("__EXPORTS__", worker)
-        @test readchomp(ignorestatus(`$node $(joinpath(@__DIR__, "check_worker.mjs")) $(joinpath(dir, "library.worker.mjs"))`)) |> output -> endswith(output, "ok")
+        @test readchomp(ignorestatus(`$node $(joinpath(@__DIR__, "js", "check_worker.mjs")) $(joinpath(dir, "library.worker.mjs"))`)) |> output -> endswith(output, "ok")
     end
     # in ordinary Julia the body of a function of `@jsimport` is run
     @test LibraryFunctions.steps(4) == 4 && LibraryFunctions.narrowed(1) == 0

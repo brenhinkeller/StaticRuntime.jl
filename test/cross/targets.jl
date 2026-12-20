@@ -1,6 +1,6 @@
 # Programs made for another system or architecture than the host's, and run here: they do what they do when made for the host. Every target that this machine can make and run is tried, and the targets that
 # cannot are skipped one by one, with the reason in the log (`support.jl` says what a target needs, and fetches what it can: see `host.jl`). The programs are those of `programs.jl`, which the matrix of CI makes for
-# every target of every kind of host (`matrix.jl`).
+# every target of every kind of host (`matrix/matrix.jl`).
 
 # (what a target of a system is, in the output of `file`)
 file_arch(arch) = arch == "x86_64" ? r"x86[-_]64" : r"arm64|aarch64"
@@ -19,11 +19,9 @@ file_arch(arch) = arch == "x86_64" ? r"x86[-_]64" : r"arm64|aarch64"
         push!(tried, triple)
         status = runs_here(triple) ? "" : "(not run)"
         @testset "$triple $status" begin
-            worthwhile_names = setdiff(CrossPrograms.QUICK, runs_here(triple) ? () : ("decompositions",))
-            worthwhile = [p for p in CrossPrograms.PROGRAMS if first(p) in worthwhile_names]
-            for (name, f) in worthwhile
-                @testset "$name" begin
-                    main = StaticRuntime.make_main(f)
+            for program in CrossPrograms.programs(; quick = true)
+                @testset "$(program.name)" begin
+                    main = StaticRuntime.make_main(program.run)
                     native = compile_executable(main, entry, mktempdir(), "native")
                     dir = mktempdir()
                     crossed = compile_executable(main, entry, dir, "exe"; target)

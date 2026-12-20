@@ -1,8 +1,8 @@
-# Runs the programs that `test/cross/build.jl` made, on the machine that they are for, and compares what they do with what the native programs did: `julia test/cross/check.jl <outdir>`.
+# Runs the programs that `test/cross/matrix/matrix.jl` made, on the machine that they are for, and compares what they do with what the native programs did: `julia test/cross/check.jl <outdir>`.
 # It needs only Julia (the standard library): no StaticRuntime. Exits with a status that is not 0 if a program does something else.
-# (`check_programs(dir; node)` is also used by `test/cross/run.jl`, which says in its summary which programs did not and what they did: `node` is the command that runs Node.js 24 or later, for the programs for WebAssembly.)
+# (`check_programs(dir; node)` is also used by `test/cross/matrix/run.jl`, which says in its summary which programs did not and what they did: `node` is the command that runs Node.js 24 or later, for the programs for WebAssembly.)
 
-# what a program does: what it prints to its standard output and to its standard error, and its exit status (also used by the tests, and by `test/cross/run.jl`)
+# what a program does: what it prints to its standard output and to its standard error, and its exit status (also used by the tests, and by `test/cross/matrix/run.jl`)
 function run_program(command::Cmd)
     out, err = tempname(), tempname()
     p = run(ignorestatus(pipeline(command; stdout = out, stderr = err)))

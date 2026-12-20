@@ -1,4 +1,4 @@
-// `node check_library.mjs path/to/library.mjs`: calls the functions of `library.jl`, and exits with a status of 1 where one does not do what it should
+// `node js/check_library.mjs path/to/library.mjs`: calls the functions of `library_tests.jl`, and exits with a status of 1 where one does not do what it should
 import { pathToFileURL } from 'node:url';
 const { load } = await import(pathToFileURL(process.argv[2]));
 const seen = [];

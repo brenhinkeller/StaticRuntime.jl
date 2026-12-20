@@ -1,5 +1,5 @@
-// `node check_worker.mjs path/to/library.worker.mjs`: the worker that `compile_shlib` writes for a library, and the client of it that a page has (`runtime/wasm/worker.mjs`), over the threads of Node,
-// which stand for a Web Worker (Node has none): calls the functions of `library.jl`, and exits with a status of 1 where one does not do what it should
+// `node js/check_worker.mjs path/to/library.worker.mjs`: the worker that `compile_shlib` writes for a library, and the client of it that a page has (`runtime/wasm/worker.mjs`), over the threads of Node,
+// which stand for a Web Worker (Node has none): calls the functions of `library_tests.jl`, and exits with a status of 1 where one does not do what it should
 import { Worker as Thread, isMainThread, parentPort, workerData } from 'node:worker_threads';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';

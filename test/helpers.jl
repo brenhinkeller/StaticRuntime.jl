@@ -139,7 +139,7 @@ program for each; a group that does not pass is compiled again case by case, so 
 """
 function check_cases(cases; broken = (), folded_ok = (), batch::Bool = true, chunk::Int = 24, kwargs...)
     named = [c isa Pair ? c : string(nameof(c)) => c for c in cases]
-    # (`STATIC_RUNTIME_SURVEY=<report.tsv>`: not the tests, a survey of what the cases do as programs for WebAssembly (see `test/cross/survey.jl`), which needs Node.js 24: `STATIC_RUNTIME_NODE`)
+    # (`STATIC_RUNTIME_SURVEY=<report.tsv>`: not the tests, a survey of what the cases do as programs for WebAssembly (see `bench/survey.jl`), which needs Node.js 24: `STATIC_RUNTIME_NODE`)
     if !isempty(get(ENV, "STATIC_RUNTIME_SURVEY", ""))
         frames = [string(f.file) for f in stacktrace() if occursin(r"test[/\\](core|packages)[/\\]", string(f.file))]
         file = isempty(frames) ? "?" : basename(first(frames))

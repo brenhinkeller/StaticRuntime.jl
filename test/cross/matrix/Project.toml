@@ -8,4 +8,4 @@ StaticRuntime = "d747b762-a330-4f6e-bc20-fedef305c130"
 
 [sources]
 StaticCompiler = {rev = "cosmopolitan", url = "https://github.com/tshort/StaticCompiler.jl.git"}
-StaticRuntime = {path = "../.."}
+StaticRuntime = {path = "../../.."}
