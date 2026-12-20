@@ -10,7 +10,8 @@
 # (the host's architecture, and WebAssembly), and else by the `llc` of an LLVM of the same version that has it (`STATIC_RUNTIME_CROSS_LLC`).
 # The linker is a toolchain of StaticCompiler: the `lld` that Julia has for Linux and WebAssembly, and the system's `clang` as the driver for macOS.
 #
-# The target is a triple (`target = "x86_64-apple-macosx11.0.0"`), or a `CrossTarget` made by `cross_target`, which also says how the code is made and linked: it has StaticCompiler's `StaticTarget`, with a `Retarget`
+# The target is a triple (`target = "x86_64-apple-macosx11.0.0"`), or a `CrossTarget` made by `cross_target`, 
+# which also says how the code is made and linked: it has StaticCompiler's `StaticTarget`, with a `Retarget`
 # (the triple, the CPU and the features of the target, and the `llc` where Julia's LLVM has not its code generator) and the toolchain that links it.
 # A target that is the architecture and the system of the host is the host's (`HostTarget`).
 #
@@ -26,11 +27,21 @@
 """
     cross_target(triple; cpu = "generic", features = "", llc = nothing, cc = nothing, cflags = ``, sysroot = nothing)
 
-A `CrossTarget` (a retargeted `StaticTarget` of StaticCompiler, with the toolchain that links it, and the system and the architecture that the methods that differ between targets choose by) for [`compile_executable`](@ref) (`target = cross_target("x86_64-apple-macosx11.0.0")`, or just the triple). The machine code is made by Julia's LLVM if it has the code generator for the
-triple (the host's architecture and WebAssembly); else by `llc`, which has to be the one of an LLVM of the version that Julia has, with the code generator for it. If it is not given, the
-one in the environment variable `STATIC_RUNTIME_CROSS_LLC`, and the one next to the `clang` in `STATIC_RUNTIME_CROSS_CLANG`, are tried. `cc` is the `clang` that links a program for macOS (the one of `Clang_jll`, or the system's, by default), and
-`cflags` are added to its command; `sysroot` is the root of the system's headers and libraries (for macOS, the SDK of `xcrun` is the default; for Linux, `sysroot = :glibc` is the glibc of the platform that
-`StaticCompiler.glibc_sysroot` fetches, with `using Glibc_jll, Pkg`).
+A `CrossTarget` (a retargeted `StaticTarget` of StaticCompiler, with the toolchain that links it, 
+and the system and the architecture that the methods that differ between targets choose by) 
+for [`compile_executable`](@ref) (e.g., `target = cross_target("x86_64-apple-macosx11.0.0")`, or just the triple). 
+
+The machine code is made by Julia's LLVM if it has the code generator for the triple (the host's architecture and WebAssembly); 
+else by `llc`, which must be of a version compatible with Julia's LLVM (same major LLVM version).
+If `llc` is not given, the one in the environment variable `STATIC_RUNTIME_CROSS_LLC`, 
+and the one next to the `clang` in `STATIC_RUNTIME_CROSS_CLANG`, are tried. 
+
+`cc` is the `clang` that links a binary if not using `llc` (the one of `Clang_jll`, or the system's, by default), 
+and `cflags` are added to its command.
+
+The `sysroot` specifies the root of the system's headers and libraries:
+for macOS, the SDK of `xcrun` is the default; 
+for Linux, the default (`sysroot = :glibc`) uses the glibc of the platform that `StaticCompiler.glibc_sysroot` fetches, from `Glibc_jll`.
 """
 function cross_target(triple::AbstractString; cpu::AbstractString = "generic", features::AbstractString = "", llc = nothing, cc = nothing, cflags::Cmd = ``, sysroot = nothing)
     triple = String(triple)
@@ -416,14 +427,25 @@ end
     cosmopolitan_targets(; cosmocc = nothing, archs = ("x86_64", "aarch64"), llc = Dict(), flags = ``) -> Vector{Target}
     cosmopolitan_target(arch; cosmocc = nothing, llc = Dict(), flags = ``) -> Target
 
-The targets of an executable that runs on Linux, macOS, Windows and the BSDs, one for each of the architectures `archs` (a file that is a program for all of them: an "actually portable executable"), for [`compile_executable`](@ref):
-`target = cosmopolitan_targets()`, or `target = :cosmopolitan`. The program is made once for each architecture, and linked with the C library of [cosmopolitan](https://justine.lol/cosmopolitan/) by the tools of a `cosmocc`
-distribution: `cosmocc` is its directory, by default the one that [`StaticCompiler.cosmocc_dir`](@ref) finds (`COSMOCC`, or `cosmocc` on the `PATH`, or the part of it that is a lazy artifact that is downloaded when it is first needed).
-`flags` are flags of `cosmocc` of which what matters to a program that Julia's compiler makes is used (``flags = `-mtiny -s` `` makes a program about half the size): see [`StaticCompiler.cosmocc_flags`](@ref). Where Julia's LLVM has not the code generator for an architecture (the one that is not the host's), `llc` is the `llc` of the same version of LLVM that has it, as
-`llc = Dict("x86_64" => `/path/to/llc`)` (or the environment variable `STATIC_RUNTIME_CROSS_LLC`, as for [`cross_target`](@ref)).
+The targets of a cross-platform Cosmopolitan executable ("actually portable executable") 
+that may run on Linux, macOS, Windows and the BSDs; 
+one target for each of the architectures `archs`, for [`compile_executable`](@ref), 
+when requrested by `target = cosmopolitan_targets()`, or `target = :cosmopolitan`. 
 
-Each is a target of its own (Linux, with the C library of cosmopolitan), and a vector of them, or one, given as `target`, makes the executable of the architectures that it has: `cosmopolitan_target("aarch64")` is an executable for AArch64 alone.
-The file is run by the shell where the system would not run it itself (`sh program.com`; `./program.com` from a shell). A library is not made: cosmopolitan has no shared libraries.
+The binary is compiled once for each architecture, 
+and linked with the C library of [cosmopolitan](https://justine.lol/cosmopolitan/) by the tools of a `cosmocc` distribution.
+
+The `cosmocc` keyword argument specifies the path to the cosmocc directory, 
+by default the one that `StaticCompiler.cosmocc_dir` finds 
+(`COSMOCC`, or `cosmocc` on the `PATH`, or else a LazyArtifact).
+
+The optional `flags` are flags of `cosmocc`, parsed by `StaticCompiler.cosmocc_flags` and applied where relevant
+(for example, ``flags = `-mtiny -s` `` makes a program about half the size).
+
+Where Julia's LLVM does not have a code generator for a (non-host) architecture, 
+`llc` should be used to provide an `llc` of a compatible LLVM version, 
+as `llc = Dict("x86_64" => `/path/to/llc`)`, or via environment variable `STATIC_RUNTIME_CROSS_LLC` (as for [`cross_target`](@ref)).
+This `llc` must be of the same major LLVM version as Julia's LLVM.
 """
 function cosmopolitan_targets(; cosmocc = nothing, archs = StaticCompiler.COSMOPOLITAN_ARCHS, llc = Dict(), flags = ``)
     toolchain = StaticCompiler.CosmopolitanToolchain(StaticCompiler.cosmocc_dir(cosmocc); flags)
