@@ -98,6 +98,11 @@ function Base.unsafe_write(io::LibcStream, p::Ptr{UInt8}, n::UInt)
     return written
 end
 
+# `Core.stdout` and `Core.stderr`, the streams that Julia has before it has any, which packages use as the default of what they print (`Krylov.kstdout`): they write by `jl_uv_puts`, a function of
+# the runtime of Julia. In a program they are the standard output and the standard error.
+@override Base.unsafe_write(::Core.CoreSTDOUT, p::Ptr{UInt8}, n::UInt) = unsafe_write(STDOUT, p, n)
+@override Base.unsafe_write(::Core.CoreSTDERR, p::Ptr{UInt8}, n::UInt) = unsafe_write(STDERR, p, n)
+
 function Base.write(io::LibcStream, x::UInt8)
     status = @symbolcall fputc(Int32(x)::Int32, filepointer(io)::Ptr{FILE})::Int32
     status < 0 && write_error()

@@ -285,6 +285,7 @@ Base.@kwdef mutable struct DispatchState
     registered_used::Bool = false                                     # this pass made one
     used_in::Set{Any} = Set{Any}()                                    # (compilation) the methods whose code made one
     registered_calls::Dict{Tuple{Any,Vector{Any}},Int} = Dict{Tuple{Any,Vector{Any}},Int}() # (for the message)
+    decisions::Dict{Tuple{Any,Int},Tuple{Symbol,Any,Int,Int}} = Dict{Tuple{Any,Int},Tuple{Symbol,Any,Int,Int}}() # (for the message of `UnsupportedCodeError`) how each call on an `Any` was made over types in this pass: see `note_decision!`
     unions::Dict{Any,Any} = Dict{Any,Any}()                           # `registered_union` of each type, for this pass
     signatures::Dict{Tuple{UInt,Any,Int},Union{Nothing,Vector{Any}}} = Dict{Tuple{UInt,Any,Int},Union{Nothing,Vector{Any}}}() # method signatures of a function
     census::Vector{Any} = Any[]                                       # (trace `dispatch`) the calls made over the registered types in this pass, with where their values come from
@@ -292,7 +293,7 @@ Base.@kwdef mutable struct DispatchState
     flow_calls::Dict{Any,Vector{Any}} = Dict{Any,Vector{Any}}()       # (`STATIC_RUNTIME_FLOW`) (method instance, argument) => the types that the calls of the method give it
     flow_passes::Dict{Any,Set{Any}} = Dict{Any,Set{Any}}()            # (method instance, argument) => the (method instance, argument)s that pass theirs on to it
 end
-begin_pass!(d::DispatchState) = (d.registered_used = false; empty!(d.unions); empty!(d.census); empty!(d.cases); empty!(d.flow_calls); empty!(d.flow_passes); d)
+begin_pass!(d::DispatchState) = (d.registered_used = false; empty!(d.decisions); empty!(d.unions); empty!(d.census); empty!(d.cases); empty!(d.flow_calls); empty!(d.flow_passes); d)
 
 ## The compilation
 

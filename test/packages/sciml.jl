@@ -112,6 +112,18 @@ sc_ensemble_problem() = EnsembleProblem(ODEProblem(sc_decay!, [1.0, 1.0], (0.0, 
         ]; batch = false)
     end
 
+    # the pass over the residuals of a polyalgorithm that a program makes (`ext/StaticRuntimeNonlinearSolveBaseExt.jl`) finds what `findmin_resids` finds: ties, a first that is `NaN`, `nothing` and a later `NaN`
+    @testset "The best of the residuals of a polyalgorithm" begin
+        scan = Base.get_extension(StaticRuntime, :StaticRuntimeNonlinearSolveBaseExt).scan_residuals
+        prob = NonlinearProblem(sc_nl, [1.0, 1.0], [2.0, 3.0])
+        lsq = NonlinearLeastSquaresProblem(NonlinearFunction((u, p) -> u .- p), [1.0, 1.0], [2.0, 3.0])
+        for p in (prob, lsq), residuals in Any[(nothing, [3.0, 4.0], [1.0, 2.0], nothing), ([3.0, 4.0], [1.0, 2.0], [1.0, 2.0]), ([NaN, 1.0], [2.0, 1.0], [0.5, 1.0]),
+                                               (nothing, [NaN], [2.0], [NaN, 1.0]), ([1.0], nothing, nothing), (nothing, nothing, [5.0, 1.0]), ([2.0, 2.0], [1.0, 1.0], nothing, [0.1, 0.1]), ([Inf], [Inf])]
+            norm_fn = p isa NonlinearLeastSquaresProblem ? Base.Fix2(norm, 2) : Base.Fix2(norm, Inf)
+            @test isequal(scan(norm_fn, residuals, 1, Inf, 0), NonlinearSolve.NonlinearSolveBase.findmin_resids(p, residuals))
+        end
+    end
+
     @testset "Nonlinear and linear problems" begin
         check_cases([
             "NonlinearProblem, scalar"   => () -> (sol = solve(NonlinearProblem(sc_nl, 1.0 + opaque(0.0), 2.0), NewtonRaphson()); println(round(sol.u; digits = 8)); 0),
@@ -131,6 +143,6 @@ sc_ensemble_problem() = EnsembleProblem(ODEProblem(sc_decay!, [1.0, 1.0], (0.0, 
             "NonlinearProblem, LevenbergMarquardt"   => () -> (sol = solve(NonlinearProblem(sc_nl, [1.0, opaque(1.0)], [2.0, 3.0]), LevenbergMarquardt()); println(round.(sol.u; digits = 8)); 0),
             "NonlinearProblem, default algorithm"    => () -> (sol = solve(NonlinearProblem(sc_nl, [1.0, opaque(1.0)], [2.0, 3.0])); println(round.(sol.u; digits = 8)); 0),
             "LinearProblem, GMRES"                   => () -> (A = [4.0 1.0; 1.0 3.0 + opaque(0.0)]; sol = solve(LinearProblem(A, [1.0, 2.0]), KrylovJL_GMRES()); println(round.(sol.u; digits = 6)); 0),
-        ]; batch = false, broken = ("NonlinearProblem, LevenbergMarquardt", "LinearProblem, GMRES"))
+        ]; batch = false, broken = ("NonlinearProblem, LevenbergMarquardt",))
     end
 end

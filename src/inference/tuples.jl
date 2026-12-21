@@ -96,6 +96,64 @@ function CC.abstract_call_known(interp::OverridesInterpreter, f::typeof(Core.app
     return julia_call(interp, f, arginfo, si, vtypes, sv, max_methods)
 end
 
+## A `Val` of a symbol that is one of a few
+
+# `Val(mode)` where `mode` is a `Symbol` that code picks from a few constants (`mode = ifelse(a, :normal_form, :least_squares)`,
+# or `:simple` in one branch and `:minimum_norm` in another: the way that NonlinearSolveBase picks the formulation of a
+# descent) is a `Val` of what the program finds when it runs. Inference merges the constants into `Symbol`, and `Val{_A} where _A`
+# is no type that a value has. The symbols are what the code of the caller can give the variable, if it is
+# only given constants (and `ifelse` of constants): the call is inferred as `split_val`, split over them.
+Base.@constprop :aggressive split_val(::Val{C}, x::Symbol) where {C} = split_val(x, C...)
+Base.@constprop :aggressive split_val(x::Symbol, c::Symbol) = Val(c)
+Base.@constprop :aggressive split_val(x::Symbol, c::Symbol, rest::Symbol...) = x === c ? Val(c) : split_val(x, rest...)
+
+# the symbols that the value of `x` (in the code of `sv`) is one of, or `nothing` if it can be anything else
+function symbol_choices(@nospecialize(sv), @nospecialize(x), depth::Int = 0)
+    depth > 40 && return nothing
+    x isa QuoteNode && return x.value isa Symbol ? Symbol[x.value] : nothing
+    x isa Symbol && return Symbol[x]
+    code = code_statements(sv)
+    code === nothing && return nothing
+    if x isa Core.SlotNumber
+        sv isa CC.InferenceState && x.id <= sv.src.nargs && return nothing
+        found = Symbol[]
+        any = false
+        for st in code
+            st isa Expr && st.head === :(=) && st.args[1] == x || continue
+            any = true
+            c = symbol_choices(sv, st.args[2], depth + 1)
+            c === nothing && return nothing
+            union!(found, c)
+        end
+        return any ? found : nothing
+    elseif x isa Core.SSAValue
+        st = x.id <= length(code) ? code[x.id] : nothing
+        return st === nothing ? nothing : symbol_choices(sv, st, depth + 1)
+    elseif x isa Expr && x.head === :call && length(x.args) == 4 && ifelse_function(code, x.args[1])
+        a = symbol_choices(sv, x.args[3], depth + 1)
+        b = symbol_choices(sv, x.args[4], depth + 1)
+        return a === nothing || b === nothing ? nothing : union(a, b)
+    end
+    return nothing
+end
+
+# whether `g` (in a call) is `ifelse`: the function itself, a global of that name, or a statement that is one
+ifelse_function(code, @nospecialize(g)) = g === Core.ifelse || (g isa GlobalRef && g.name === :ifelse) ||
+    (g isa Core.SSAValue && g.id <= length(code) && ifelse_function(code, code[g.id]))
+
+function CC.abstract_call_known(interp::OverridesInterpreter, f::Type{Val}, arginfo::CC.ArgInfo, si::CC.StmtInfo,
+                                vtypes::VTypes, sv::CC.AbsIntState, max_methods::Int = CC.get_max_methods(interp, f, sv))
+    argtypes = arginfo.argtypes
+    if length(argtypes) == 2 && argtypes[2] === Symbol && arginfo.fargs !== nothing && length(arginfo.fargs) == 2
+        choices = symbol_choices(sv, arginfo.fargs[2])
+        if choices !== nothing && 2 <= length(choices) <= 16
+            T = Union{[Val{c} for c in choices]...}
+            return redirect(interp, split_val, Any[Val(Tuple(choices))], 2, arginfo, si, vtypes, sv; then = result_of_type, with = T)
+        end
+    end
+    return julia_call(interp, f, arginfo, si, vtypes, sv, max_methods)
+end
+
 ## Tuples of a few kinds
 
 # A tuple with an element of a few types (`Tuple{Union{A,B},C}`, the pair of what two observables hold) is not a type

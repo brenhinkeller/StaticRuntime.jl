@@ -361,11 +361,13 @@ struct UnsupportedCodeError <: Exception
     globals::Vector{String}                      # the global variables that are not `const` that the code uses (a likely cause of types that are not known)
     sites::Vector{Pair{String,Vector{DynamicSite}}} # runtime function => the places in the Julia code that call it (source lines and the way there from the entry point)
     objects::Vector{String}                      # what the objects of those addresses are, and why each is not in the binary (`describe_unresolved`)
+    calls::Vector{String}                        # how the calls on values of the type `Any` were made over types in the last pass of the compilation (not all of them: those that were not split, or split over the registered types alone)
 end
 
-UnsupportedCodeError(dynamic, pointers) = UnsupportedCodeError(dynamic, pointers, String[], Pair{String,Vector{DynamicSite}}[], String[])
-UnsupportedCodeError(dynamic, pointers, globals) = UnsupportedCodeError(dynamic, pointers, globals, Pair{String,Vector{DynamicSite}}[], String[])
-UnsupportedCodeError(dynamic, pointers, globals, sites) = UnsupportedCodeError(dynamic, pointers, globals, sites, String[])
+UnsupportedCodeError(dynamic, pointers) = UnsupportedCodeError(dynamic, pointers, String[], Pair{String,Vector{DynamicSite}}[], String[], String[])
+UnsupportedCodeError(dynamic, pointers, globals) = UnsupportedCodeError(dynamic, pointers, globals, Pair{String,Vector{DynamicSite}}[], String[], String[])
+UnsupportedCodeError(dynamic, pointers, globals, sites) = UnsupportedCodeError(dynamic, pointers, globals, sites, String[], String[])
+UnsupportedCodeError(dynamic, pointers, globals, sites, objects) = UnsupportedCodeError(dynamic, pointers, globals, sites, objects, String[])
 
 # (for the message: the object that each address is in, its type, and why the embedder could not copy it, which it said
 # when it tried: `failures`, by the address of the object)
@@ -595,6 +597,13 @@ function Base.showerror(io::IO, e::UnsupportedCodeError)
     end
     print(io, "\n\nPass `strict = false` to compile it anyway: calls that need the runtime will then abort the program if they are reached, and the addresses will crash it.")
     print(io, " Use `allow = (\"function_name\", ...)` to allow specific runtime functions only.")
+    if !isempty(e.calls) && !isempty(e.dynamic)
+        print(io, "\n\nCalls on a value of the type `Any` that were not split over the types that it can have, or only over the registered types (`add_dispatch_candidates!`):")
+        for text in first(e.calls, 6)
+            print(io, "\n  ", text)
+        end
+        length(e.calls) > 6 && print(io, "\n  ... and ", length(e.calls) - 6, " more")
+    end
     if !isempty(e.sites)
         print(io, "\n\nWhere in the code (the first places for each; `<unknown type>` is an argument that the compiler did not know the type of):")
         for (name, list) in e.sites

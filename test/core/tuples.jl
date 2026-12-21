@@ -171,6 +171,35 @@ flag_value(::FlagOnly{A}) where {A} = A
     ])
 end
 
+# `Val(mode)` where `mode` is a `Symbol` that the code picks from a few constants (a variable assigned them, or `ifelse` of two): the call is made over the symbols that it can be assigned
+# (a `Symbol` that a function returns is not: what the code of the caller has is the call). The cases that the `Val` is then made of are the cases of what it is given to
+val_mode_of(::Val{:big}) = 1
+val_mode_of(::Val{:wide}) = 2
+val_mode_of(::Val{:narrow}) = 3
+val_mode_of(::Val{:even}) = 4
+val_mode_of(::Val{:odd}) = 5
+val_mode_of(::Val{:none}) = 6
+function val_made(n)
+    mode = if n > 10
+        :big
+    elseif n > 5
+        ifelse(n > 7, :wide, :narrow)
+    elseif n > 0
+        ifelse(iseven(n), :even, :odd)
+    else
+        :none
+    end
+    return val_mode_of(Val(mode))
+end
+struct ValMode{M}; mode::M; end
+val_two(n) = ValMode(Val(ifelse(n > 3, :wide, :narrow)))
+@testset "A Val of a Symbol that is one of a few" begin
+    check_cases([
+        "a variable of constants" => () -> (println(sum(n -> val_made(Int(opaque(n))), (12, 8, 6, 4, 3, 0))); 0),
+        "ifelse of two, in a field" => () -> (println(val_mode_of(val_two(Int(opaque(5))).mode)); 0),
+    ])
+end
+
 # A `zip` of a `Vector` of an abstract type that the program makes more than three types of: Julia merges the types of the elements
 # into the abstract type, and the tuple that `zip` makes of them is one of the types that the program makes
 abstract type ZipShape end

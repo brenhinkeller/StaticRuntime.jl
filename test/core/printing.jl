@@ -54,6 +54,7 @@ end
         "io = stdout default"   => () -> (f(io = stdout) = println(io, opaque(7)); f(); 0),
         "flush"                 => () -> (println("a"); flush(stdout); flush(stderr); 0),
         "IOContext of stdout"   => () -> (println(IOContext(stdout, :compact => true), opaque(8)); 0),
+        "Core.stdout, Core.stderr" => () -> (println(Core.stdout, "core ", opaque(9)); print(Core.stderr, "core err ", opaque(10), "\n"); 0),
     ])
 end
 

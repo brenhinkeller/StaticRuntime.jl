@@ -176,7 +176,10 @@ function check_cases(cases; broken = (), folded_ok = (), batch::Bool = true, chu
     for (i, (name, f)) in enumerate(named)
         @testset "$name" begin
             if isbroken[i]
-                @test_broken static_status(f; kwargs...)[1] == :ok
+                # (compiled as the cases that are not broken are, with the check of what the program computes when it runs (`TEST_FOLDED`), which compiles it apart from the process that compiles it:
+                # a program that works only where the objects that it refers to are in the process that made it is not one that works)
+                found = Vector{Union{Missing,Bool}}(missing, 1)
+                @test_broken StaticRuntime.static_status_batch(Function[f]; (check_folded() ? (; inputs = found) : (;))..., kwargs...)[1][1] == :ok
             else
                 status, detail = statuses[i]
                 @test (status, first(replace(string(detail), '\n' => ' '), DETAIL_CHARS)) == (:ok, "")

@@ -152,6 +152,14 @@ limited_by_recursion(sv) = sv isa CC.InferenceState && !isempty(sv.pclimitations
 # The arguments of a call with the abstract types made unions, and the `Tuple` of their types (that of the function
 # comes first, and is not changed), or `nothing` if there is none to change; and whether one of them was made of the
 # registered types
+# What a call on a value of the type `Any` was made over in this pass, kept for the message that says why a program needs the runtime (`unsplit_calls`): a call that is
+# left to the runtime is the one that the message asks about, and how the others were split is what says why it was not. `how` is `:split` (over `n` types, the registered ones
+# and those that the program makes), `:registered` (over the `n` registered types alone, as `fit` types fit, more than the limit) or `:none` (not split: `fit` is how many fit)
+function note_decision!(c::Compilation, arginfo::CC.ArgInfo, i::Int, how::Symbol, @nospecialize(T), n::Int, fit::Int = n)
+    c.dispatch.decisions[(CC.widenconst(arginfo.argtypes[1]), i - 1)] = (how, T, n, fit)
+    return nothing
+end
+
 function close_abstract_arguments(c::Compilation, interp, arginfo::CC.ArgInfo, max_methods::Int, @nospecialize(sv) = nothing)
     argtypes = copy(arginfo.argtypes)
     changed = false
@@ -208,7 +216,12 @@ function close_abstract_arguments(c::Compilation, interp, arginfo::CC.ArgInfo, m
             limited_by_recursion(sv) && continue
             reads_universe(c, T, isshow) && depends!(c, sv, (:universe,)) # (see passes.jl)
             u = registered_union(c, T, isshow)
-            u === nothing && continue
+            if u === nothing
+                # (a type that is not abstract is not split: only those that are one are said)
+                (T === Any || T isa Type && !(T <: Type) && isabstracttype(Base.unwrap_unionall(T))) && # (as `registered_union_` asks: `isabstracttype` of a `Type{...}` is deprecated)
+                    note_decision!(c, arginfo, i, :none, T, length(isshow ? c.registered.show : c.registered.dispatch), 0)
+                continue
+            end
             if u === Union{} # (no object of the type: the call is not made, until the program is found to make one: another pass, as for the types of the universe)
                 note_dispatch_used!(c, sv)
                 argtypes[i] = Union{}
@@ -224,11 +237,18 @@ function close_abstract_arguments(c::Compilation, interp, arginfo::CC.ArgInfo, m
             u = with_methods(c, interp, arginfo, i, u, max_methods)
             if Base.unionlen(u) > c.settings.split_limit
                 # (too many with the types that the program makes: the registered ones only, as without them)
+                n = Base.unionlen(u)
                 u = registered_union(c, T, isshow; universe = false)
-                u === nothing && continue
+                if u === nothing
+                    note_decision!(c, arginfo, i, :none, T, length(isshow ? c.registered.show : c.registered.dispatch), n)
+                    continue
+                end
                 u = without_pruned(c, arginfo, u)
                 u === nothing && continue
                 u = with_methods(c, interp, arginfo, i, u, max_methods)
+                note_decision!(c, arginfo, i, :registered, T, Base.unionlen(u), n)
+            else
+                note_decision!(c, arginfo, i, :split, T, Base.unionlen(u))
             end
         else
             u = with_methods(c, interp, arginfo, i, u, max_methods)
@@ -744,4 +764,24 @@ function CC.abstract_call_known(interp::OverridesInterpreter, f::typeof(host_tex
         end
     end
     return julia_call(interp, f, arginfo, si, vtypes, sv, max_methods)
+end
+
+
+# The calls on an `Any` of the last compilation that were not split over the types that they can have (`note_decision!`), for the message of an `UnsupportedCodeError`: those that
+# were left as they were, and those that were split over the registered types alone (what is not among them is an error when the program runs)
+function unsplit_calls()
+    c = LAST_COMPILATION[]
+    c === nothing && return String[]
+    limit = c.settings.split_limit
+    lines = Tuple{Int,String}[]
+    for ((f, i), (how, T, n, fit)) in c.dispatch.decisions
+        how === :split && continue
+        what = string("argument ", i, " of a call of `", f, "`: ")
+        if how === :registered
+            push!(lines, (0, string(what, "split over the ", n, " registered types only (", fit, " types fit with the ones that the program makes, more than the limit of ", limit, "): another type is an error when the program runs")))
+        else
+            push!(lines, (1, string(what, "not split (a `", T, "`: ", fit > limit ? string(fit, " types fit, more than the limit of ", limit, ", and ") : "", n == 0 ? "no types are registered" : string(n, " are registered"), ")")))
+        end
+    end
+    return String[l for (_, l) in sort!(lines)]
 end

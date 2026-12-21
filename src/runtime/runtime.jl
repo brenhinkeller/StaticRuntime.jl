@@ -193,7 +193,7 @@ function link_runtime_resolving!(mod::LLVM.Module; system::System = host_system(
         addresses = UInt[]
         pointers = unresolved_pointer_uses(mod; addresses)
         isempty(dynamic) && isempty(pointers) || throw(UnsupportedCodeError(dynamic, pointers, isempty(dynamic) ? String[] : nonconst_globals(mod), dynamic_call_sites(mod, dynamic),
-                                                                            describe_unresolved(e.failures, addresses)))
+                                                                            describe_unresolved(e.failures, addresses), parentmodule(@__MODULE__).unsplit_calls()))
     end
     say_dangling_pointers(e)
     strip && LLVM.strip_debuginfo!(mod) # (what refusing the code needed it for is done: see `StaticRuntime.jl`)
