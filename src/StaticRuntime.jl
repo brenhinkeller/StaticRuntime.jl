@@ -29,8 +29,8 @@ include("method_table.jl")   # our method table, `@override`, and the parameters
 include("llvm.jl")           # the type tags of the objects that a program allocates, and the LLVM pipeline of our compilations: vectorizers, tags
 
 # The overrides of Base that make what it does compile, by what they are for
-include("overrides/strings.jl")    # building strings, CRC32c, `LazyString`, properties of characters
-include("overrides/graphemes.jl")   # grapheme breaks (`graphemes`, `titlecase`), tabulated from utf8proc
+include("overrides/strings.jl")    # building strings, CRC32c, `LazyString`
+include("overrides/unicode.jl")     # Unicode without utf8proc: the properties of characters, grapheme breaks and normalization, from tables made from it
 include("overrides/collections.jl") # vector literals, tuples, `prod`, `splice!`, `unsafe_wrap`, `Dict` of pairs
 include("overrides/system.jl")     # time, `sleep`, locks, `exit` and `atexit`, libraries
 include("overrides/io.jl")         # streams of libc, files, and `IOContext`
