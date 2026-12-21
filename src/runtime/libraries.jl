@@ -351,15 +351,27 @@ function library_table_ir(plan::LibraryPlan, libraries::Symbol)
         push!(words, "i64 $(lib - 1)", "i64 ptrtoint (ptr @lib.name$j to i64)")
     end
     if any(plan.lbt)
-        # (the libraries that libblastrampoline forwards to, as `blas_setup` has them: its path, how many, and for each its
-        # path and suffix, or 0)
+        # (the libraries that libblastrampoline forwards to, as `blas_setup` has them: its path and its name in `lib` (for a bundle, see below), how many, and for each its
+        # path, its name in `lib` and suffix, or 0)
         LA = linear_algebra()
         lbt, libs = LA === nothing ? ("", Tuple{String,String}[]) : blas_setup(LA)
+        # (with `libraries = :bundle` the libraries are loaded from the folder `lib` next to the program, and what they are linked to is what is there: the libblastrampoline that they call is the one in `lib`,
+        # not the one that it was at when compiling, which is another library for the system, and which is told what BLAS is, would not be the one that they call. So the one in `lib` is told: the program
+        # looks there first, as `open_library` does for the libraries)
+        # (the name of the file in `lib` is that of the file that the path is, which `bundle_libraries` copies: not of a link to it, as `libopenblas64_.dylib` is)
+        bundled(path) = libraries === :bundle && !isempty(path) && isfile(path) && !system_library(path) ? basename(realpath(path)) : ""
+        function name_entry(tag, path)
+            base = bundled(path)
+            isempty(base) && return "i64 0"
+            print(io, llvm_cstring(tag, base))
+            return "i64 ptrtoint (ptr @$tag to i64)"
+        end
         print(io, llvm_cstring("lib.lbtpath", lbt))
-        entries = String["i64 ptrtoint (ptr @lib.lbtpath to i64)", "i64 $(length(libs))"]
+        entries = String["i64 ptrtoint (ptr @lib.lbtpath to i64)", name_entry("lib.lbtbase", lbt), "i64 $(length(libs))"]
         for (j, (path, suffix)) in enumerate(libs)
             print(io, llvm_cstring("lib.lbtlib$j", path))
             push!(entries, "i64 ptrtoint (ptr @lib.lbtlib$j to i64)")
+            push!(entries, name_entry("lib.lbtlibbase$j", path))
             if isempty(suffix)
                 push!(entries, "i64 0")
             else

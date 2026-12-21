@@ -186,23 +186,37 @@ end
       ret i32 %r
     }""", "fwd"), Int32, Tuple{UInt,UInt,UInt}, f, lib, suffix)
 
+# The path to open for a library that is in the folder `lib` next to the program, if it is there (`name`, not 0), and else the path that it had when compiling
+@noinline function bundled_or(path::UInt, name::UInt)
+    name == 0 && return path
+    directory = program_directory()
+    directory == 1 && return path
+    p = bundled_path(directory, name)
+    h = UInt(@symbolcall dlopen(Ptr{UInt8}(p)::Ptr{UInt8}, RTLD_NOW::Int32)::Ptr{Cvoid})
+    h == 0 || return UInt(p)
+    free(Ptr{UInt8}(p))
+    return path
+end
+
 # Tell libblastrampoline, which a library that was loaded is linked to, where the BLAS and LAPACK of the program are:
 # the libraries that it was forwarding to when compiling, in the order that they were loaded in, as Julia does when it
-# starts. `block` is { path of libblastrampoline, number of libraries, (path, suffix or 0)... }.
+# starts. `block` is { path of libblastrampoline, its name in `lib` or 0, number of libraries, (path, name in `lib` or 0, suffix or 0)... }.
+# (With `libraries = :bundle` it is the libblastrampoline that is in `lib` that the libraries are linked to, and so that one is told, and to forward to the OpenBLAS that is in `lib`.)
 @noinline function forward_blas(block::UInt)
     sset(S_LBT, UInt(1))
-    h = UInt(@symbolcall dlopen(Ptr{UInt8}(ld(block, 0))::Ptr{UInt8}, RTLD_NOW::Int32)::Ptr{Cvoid})
+    lbt = bundled_or(ld(block, 0), ld(block, 1))
+    h = UInt(@symbolcall dlopen(Ptr{UInt8}(lbt)::Ptr{UInt8}, RTLD_NOW::Int32)::Ptr{Cvoid})
     if h == 0
         what = c"cannot open"
-        GC.@preserve what fail(UInt(pointer(what)), ld(block, 0))
+        GC.@preserve what fail(UInt(pointer(what)), lbt)
     end
     name = c"lbt_forward"
     f = GC.@preserve name UInt(@symbolcall dlsym(Ptr{UInt8}(h)::Ptr{UInt8}, pointer(name)::Ptr{UInt8})::Ptr{Cvoid})
     f == 0 && return
-    n = ld(block, 1) % Int
+    n = ld(block, 2) % Int
     i = 0
     while i < n
-        call_forward(f, ld(block, 2 + 2i), ld(block, 3 + 2i))
+        call_forward(f, bundled_or(ld(block, 3 + 3i), ld(block, 4 + 3i)), ld(block, 5 + 3i))
         i += 1
     end
     return

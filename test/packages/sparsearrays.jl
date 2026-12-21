@@ -51,6 +51,19 @@
     end
 end
 
+# `libraries = :bundle`: the program has the libraries that it calls in `lib` next to it, and what is told to libblastrampoline, which UMFPACK and CHOLMOD call for BLAS, has to be the one that they are linked to,
+# which is the one in `lib`: when it was the one that the program was compiled with, the one that they call had been told nothing, and the program jumped to an address of 0 at the first BLAS call
+@testset "SparseArrays with libraries = :bundle" begin
+    check_cases([
+        "lu"                       => () -> (A = sparse([4.0 1; 2 3.0]); r6(sum(lu(A) \ [1.0, 2.0]))),
+        "\\ of a matrix that is not symmetric" => () -> (A = sparse([4.0 1 0; 2 3.0 1; 0 1 5.0]); r6(sum(A \ [1.0, 2.0, 3.0]))),
+        "cholesky"                 => () -> (A = sparse([4.0 1; 1 3.0]); r6(sum(cholesky(Symmetric(A)) \ [1.0, 2.0]))),
+        "ldlt"                     => () -> (A = sparse([4.0 1; 1 3.0]); r6(sum(ldlt(Symmetric(A)) \ [1.0, 2.0]))),
+        "complex"                  => () -> (A = sparse([4.0 + 1im 1; 2 3.0]); r6(real(sum(lu(A) \ [1.0 + 0im, 2])))),
+        "BLAS and sparse"          => () -> (A = sparse([4.0 1; 2 3.0]); B = [1.0 2; 3 4]; r6(sum(lu(A) \ [1.0, 2.0]) + sum(B * B))),
+    ]; libraries = :bundle)
+end
+
 using PureKLU # (the extension of StaticRuntime for it makes the sparse factorizations of `libraries = :replace`)
 # `libraries = :replace`: the LU factorization of a sparse matrix is PureKLU's (`ext/StaticRuntimePureKLUExt.jl`), where UMFPACK is a library that a program for WebAssembly cannot load. The answers are those of Julia's to the last digits
 # that `r6` keeps, and the factors of a matrix by the LU, which are KLU's, are not compared. (A matrix that is symmetric is factored by CHOLMOD's Cholesky and LDLᵀ, which are written in Julia too, with the order of PureKLU's AMD.)
