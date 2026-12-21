@@ -70,6 +70,19 @@ end
     end
 end
 
+# A call with no arguments is replaced too (`dsfmt_get_min_array_size()`): when what the replacement gives is not a constant that takes the call's place, the call that is left in the code is the original, which
+# the target does not have (with `--code-coverage`, the replacement is never one that Julia can see no effects of, so this is what CI sees)
+zero_argument_original() = error("the library that is not there")
+zero_argument_replacement() = Base.inferencebarrier(7)
+@testset "A replacement of a call with no arguments" begin
+    StaticRuntime.replace_on_target!(:replace, zero_argument_original, zero_argument_replacement)
+    try
+        @test split(compiled_stdout(() -> (println(zero_argument_original()); 0); libraries = :replace)) == ["7", "0"]
+    finally
+        StaticRuntime.remove_replacement!(:replace, zero_argument_original)
+    end
+end
+
 # A replacement is for the calls that it has a method for: `lu` of a sparse matrix is replaced by a function that has methods for those, and `lu` of a dense one, which it has none for, is the call of `lu`
 @testset "A replacement covers the calls that it has methods for" begin
     f(x) = x

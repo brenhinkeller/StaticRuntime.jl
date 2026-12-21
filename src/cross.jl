@@ -269,6 +269,7 @@ function make_executable(@nospecialize(args...); target::Target, small::Bool = f
     name = length(args) >= 4 ? args[4] : StaticCompiler.fix_name(args[1])
     filename = String(get(kwargs, :filename, name))
     target = with_default_sysroot(target)
+    mkpath(path) # (the objects that the target has of its own are written before the compilation makes the directory)
     objects = extra_objects(target, path, filename)
     try
         kw = merge(target_hooks(target), executable_kwargs(args, NamedTuple(kwargs), target))

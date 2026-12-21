@@ -99,7 +99,10 @@ end
         exe = compile_main(() -> recurse_forever(opaque(100_000_000)))
         p = run(pipeline(ignorestatus(`$exe`); stdout = devnull, stderr = devnull))
         @test !success(p)
-        @test p.termsignal != 0 || p.exitcode == 0xC00000FD # (a segmentation fault, not an exit with a message: on Windows the status "stack overflow")
+        # (a segmentation fault, not an exit with a message: on Windows the status of an error of the system, which is 0xC0000000 or more: "stack overflow" is 0xC00000FD, and an access to the page beyond the guard is 0xC0000005)
+        crashed = p.termsignal != 0 || (Sys.iswindows() && UInt32(p.exitcode & 0xffffffff) >= 0xC0000000)
+        crashed || @info "infinite recursion ended with a status that is not a crash" exitcode = p.exitcode hex = string(UInt32(p.exitcode & 0xffffffff); base = 16)
+        @test crashed
     end
     @testset "at most 256 `try` blocks are active at once" begin
         run_nested(n) = (exe = compile_main(() -> (v = Int[]; nested_try(opaque(n), v) + length(v)));

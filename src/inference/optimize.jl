@@ -24,7 +24,7 @@ function CC.optimize(interp::OverridesInterpreter, opt::CC.OptimizationState, ca
         # (a call that is assigned to a variable is the second of the arguments of `=`)
         assigned = st isa Expr && st.head === :(=) && length(st.args) == 2 && st.args[2] isa Expr
         call = assigned ? st.args[2] : st
-        call isa Expr && call.head === :call && length(call.args) >= 2 || continue
+        call isa Expr && call.head === :call && length(call.args) >= 1 || continue # (a call with no arguments is one that is replaced too: `dsfmt_get_min_array_size()`)
         called = called_function(code, call.args[1])
         # (`NamedTuple{names}(args)` that was given the type of its argument, see `abstract_call_known` for `NamedTuple`
         # in types_as_values.jl: the call is of the type that it gives, as the code that is made of it makes a value of
@@ -53,6 +53,7 @@ function CC.optimize(interp::OverridesInterpreter, opt::CC.OptimizationState, ca
             assigned ? (st.args[2] = replacement) : (code[pc] = replacement)
             continue
         end
+        length(call.args) >= 2 || continue # (the rewrites that follow are of calls that have an argument)
         replacement = if called === host_text && opt.src.ssavaluetypes[pc] isa CC.Const
             # (the text that was made when compiling, see `host_text` in overrides/printing.jl: the statement is the text, which Julia
             # does not put in the place of a call that it is the value of, as it is not a value of bits)
