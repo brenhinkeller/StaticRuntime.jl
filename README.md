@@ -57,7 +57,26 @@ If not otherwise specified, the garbage collector will be included only if it is
 
 ### More advanced examples
 
-### A differential equation, plotted in the terminal
+Heterogeneous data, dictionaries of symbols, structs and matrices print as they do in Julia (here, through the static `IOContext` and `text/plain` machinery), and the garbage collector frees what the program no longer uses:
+
+```julia
+using LinearAlgebra
+
+struct Sample; name::Symbol; values::Vector{Float64}; end
+
+function main(args::Vector{String})
+    samples = [Sample(:a, randn(1000)), Sample(:b, 2 .+ randn(1000))]
+    stats = Dict(s.name => (sum(s.values) / length(s.values), maximum(s.values)) for s in samples)
+    println(stats)                                  # Dict(:a => (0.0019, 2.88), :b => (1.98, 5.38))
+    A = [s.values[i] for i in 1:3, s in samples]
+    display(A' * A)                                 # a 2x2 Matrix{Float64}, through BLAS
+    return 0
+end
+
+compile_executable(main, (Vector{String},), "build", "stats")
+```
+
+#### A differential equation, plotted in the terminal
 
 Packages compile like Base does. Here the Lorenz system is solved with [OrdinaryDiffEq](https://github.com/SciML/OrdinaryDiffEq.jl) and the attractor plotted with [UnicodePlots](https://github.com/JuliaPlots/UnicodePlots.jl), with the parameter ρ from the command line:
 
@@ -124,7 +143,45 @@ sys     0m0.001s
 
 This takes about 30 seconds to compile, and makes a 3 MB program that needs only the C standard library, runs in a few milliseconds, and prints exactly what it would in Julia.
 
-Big numbers and regular expressions are some of the Julia base features that currently rely on external libraries (GMP, MPFR, and PCRE2). These will continue to work in compiled Julia code, linking against the same libraries; `libraries = :bundle` copies those libraries next to the program, so that the folder can be moved:
+### External libraries
+
+Some Julia code, including both in Base itself and in packages, relies upon C libraries.
+For example: GMP and MPFR (`BigInt` and `BigFloat`), PCRE2 (`Regex`), BLAS and LAPACK (linear algebra), SuiteSparse (sparse factorizations), libdSFMT (`MersenneTwister`) and utf8proc (`Unicode.normalize`), as well as any library that a package calls through its JLL, or that you `ccall` yourself. 
+
+The `libraries` keyword determines what a compiled program does with such external libraries:
+
+* `libraries = :system` (the default for native compilation): the library is opened when the program runs, at the path that it had when compiling (a JLL in `~/.julia/artifacts`, say). Nothing is copied, but the compiled program needs that library to stay at that path.
+* `libraries = :bundle`: the libraries that the program needs (and their dependencies, if any) are copied into a `lib` folder next to the compiled binary, which it looks in first, so that the folder can be moved to another machine of the same kind (posix-only).
+* `libraries = :replace`: attempt to replace external library calls with pure Julia replacements; what cannot be replaced  is bundled, as with `:bundle`. There are currently replacements for PCRE2 (`Regex`, with `using Automa`), BLAS and LAPACK (most of what `LinearAlgebra` uses), libdSFMT, the factorizations of square sparse matrices (with `using PureKLU`; KLU's, not UMFPACK's). `BigInt` and `BigFloat` still need GMP and MPFR. **This is the default for a target that can't load the host machine's libraries**: cross-compilation to any system or architecture other than the host's, including compilation to WebAssembly.
+* `libraries = :error`: no library calls are allowed, and compiling says which functions of which libraries are called, and from where, so this is also how to find what pulls one in. The C library and `libm` are not counted.
+
+Let us consider some concrete examples. 
+Here, a C library is linked explicitly, with `ccall`. 
+Compiling with `libraries=:system` (the default), this library is looked up when the program runs at the same path it had when compiling (here zlib's checksum, through its JLL):
+
+```julia
+using Zlib_jll
+crc(s::String) = ccall((:crc32, Zlib_jll.libz), Culong, (Culong, Ptr{UInt8}, Cuint), 0, pointer(s), sizeof(s))
+
+main(args::Vector{String}) = (println(crc(get(args, 1, "hello"))); 0)
+
+compile_executable(main, (Vector{String},), "build", "crc")
+```
+
+```
+shell> ls -lh build/crc
+-rwxr-xr-x  1 user  wheel    56K Dec 21 11:53 build/crc
+
+shell> ./build/crc
+907060870
+
+shell> ./build/crc "hello world"
+222957957
+```
+
+With `:bundle`, libraries are copied to a folder next to the compiled executable.
+Here is an example using big numbers, wherein the compiled binary links against the same libraries as Julia does, 
+but as a potentially relocatable bundle:
 
 ```julia
 function bignums(args::Vector{String})
@@ -153,35 +210,132 @@ shell> ./build/bignums 42
 sqrt(42) = 6.480740698407860230965967436087996657705204307058346549711354397809617377844025
 ```
 
-Heterogeneous data, dictionaries of symbols, structs and matrices print as they do in Julia (here, through the static `IOContext` and `text/plain` machinery), and the garbage collector frees what the program no longer uses:
+With `:replace`, the linear algebra of a program is written in Julia, and the program has no BLAS or LAPACK to load (here `\` and `det` of a dense matrix, which are LAPACK's `getrf` and `getrs`):
 
 ```julia
-using LinearAlgebra
+using StaticRuntime, LinearAlgebra
 
-struct Sample; name::Symbol; values::Vector{Float64}; end
-
-function main(args::Vector{String})
-    samples = [Sample(:a, randn(1000)), Sample(:b, 2 .+ randn(1000))]
-    stats = Dict(s.name => (sum(s.values) / length(s.values), maximum(s.values)) for s in samples)
-    println(stats)                                  # Dict(:a => (0.0019, 2.88), :b => (1.98, 5.38))
-    A = [s.values[i] for i in 1:3, s in samples]
-    display(A' * A)                                 # a 2x2 Matrix{Float64}, through BLAS
+function replaced(args::Vector{String})
+    n = length(args) > 0 ? parse(Int, args[1]) : 3
+    A = [i == j ? 4.0 : 1 / (i + j) for i in 1:n, j in 1:n]
+    println("A \\ ones = ", A \ ones(n))                         # LAPACK (getrf, getrs)
+    println("det(A) = ", det(A))
     return 0
 end
 
-compile_executable(main, (Vector{String},), "build", "stats")
+compile_executable(replaced, (Vector{String},), "build"; libraries = :replace)
 ```
 
-A function of any library can be called with `ccall`; it is looked up when the program runs (here zlib's checksum, through its JLL):
+```
+shell> ls -lh build
+-rwxr-xr-x  1 user  wheel   204K Dec 21 12:17 replaced
+-rw-r--r--  1 user  wheel   258K Dec 21 12:17 replaced.o
+
+shell> otool -L build/replaced
+build/replaced:
+	/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1319.100.3)
+
+shell> ./build/replaced
+A \ ones = [0.21753046903853257, 0.22060375301173032, 0.2253741580345052]
+det(A) = 63.17888888888889
+
+shell> ./build/replaced 5
+A \ ones = [0.19944811055030157, 0.2057648862949048, 0.21254441773313493, 0.2177061991303314, 0.22165150864685293]
+det(A) = 1001.8206312239942
+```
+
+The replacements follow the libraries, but are not them: Julia with OpenBLAS gives `0.22165150864685296` and `1001.820631223994` for the last values of the second run, as the sums are in another order. Likewise a regular expression has to be known when compiling (a literal, or `regexes = [...]`; `using Automa`), a sparse `lu` is KLU's (`using PureKLU`), and so on. [The manual](docs/src/support.md) says what each one does differently.
+
+### Cross-compilation
+
+The `target` keyword makes a program for another system or architecture than the host's, from any host. 
+This can be specified as a _target triple_ (e.g., `"aarch64-unknown-linux-gnu"`, `"x86_64-w64-mingw32"`, `"x86_64-apple-macosx11.0.0"`, `"wasm64-unknown-unknown"`) or as `cross_target(triple; ...)`. 
+Everything up to the last step is done on the host (inference, code generation, the objects that the program has as constants, the runtime of this package), so the target has to be 64-bit and little-endian (x86-64, AArch64 and `wasm64`); 
+what is the system's (the names of the C library, the standard streams, `setjmp`, the flags of `open`, `struct stat`, the clock, the stack of the collector) is chosen by the target. Then, what the target needs:
+
+* **A code generator for the target architecture**: Julia's own LLVM has the host's (and WebAssembly's). For another architecture, a compatible `llc` (same major LLVM version as Julia's LLVM) must be given with `cross_target(triple; llc = ...)` or `STATIC_RUNTIME_CROSS_LLC` (an x86-64 one for an Apple Silicon Mac can come from `LLVM_full_jll`; see [Cross-compiling](docs/src/cross.md)).
+* **Linux** needs the C library to link against: `sysroot = :glibc` is the artifact of `Glibc_jll` for the architecture (`using Glibc_jll`), fetched for any host, and the program is linked with the `lld` that Julia has. A program needs the glibc that it was linked with or a newer one (2.34 for the default; pin an older `Glibc_jll`, down to 2.17, for older systems).
+* **macOS** from another host needs an SDK (`sysroot = "/path/MacOSX11.3.sdk"`, or `SDKROOT`); on a Mac, Xcode's is used.
+* **Windows** (`x86_64-w64-mingw32`) is linked by `lld` with the libraries of `Mingw_jll`, fetched for any host, and needs only the system's DLLs.
+
+Libraries that the program would load are the host's, which would not generally work on a cross-target, so `libraries` defaults to `:replace` for cross-compilation unless otherwise specified.
 
 ```julia
-using Zlib_jll
-crc(s::String) = ccall((:crc32, Zlib_jll.libz), Culong, (Culong, Ptr{UInt8}, Cuint), 0, pointer(s), sizeof(s))
+using StaticRuntime, Glibc_jll, Mingw_jll   # (the sysroots of Linux and of Windows), and `main` is the sieve above
 
-main(args::Vector{String}) = (println(crc(get(args, 1, "hello"))); 0)
-
-compile_executable(main, (Vector{String},), "build", "crc")
+compile_executable(main, (Vector{String},), "build", "primes_linux";   target = cross_target("aarch64-unknown-linux-gnu"; sysroot = :glibc), small = true)
+compile_executable(main, (Vector{String},), "build", "primes_windows"; target = "x86_64-w64-mingw32", small = true)
 ```
+
+```
+shell> ls -lh build
+-rwxr-xr-x  1 user  wheel    56K Dec 21 11:51 primes_linux
+-rwxr-xr-x  1 user  wheel    67K Dec 21 11:52 primes_windows.exe
+
+shell> file build/primes_linux build/primes_windows.exe
+build/primes_linux:        ELF 64-bit LSB executable, ARM aarch64, version 1 (SYSV), dynamically linked, interpreter /lib/ld-linux-aarch64.so.1, for GNU/Linux 3.7.0, stripped
+build/primes_windows.exe:  PE32+ executable (console) x86-64, for MS Windows
+```
+
+For some cross-compilation tasks, or debugging, you may also consider `output = :object` and `output = :llvmir`, which give the object file or the IR for the target, to link somewhere else.
+
+For more information, see  [Cross-compiling](docs/src/cross.md) in the docs and `test/cross` for cross-compilation CI.
+
+### Compiling to WebAssembly
+
+`target = "wasm64-unknown-unknown"` makes a program for WebAssembly with 64-bit memory (`memory64`). 
+Julia's own LLVM and `lld` make it, so nothing else needs to be installed, and `libraries` is `:replace`, as there are no libraries to load. `compile_executable` writes `name.wasm` and, next to it, the JavaScript that runs it: `name.mjs` for Node.js 24 or later, and `name.browser.mjs` for a page (Firefox 134 and Chrome 133 or later, which have `memory64`). The JavaScript host emulates the functions of the C library that the program may call (the heap, the clock, the standard streams, and files, which are those of the machine in Node.js, and in memory in a browser). 
+For example:
+
+```julia
+compile_executable(main, (Vector{String},), "build", "primes"; target = "wasm64-unknown-unknown", small = true)
+```
+
+```
+shell> ls -lh build
+-rw-r--r--  1 user  wheel    51K Dec 21 11:49 primes.browser.mjs
+-rw-r--r--  1 user  wheel    39K Dec 21 11:49 primes.mjs
+-rwxr-xr-x  1 user  wheel    56K Dec 21 11:49 primes.wasm
+
+shell> node build/primes.mjs 30
+The 10 primes up to 30: [2, 3, 5, 7, 11, 13, 17, 19, 23, 29]
+```
+
+`optimize = true` runs `wasm-opt` of Binaryen over the module afterwards, which optimizes the module. In a page, the program belongs in a Web Worker, and `run('primes.wasm', { args, files, stdout })` of `primes.browser.mjs` gives it the files that it may open and what to do with its output. Programs that use processes or `Mmap` are refused when compiling, with a list of what they need. See [Cross-compiling](docs/src/cross.md) for the memory, the collector, and the browser host.
+
+Regular expressions, linear algebra (most of BLAS and LAPACK, `lu`, `qr`, `svd`, the eigenproblems, ...), sparse factorizations (with `using PureKLU`), and `MersenneTwister` are written in Julia for WebAssembly (see `libraries=:replace` above). Big numbers (`BigInt`, `BigFloat`) and the packages that need a native library are not available there.
+
+### Compiling to Cosmopolitan
+
+A program can also be compiled to a single [Cosmopolitan](https://justine.lol/cosmopolitan/) binary that runs on Linux, macOS, Windows and the BSDs, on x86-64 and AArch64, with `target = cosmopolitan_targets()` (see [Cross-compiling](docs/src/cross.md)). The program is made for each architecture, linked statically with the C library of Cosmopolitan, and merged into one `.com` file; the tools of `cosmocc` are found on the `PATH` (or `COSMOCC`), or downloaded as an Artifact if not provided. 
+
+Like any other target that is not the host's, a Cosmopolitan target defaults to `libraries=:replace`, 
+so in the following example the sparse `\` is replaced with an implementation from the PureKLU package:
+
+```julia
+using PureKLU, SparseArrays, LinearAlgebra, Random
+
+function solve(args::Vector{String})   # not `main`: cosmopolitan has its own, and the file is named for the entry point
+    A = sprand(MersenneTwister(1), 200, 200, 0.02) + 10I
+    println(sum(A \ ones(200)))
+    return 0
+end
+
+compile_executable(solve, (Vector{String},), "build"; target = cosmopolitan_targets(flags = `-mtiny -s`))
+```
+
+```
+shell> ls -lh build
+-rwxr-xr-x  1 user  wheel   344K Dec 21 11:25 solve.com
+
+shell> ./build/solve.com
+16.739284072984287
+```
+
+This is the file for AArch64, made with `archs = ("aarch64",)` and run on macOS; a fully cosmopolitan binary would require an x86-64 `llc` as well, as above.
+Note that the same code in Julia and not compiled gives 16.739284072984283, due to the difference in sparse solver implementation. 
+
+### Compiling to Shared Libraries
 
 Functions can also be compiled to a library, with `compile_shlib`, rather than to a program. For WebAssembly the library comes with the JavaScript to call it from a web page or Node.js (see [A library for a page](docs/src/cross.md)):
 
@@ -203,9 +357,9 @@ What compiles to a standalone binary (the arguments of the command line included
 * **The language and Base**: allocating code (`Vector`, `Dict` including mixed key and value types, `Set`, `String`, `Symbol` including `Symbol(string)` made at run time, structs, tuples, fields of a `Union{Node,Nothing}`), closures (also stored in collections and called through them), `@cfunction` callbacks (`qsort`, `bsearch`, ...), `try`/`catch`/`finally`, non-`const` global variables, `deepcopy`, `IdDict`, `rand` and `RandomDevice`, files and the standard input, logging (`@warn` and friends), splatting arrays into vector literals, `print`, `string`, `max`, `+` and the like, tasks that run to completion (`@async`, `Channel`, `wait`, `fetch`), `atexit`, and finalizers.
 * **Printing**: `print`, `println`, `show`, `display` and `text/plain` of numbers, strings, symbols, containers, structs, tuples and matrices, with `IOContext` properties known when compiling; `printf` and `@printf(STDOUT, ...)`.
 * **Filesystem**: `stat`, `mkdir`, `rm`, `readdir`, `cp`, `mv`, and temporary files.
-* **Dynamic dispatch**: calls on `Any` and abstract types are closed over a list of registered types, so they compile (and are exact for abstract types with few concrete subtypes).
+* **Dynamic dispatch**: Limited support; calls on `Any` and abstract types are closed over a list of registered types, so they compile (and are exact for abstract types with few concrete subtypes).
 * **Libraries**: BLAS and LAPACK (through libblastrampoline), `BigInt`, `BigFloat`, `Regex`, SuiteSparse (sparse `\`, `lu`, `cholesky`, `qr`), **MPI** (MPI.jl programs run under `mpiexec`), any JLL or library of your own through `ccall`, with `libraries = :system` or `:bundle`; and `finalizer(f, x)` frees what they allocate.
-* **Standard libraries**: `Base64`, `CRC32c`, `DelimitedFiles` (`readdlm` with the type of the elements), `Downloads` (`download`, through libcurl), `Future`, `Libdl`, `LinearAlgebra`, `Logging` (the default logger and `NullLogger`), `Mmap` (of files by their path), `Printf`, `Random`, `SHA`, `Serialization` (`serialize`, and `deserialize` over the types that the program has), `Statistics`, `StyledStrings`, `UUIDs` (including `uuid4()`), `Sockets` (client side of TCP, on macOS and Linux), and most of `Dates` and `SparseArrays`.
+* **Standard libraries**: `Base64`, `CRC32c`, `DelimitedFiles` (must specify element types for `readdlm`), `Downloads` (`download`, through libcurl), `Future`, `Libdl`, `LinearAlgebra`, `Logging` (the default logger and `NullLogger`), `Mmap`, `Printf`, `Random`, `SHA`, `Serialization` (`serialize`, and `deserialize` over the types that the program has), `Sockets` (client side of TCP, on macOS and Linux), `Statistics`, `StyledStrings`, `Unicode`, `UUIDs` (including `uuid4()`), and most of `Dates` and `SparseArrays`.
 * **Packages**: code from other packages compiles like Base's. The standard libraries and these packages are a survey kept as tests (`test/packages`), with the cases that don't work listed in the manual: OrdinaryDiffEq.jl (SciML), Enzyme.jl, UnicodePlots.jl, JuMP.jl with HiGHS, LsqFit.jl, Makie.jl and CairoMakie.jl, DataStructures.jl, Distributions.jl, Graphs.jl, NaNStatistics.jl, OrderedCollections.jl, Observables.jl, OptParse.jl, Parsers.jl, ProgressMeter.jl, StatsBase.jl, StaticArrays.jl and MPI.jl.
 
 `test/` is the up-to-date list of what is checked, and `test/core/limitations.jl` of what is refused, and what happens then.
@@ -226,10 +380,10 @@ Code that we know can't work in a standalone binary is rejected when compiling, 
 The main limits, which the manual has in full:
 
 * **Dynamic behavior**: a value of an unregistered type aborts the program when it reaches a dispatch over registered types (compiling says what it did this way, with `JULIA_DEBUG=StaticRuntime`; `add_dispatch_candidates!` adds types). Not supported: types that are only known when the program runs and can't be listed, `eval`, threads (tasks run to completion, on one thread), and a tuple that has a `Union` as an element and is not removed by inlining (one that a function that is not inlined returns, or that is stored in a collection).
-* **Libraries of Julia that are not libraries of their own**: `Markdown` (its parser needs Julia's), `TOML.parse`, `Unicode.normalize` (its tables are in libjulia's utf8proc).
+* **Libraries of Julia that are not libraries of their own**: `Markdown` (its parser needs Julia's) and `TOML.parse`.
 * **Standard libraries**: Any not explicitly listed above may not work.
-* **Libraries**: by default a program needs its libraries at the paths that they had when compiling (`libraries = :bundle` copies them next to the program; BLAS is not bundled yet). For WebAssembly, and for cross-compilation, `libraries = :replace` attempts to replace parts of Julia Base and stdlibs that call external libraries with pure Julia code.
-* **Platforms**: macOS, Linux and Windows (MinGW-w64, x86-64) as hosts and as targets of `compile_executable`, and WebAssembly (`wasm64`, run with Node.js 24 or later) as a target. Windows and WebAssembly are generally more experimental than the other targets. The `target` keyword argument (e.g.,  `target = "x86_64-w64-mingw32"` or `target = cross_target(triple)`) allows you to specify a target system, which need not be the host (though not all combinations may be supported; see [Cross-compiling](docs/src/cross.md)). The package is developed on aarch64 Mac, and all three systems are tested in CI (Linux on both x86 and aarch64).
+* **Libraries**: by default a program needs its libraries at the paths that they had when compiling (`libraries = :bundle` copies them, BLAS included, next to the program; not yet on Windows). `libraries = :replace`, the default for WebAssembly and for any system or architecture other than the host's, replaces what has a replacement in Julia (PCRE2, BLAS and LAPACK for most of what `LinearAlgebra` uses, libdSFMT, and the factorizations of square sparse matrices with PureKLU); `BigInt` and `BigFloat` (GMP and MPFR), the QR of a sparse matrix and other libraries still need to be loaded, and are not available where that can't be done. A replacement gives the results of the library up to the last digits (another order of sums, KLU's factorization and not UMFPACK's).
+* **Platforms**: macOS, Linux and Windows (MinGW-w64, x86-64) as hosts and as targets of `compile_executable`, WebAssembly (`wasm64`, run with Node.js 24 or later, or in a browser that has `memory64`) and Cosmopolitan (one file for Linux, macOS, Windows and the BSDs, on x86-64 and AArch64) as targets. Windows, WebAssembly and Cosmopolitan are generally more experimental than the other targets (x86-64 Cosmopolitan has not been run). The `target` keyword argument (e.g.,  `target = "x86_64-w64-mingw32"` or `target = cross_target(triple)`) allows you to specify a target system, which need not be the host (though not all combinations may be supported, and a target of another architecture than the host's needs an `llc` for it; see [Cross-compiling](docs/src/cross.md)). Shared libraries (`compile_shlib`) are made for macOS, Linux and WebAssembly. The package is developed on aarch64 Mac, and all three systems are tested in CI (Linux on both x86 and aarch64).
 * **Memory**: the collector is conservative and the heap is not thread-safe (a library called from several threads needs a lock; on a stack that is not its thread's it frees nothing).
 * **Runtime differences**: at most 256 nested `try` blocks, no stack overflow check (infinite recursion crashes), and uncaught exceptions exit with a short message and no backtrace.
 

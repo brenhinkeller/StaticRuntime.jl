@@ -190,11 +190,17 @@ How it works, and what is different from Julia:
 
 ## Random numbers and the `Random` stdlib
 
-`Random.default_rng()` (a `TaskLocalRNG`) keeps its state in the current task, which compiled programs do not have. It is
-replaced by a global xoshiro256++ state, seeded from the operating system (`getentropy`) when first used, as Julia seeds a
-new process; `Random.seed!(seed)` sets it, so a seeded program gives Julia's numbers. Generators that are made explicitly
-(`Xoshiro(1)`, `MersenneTwister(1)`) and `RandomDevice` work as in Julia. There is one default generator for the whole
-program, not one for each task.
+`Random.default_rng()` (a `TaskLocalRNG`) keeps its state in the current task, which compiled programs do not have. 
+It is replaced by a global xoshiro256++ state, seeded from the operating system (`getentropy`) when first used, 
+as Julia seeds a new process; `Random.seed!(seed)` sets it, so a seeded program gives Julia's numbers. 
+Generators that you construct explicitly (`Xoshiro(1)`, `MersenneTwister(1)`) and `RandomDevice` work as in Julia.
+There is one default generator for the whole program, not one for each task (as there are no real tasks).
+
+`MersenneTwister` seeds its state and fills its numbers with libdSFMT, a C library. 
+With `libraries = :replace` (the default for WebAssembly and for any system but the host's) 
+they are written in Julia (`ext/StaticRuntimeRandomExt.jl`: the algorithm of dSFMT-19937), 
+and give what the library gives, bit for bit,
+so a seeded `MersenneTwister` gives Julia's numbers on every target.
 
 ## Dimensions that are constants: `cat` and `mapslices`
 
@@ -214,9 +220,9 @@ compile_executable(f, types, dir, name; libraries = :bundle)
 
 * `:system` (default) — The executable opens the library at the **path that it had when compiling** (for example, a JLL in `~/.julia/artifacts`). The compiled program is not independent of that file. If the library is missing when the compiled program is run, the program will error.
 
-* `:bundle` — Any required libraries (and their dependencies) are copied to the folder `lib` next to the executable, and the program checks that relative path first, so that the folder of the program can be moved or copied to another machine of the same kind. If a library is not there, the path that it had when compiling is tried next. System libraries (`/usr/lib`, `/lib`, ...) are not copied. For `compile_shlib`, `lib` is next to the shared library.
+* `:bundle` — Any required libraries (and their dependencies) are copied to the folder `lib` next to the executable, and the program checks that relative path first, so that the folder of the program can be moved or copied to another machine of the same kind (not yet made for Windows). If a library is not there, the path that it had when compiling is tried next. System libraries (`/usr/lib`, `/lib`, ...) are not copied. A library that calls BLAS through libblastrampoline (UMFPACK and CHOLMOD, of SparseArrays) is told by the program where BLAS is, and the libblastrampoline that is told is the one that it is linked to, which is the one in `lib`, and it forwards to the OpenBLAS that is in `lib` too. For `compile_shlib`, `lib` is next to the shared library.
 
-* `:replace` — Calls to libraries that come with Julia (PCRE2, BLAS and LAPACK, possibly others in the future) are replaced with pure-Julia alternatives where possible, and any other libraries are bundled as in `:bundle`. A call of a function of BLAS or LAPACK that has no replacement yet gives a warning when compiling, once for each function (the program then calls the library, or, for a target that cannot load one, stops with an error if it reaches the call). This is **the default for any target that cannot load the libraries of the compiling (host) machine**: WebAssembly, and any system or architecture other than the host's. Calling an internal library function that cannot be replaced will error.
+* `:replace` — Calls to libraries that come with Julia (PCRE2, BLAS and LAPACK, libdSFMT, and SuiteSparse for square sparse matrices, possibly others in the future) are replaced with pure-Julia alternatives where possible, and any other libraries are bundled as in `:bundle`. A call of a function of BLAS or LAPACK that has no replacement yet gives a warning when compiling, once for each function (the program then calls the library, or, for a target that cannot load one, stops with an error if it reaches the call). This is **the default for any target that cannot load the libraries of the compiling (host) machine**: WebAssembly, and any system or architecture other than the host's. Calling an internal library function that cannot be replaced will error.
 
 * `:error` — No library calls are allowed; a function that attempts to call a library fails at compile-time with a `LibraryCallError`, which says which functions of which libraries, where in the Julia code they are called from, and what to do instead. This option is intended for making sure that a program is free of libraries (e.g., as one for WebAssembly has to be) or for finding what pulls one in. The functions of the C library and `libm` are not counted here.
 
@@ -234,8 +240,56 @@ end
 compile_executable(main, (Vector{String},), "build", "bignums"; libraries = :bundle)   # build/lib has libgmp, libmpfr, libpcre2
 ```
 
-* `:replace` — the libraries that have a replacement in Julia are replaced by it, and the others are bundled as for `:bundle`. So far
-  that is PCRE2, for `Regex` (see [Regex without PCRE2](@ref) below), and BLAS and LAPACK for what [LinearAlgebra](@ref) says (`BigInt` and `BigFloat` still need GMP and MPFR).
+The replacements are, so far (the rest of the libraries are bundled as for `:bundle`): PCRE2, for `Regex` (see [Regex without PCRE2](@ref) below), BLAS and LAPACK for what [LinearAlgebra](@ref) says,
+libdSFMT for `MersenneTwister` (see [Random numbers and the `Random` stdlib](@ref)), and UMFPACK and CHOLMOD for square sparse matrices (see [SparseArrays](@ref); `using PureKLU`). `BigInt` and `BigFloat` still need GMP and MPFR.
+A replacement follows the library, and is not it: the sums are in another order (so the last digits of a result can differ), a regular expression has to be known when compiling, and a sparse `lu` is KLU's. utf8proc is not among them because it is not a choice: the properties of characters, the breaks between graphemes and `Unicode.normalize` and `isequal_normalized` are written in Julia for every setting of `libraries` (the tables are made when compiling, from those of the compiling Julia's utf8proc, so the strings are the same for every option, and a program does not see a newer Unicode than the Julia that compiled it).
+
+A library that a program calls with `ccall` is looked up when it runs, at the path that it had when compiling (`:system`). Here it is zlib's checksum, through its JLL:
+
+```julia
+using Zlib_jll
+crc(s::String) = ccall((:crc32, Zlib_jll.libz), Culong, (Culong, Ptr{UInt8}, Cuint), 0, pointer(s), sizeof(s))
+
+main(args::Vector{String}) = (println(crc(get(args, 1, "hello"))); 0)
+
+compile_executable(main, (Vector{String},), "build", "crc")
+```
+
+```
+shell> ls -lh build/crc
+-rwxr-xr-x  1 user  wheel    56K Dec 21 11:53 build/crc
+
+shell> ./build/crc
+907060870
+```
+
+With `:replace`, the linear algebra of a program has no BLAS or LAPACK to load: `\` and `det` of a dense matrix are LAPACK's `getrf` and `getrs`, and the program needs only the C library.
+
+```julia
+using StaticRuntime, LinearAlgebra
+
+function replaced(args::Vector{String})
+    n = length(args) > 0 ? parse(Int, args[1]) : 3
+    A = [i == j ? 4.0 : 1 / (i + j) for i in 1:n, j in 1:n]
+    println("A \\ ones = ", A \ ones(n))                         # LAPACK (getrf, getrs)
+    println("det(A) = ", det(A))
+    return 0
+end
+
+compile_executable(replaced, (Vector{String},), "build"; libraries = :replace)
+```
+
+```
+shell> otool -L build/replaced
+build/replaced:
+	/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1319.100.3)
+
+shell> ./build/replaced 5
+A \ ones = [0.19944811055030157, 0.2057648862949048, 0.21254441773313493, 0.2177061991303314, 0.22165150864685293]
+det(A) = 1001.8206312239942
+```
+
+(Julia with OpenBLAS gives `0.22165150864685296` and `1001.820631223994` for the last values: the sums are in another order.)
 
 Base features that work through this mechanism (and are included in the unit tests) include: 
 **`BigInt`**, **`BigFloat`**, and **`Regex`** (PCRE).
@@ -280,7 +334,7 @@ compile_executable(main, (Vector{String},), "build", "kv"; libraries = :replace)
 * **The match is the longest** of those that start at the first place where there is one; PCRE2 takes the first that its rules find. They are the same unless the pattern has an alternative or an optional part that
   makes the shorter way come first (`(a?)(ab)?` matches `ab` here and `a` in PCRE2). Where the place that it starts at, and that there is a match, is all that is needed, they never differ.
 
-The matcher is tested against PCRE2 for patterns, subjects and offsets (`test/core/regex_replace.jl`), and linear algebra, `BigInt` and `BigFloat` are meant to follow with replacements of their own.
+The matcher is tested against PCRE2 for patterns, subjects and offsets (`test/core/regex_replace.jl`). Linear algebra has replacements of its own too (see [LinearAlgebra](@ref)); `BigInt` and `BigFloat` do not yet.
 
 
 ## LinearAlgebra
@@ -387,6 +441,7 @@ What is read is, for the compiler, a value of one of those types (a union that J
 * **Printf**: everything except runtime formats
 * **SHA**
 * **Statistics**
+* **Unicode**, including `Unicode.normalize` (in Julia, whatever `libraries` is; see above)
 * **UUIDs**, including `uuid4()`
 
 # Other packages

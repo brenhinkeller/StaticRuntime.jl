@@ -125,9 +125,76 @@ The code of each architecture is a compilation of its own (what the program is m
 The file is run by the shell where the system would not run it itself. Not made: a library (cosmopolitan has no shared libraries). The name of the program is the name of its entry point in the file, so it must not be that of a function of the C library (`chmod`, `write`, ...), or of the start of the program of cosmopolitan (`cosmo`): the program would call itself, or be started wrongly. The constants that cosmopolitan has as symbols, which are the numbers of the system that runs the program, are read from them (the clock); the sockets
 of the standard library are not tried.
 
+### An example: one file for every system
+
+A sparse linear solve, made into one file. The target is another system than the host's, so `libraries` is `:replace` (there is no library to load): the sparse `\` is the factorization of PureKLU (it is a package: `using PureKLU` is what makes it the replacement, see [SparseArrays](@ref)),
+and `MersenneTwister` has its numbers from Julia, so no library is in the file. The program solves the Poisson equation on a grid, the size of which is the first argument. The entry point is not called `main`: cosmopolitan makes its own, and the name of the file is that of the entry point.
+
+```julia
+# everywhere.jl
+using StaticRuntime, SparseArrays, LinearAlgebra, Random
+using PureKLU
+
+function everywhere(argc::Int, argv::Ptr{Ptr{UInt8}})::Int
+    # the size of the grid, from the command line
+    n = argc > 1 ? parse(Int, unsafe_string(unsafe_load(argv, 2))) : 20
+    # the Poisson equation on a grid of n by n, with a right side from a seeded Mersenne Twister
+    T = spdiagm(-1 => fill(-1.0, n - 1), 0 => fill(2.0, n), 1 => fill(-1.0, n - 1))
+    A = kron(sparse(I, n, n), T) + kron(T, sparse(I, n, n))
+    b = rand(MersenneTwister(2024), n * n)
+    x = A \ b
+    println("a grid of ", n, " by ", n, ": ", nnz(A), " nonzeros")
+    println("residual small: ", norm(A * x - b) < 1e-10, "   sum: ", round(sum(x); digits = 4))
+    return 0
+end
+
+compile_executable(everywhere, (Int, Ptr{Ptr{UInt8}}), "build", "everywhere"; target = cosmopolitan_targets(flags = `-mtiny -s`))
+```
+
+```
+shell> ./build/everywhere.com
+a grid of 20 by 20: 1920 nonzeros
+residual small: true   sum: 3226.7429
+
+shell> ./build/everywhere.com 50
+a grid of 50 by 50: 12300 nonzeros
+residual small: true   sum: 118096.5103
+```
+
+That output is of the file made for AArch64 alone (`archs = ("aarch64",)`: the other architecture needs an `llc`, see above) and run on macOS; the file is about 390 kB. The sums are what Julia gives (the residual is not: the factorization is KLU's and not UMFPACK's,
+so its last digits are others), and the same file is what runs on the other systems.
+
 ## WebAssembly
 
 `target = "wasm64-unknown-unknown"` makes a program for WebAssembly with 64-bit memory (`memory64`), which is the only kind that is possible: the objects of Julia have 8-byte pointers in them, so `wasm32` is not. `compile_executable` writes `name.wasm` and, next to it, `name.mjs`, the host that runs it with Node.js 24 or later (where `memory64` is on by default): `node name.mjs arguments...`. The host is a file of JavaScript, `src/runtime/wasm/core.js` (with `node.mjs`), that has the functions of the C library that the runtime and the programs call (`write`, `fwrite`, `printf`, `calloc`, the `memcpy` family, the clock, `getentropy`, the system (process id, host name, time zone, `sysconf`, environment variables), libm (`erf`, `erfc`, `tgamma` and `lgamma` are series and continued fractions that are accurate to a unit or two of the last digit: not those of a C library), and the 128-bit integer arithmetic that WebAssembly has no instructions for). The string functions (`strlen`, `strcmp`, `memcmp`, ...), `qsort` and `bsearch` are not the host's: they are in the module (a call of the host costs a few hundred times a call of a function), and `qsort` is a shell sort, which is not stable.
+
+For example, a sieve of Eratosthenes with the limit from the command line, run with Node.js:
+
+```julia
+function main(args::Vector{String})
+    n = length(args) > 0 ? parse(Int, args[1]) : 50
+    sieve = fill(true, n)
+    sieve[1] = false
+    for i in 2:isqrt(n), j in i*i:i:n
+        sieve[j] = false
+    end
+    primes = findall(sieve)
+    println("The $(length(primes)) primes up to $n: ", primes)
+    return 0
+end
+
+compile_executable(main, (Vector{String},), "build", "primes"; target = "wasm64-unknown-unknown", small = true)
+```
+
+```
+shell> ls -lh build
+-rw-r--r--  1 user  wheel    51K Dec 21 11:49 primes.browser.mjs
+-rw-r--r--  1 user  wheel    39K Dec 21 11:49 primes.mjs
+-rwxr-xr-x  1 user  wheel    56K Dec 21 11:49 primes.wasm
+
+shell> node build/primes.mjs 30
+The 10 primes up to 30: [2, 3, 5, 7, 11, 13, 17, 19, 23, 29]
+```
 
 * The program is made with the code generator for WebAssembly of Julia's LLVM and linked with the `lld` that Julia has. Exceptions are WebAssembly's own: `try` and `throw` of the runtime are `setjmp` and `longjmp`, which the code generator makes into them (with the three functions of the C library for that, in `src/wasm.jl`).
 * **Memory.** The memory is the module's linear memory, which grows when the program needs it (4 MiB or more at a time) as far as the machine allows, or as far as `--max-memory` says: `cross_target("wasm64-unknown-unknown"; cflags = ``--max-memory=268435456``)` (the initial size is `--initial-memory`). When it can't grow, `malloc` and `calloc` give `NULL` and the program stops as a native one does: `Out of memory error` on the standard error, and status 1. The host has a `malloc`, `calloc`, `realloc` and `free` of the C library, with the blocks that are freed reused by size.
@@ -135,7 +202,8 @@ of the standard library are not tried.
 * **Files, directories and the environment** are those of the machine that Node.js runs on, through its `fs` module (`open`, `fopen` and the stdio functions, `stat`, `readdir`, `mkdir`, `rename`, `unlink`, `mkstemp`, `getenv`, ...): the position of a file is kept in the host (Node has no `lseek`), the layouts of `struct stat` and of the entries of a directory are Linux's, and the error numbers (`errno`, `strerror`) are Linux's whatever the system. In a browser there is no file system to give: the host has to be another.
 * A program that needs what the host does not have (processes, `Mmap`, ...) is refused when it is made, with a list of what it needs. The host is where to add them.
 * **Linear algebra** has no BLAS or LAPACK to load in a program for WebAssembly (or for another system or architecture than the host's), so `libraries` is `:replace` there, unless it is given, and the functions of them that programs use are replaced by Julia ones when `LinearAlgebra` is loaded (`ext/StaticRuntimeLinearAlgebraExt.jl`; `replace_on_target!`; the others are an error, when the program reaches them, that names the function): level 1 (`dot`, `nrm2`, `asum`, `axpy!`, `scal!`), `gemv!`, `ger!`, `symv!`, `hemv!`, `gemm!`, `symm!`, `hemm!`, `syrk!`, `herk!`, `trsv!`, `trsm!` and `trmm!`, and from LAPACK the LU factorization (`getrf!`, `getrs!`, `getri!`: `lu`, `\`, `det`, `inv`), Cholesky (`potrf!`, `potrs!`), the eigenproblems of symmetric and Hermitian matrices (`hetrd!`, `ormtr!`, `orgtr!`, `syevr!`, `syev!`, `syevd!`, `sygvd!`) and of symmetric tridiagonal ones (`stev!`, `stegr!`, `stebz!`, `stein!`), QR (`geqrf!`, `geqrt!`, `gemqrt!`, `orgqr!`, and pivoted: `geqp3!`, `ormqr!`, `laic1!`, the fallback of `\` for singular matrices), the singular value decomposition (`gesvd!`, `gesdd!`), the eigenproblems of other matrices (`gebal!`, `gebak!`, `gehrd!`, `orghr!`, `ormhr!`, `hseqr!`, `gees!`, `geev!`, `geevx!`, `trevc!`, `trexc!`, `trsen!`, `trsyl!`) and triangular solves. They are the algorithms that the libraries have, with their blocking (the product packs panels and multiplies them with a kernel of registers; the LU and Cholesky factorizations are recursive, so nearly all their work is in products), and the factors that LAPACK gives (the results are the same to rounding: the sums are in another order). On an M1, for one thread, a product of matrices is 1.1 times the time of OpenBLAS's (Float64; 1.5 for Float32), and the LU and Cholesky factorizations and triangular solves 1.3 to 2 times; the tiles of the kernel (`gemm_mr` and `gemm_nr` in the extension) were chosen on that machine. Not yet: generalized eigenproblems of matrices that are not symmetric, and what is in SuiteSparse (`SparseArrays` factorizations). `STATIC_RUNTIME_CROSS_WHY=1` says which functions of the program call what the host does not have.
-* **What works** was surveyed by running the cases of the test suite as programs for WebAssembly (`bench/survey.jl` for the files of `test/core`, and `STATIC_RUNTIME_SURVEY=report.tsv GROUP=Packages PACKAGES=dates,statistics julia --project -e 'using Pkg; Pkg.test()'` for the packages; `bench/survey.jl classify report.tsv` groups what fails by reason; `STATIC_RUNTIME_NODE` is the `node` that runs them). The cases that fail do so for one reason: the program needs a native library (`dlopen`: `eigen`/`svd`, SuiteSparse, GMP and MPFR (`BigInt`, `BigFloat`), `Rmath` and other libraries of JLL packages, which have no WebAssembly build) or something of the system that has no equivalent (`/proc`, `wcsftime`, processes).
+* **Sparse matrices and random numbers** have no library to load either, and are written in Julia for the targets that cannot load one: `lu`, `cholesky`, `ldlt`, `\\`, `factorize`, `det` and `logdet` of a square sparse matrix (with `using PureKLU`, for the `lu`: its factorization, and the order of its AMD, for the others; [SparseArrays](@ref) has what is different from UMFPACK's and CHOLMOD's), and `MersenneTwister` (libdSFMT: the same numbers, bit for bit). **Unicode** is not a replacement of this kind: the properties of characters, the breaks between graphemes and `Unicode.normalize` and `isequal_normalized` (utf8proc: the same strings for every option) are `@override`s, written in Julia with tables of the compiling Julia's utf8proc for every target, the host's too. A replacement is registered with `replace_on_target!(where, f, g)`, and is for the calls of `f` that `g` has a method for, as an `@override` is for the calls that it has one for, and takes the call from the methods of `f`.
+* **What works** was surveyed by running the cases of the test suite as programs for WebAssembly (`bench/survey.jl` for the files of `test/core`, and `STATIC_RUNTIME_SURVEY=report.tsv GROUP=Packages PACKAGES=dates,statistics julia --project -e 'using Pkg; Pkg.test()'` for the packages; `bench/survey.jl classify report.tsv` groups what fails by reason; `STATIC_RUNTIME_NODE` is the `node` that runs them). The cases that fail do so for one reason: the program needs a native library (`dlopen`: GMP and MPFR (`BigInt`, `BigFloat`), the QR of a sparse matrix and the LU of one that is not square (SPQR, UMFPACK), `Rmath` and other libraries of JLL packages, which have no WebAssembly build; the survey was made before the replacements of the sparse factorizations, `MersenneTwister` and `Unicode.normalize` above, which it had among them) or something of the system that has no equivalent (`/proc`, `wcsftime`, processes).
 * **`optimize = true`** (or `optimize = :wasm`, which does only this, without the optimizer of LLVM that `true` also runs, and `:llvm` is only that) has `wasm-opt` of [Binaryen](https://github.com/WebAssembly/binaryen) (`Binaryen_jll`; `STATIC_RUNTIME_WASM_OPT` is the path of another) optimize the module after it is linked (`-O2`, with the features that the module uses). It is not the default. If `wasm-opt` fails, the module is as it was linked, and a warning says so.
 * Not yet: processes, and files in a browser.
 
