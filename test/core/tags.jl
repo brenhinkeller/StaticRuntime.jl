@@ -123,8 +123,9 @@ end
         foreach(Runtime.lower_switch!, switches)
         @test LLVM.verify(mod) === nothing # the phis have an entry for each edge
         @test isempty(Runtime.type_switches(mod))
-        @test !occursin("switch", string(mod))
-        @test count("icmp eq", string(mod)) == 4
+        has_switch, n_icmp = mentions(mod, "switch"), mentions_count(mod, "icmp eq")
+        @test !has_switch
+        @test n_icmp == 4
     end
 end
 

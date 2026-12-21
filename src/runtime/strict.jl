@@ -328,7 +328,24 @@ function library_hint(path::AbstractString)
     ""
 end
 
-function Base.showerror(io::IO, e::LibraryCallError)
+# How much of the message of one of our errors is shown: a program with a call that does not infer, in a package whose types are lines of a thousand characters, gives a message of hundreds of kilobytes (the
+# calls of the path, the arguments of each, the places in the code), which a terminal and the log of a CI run are not made for. The first part, which says what is wrong and where it begins, is kept, and what is cut is said,
+# with how to see it (`STATIC_RUNTIME_MESSAGE_LIMIT=100000`, a number of characters; `0` for all)
+message_limit() = something(tryparse(Int, get(ENV, "STATIC_RUNTIME_MESSAGE_LIMIT", "")), 8000)
+
+function bounded_message(text::AbstractString, limit::Int = message_limit())
+    (limit <= 0 || length(text) <= limit) && return String(text)
+    cut = first(text, limit)
+    return string(cut, "\n[… ", length(text) - limit, " more characters: `STATIC_RUNTIME_MESSAGE_LIMIT=", 4 * limit, "` shows more, and `0` all of it]")
+end
+
+# the message of one of our errors, shown to the limit
+function show_bounded(show_full, io::IO, e)
+    print(io, bounded_message(sprint(show_full, e)))
+end
+
+Base.showerror(io::IO, e::LibraryCallError) = show_bounded(show_library_call_error, io, e)
+function show_library_call_error(io::IO, e::LibraryCallError)
     print(io, "LibraryCallError: the program calls functions of libraries, and `libraries = :error` does not allow any")
     libraries = unique(call.library for call in e.calls)
     for library in libraries
@@ -561,7 +578,8 @@ function nonconst_globals(mod::LLVM.Module)
     return sort!(unique!(names))
 end
 
-function Base.showerror(io::IO, e::UnsupportedCodeError)
+Base.showerror(io::IO, e::UnsupportedCodeError) = show_bounded(show_unsupported_code_error, io, e)
+function show_unsupported_code_error(io::IO, e::UnsupportedCodeError)
     print(io, "UnsupportedCodeError: the code cannot run as a standalone binary")
     if !isempty(e.dynamic)
         print(io, "\n\nIt needs the Julia runtime (e.g. for dynamic dispatch, which means that the types in some call are not known at compile time):")

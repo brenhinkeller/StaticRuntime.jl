@@ -330,6 +330,12 @@ and tells libblastrampoline what BLAS it forwards to, as it does for BLAS. Suppo
 What is different: CHOLMOD's error says the code of the failure (a `CHOLMODException("CHOLMOD error (status -3)")`) and not its message, 
 and the settings that CHOLMOD keeps for each task are the program's one.
 
+**With `libraries = :replace`** (the default for WebAssembly and for another system than the one that compiles) the factorizations of a square sparse matrix are written in Julia, as the libraries are not there: `using PureKLU` (it is a
+weak dependency: the extension `StaticRuntimePureKLUExt` is loaded with it) makes `lu` the factorization of KLU (PureKLU), and `cholesky` and `ldlt` an LDLᵀ with the AMD order of PureKLU's, so that `\`, `factorize`, `det`, `logdet`, `lu!`,
+`cholesky!`, `ldlt!` and `isposdef` of a sparse matrix work, with the same `PosDefException` and `SingularException`. The fill of a Cholesky factor is the one that CHOLMOD's AMD gives; the factors of an `lu` are KLU's (`F.L`, `F.U`, `F.p`, `F.q` and
+`F.Rs` are PureKLU's, with `A[p,q]` in blocks), not UMFPACK's, and the last digits of an answer may differ. There is no replacement for the QR (SPQR) of a sparse matrix, nor for the LU of one that is not square: a program for a target that cannot load a library says so if it reaches
+one (`\` of a least squares problem; `qr(Matrix(A))` of the dense matrix does it). A program for the host that has no PureKLU loaded keeps calling UMFPACK and CHOLMOD, as `libraries = :bundle` does.
+
 ## StyledStrings
 
 Styled strings (`styled"..."`, `AnnotatedString`, `AnnotatedChar`) are written to a stream with the escape sequences of Julia when its context has `:color => true`, and as plain text otherwise (loading `StyledStrings` is what enables this, as for the other standard libraries that have a part of their own). 

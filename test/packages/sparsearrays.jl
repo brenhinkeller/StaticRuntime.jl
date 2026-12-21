@@ -50,3 +50,55 @@
         @test !occursin("ident_cmp", isfile(census) ? read(census, String) : "")
     end
 end
+
+using PureKLU # (the extension of StaticRuntime for it makes the sparse factorizations of `libraries = :replace`)
+# `libraries = :replace`: the LU factorization of a sparse matrix is PureKLU's (`ext/StaticRuntimePureKLUExt.jl`), where UMFPACK is a library that a program for WebAssembly cannot load. The answers are those of Julia's to the last digits
+# that `r6` keeps, and the factors of a matrix by the LU, which are KLU's, are not compared. (A matrix that is symmetric is factored by CHOLMOD's Cholesky and LDLᵀ, which are written in Julia too, with the order of PureKLU's AMD.)
+@testset "SparseArrays with libraries = :replace" begin
+    poisson(n) = (T = spdiagm(-1 => fill(-1.0, n - 1), 0 => fill(2.0, n), 1 => fill(-1.0, n - 1)); kron(sparse(I, n, n), T) + kron(T, sparse(I, n, n)))
+    unsym(n) = (T = spdiagm(-1 => fill(-1.5, n - 1), 0 => fill(4.0, n), 1 => fill(-0.5, n - 1)); kron(sparse(I, n, n), T) + kron(T, sparse(I, n, n)))
+    check_cases([
+        "lu and its solve"        => () -> (A = sparse([4.0 1; 2 3.0]); F = lu(A); r6(sum(F \ [1.0, 2.0]))),
+        "\\ of a matrix that is not symmetric" => () -> r6(sum(unsym(20) \ ones(400))),
+        "a matrix of right sides"  => () -> (A = sparse([4.0 1; 2 3.0]); r6(sum(lu(A) \ [1.0 0; 0 1.0]))),
+        "determinant"              => () -> (A = sparse([4.0 1 0; 2 3.0 1; 0 1 5.0]); r6(det(lu(A)))),
+        "logabsdet"                => () -> (A = sparse([4.0 1 0; 2 -3.0 1; 0 1 5.0]); (l, s) = logabsdet(lu(A)); r6(l) + Int(s)),
+        "the transpose and the adjoint" => () -> (A = sparse([4.0 1; 2 3.0]); F = lu(A); r6(sum(F' \ [1.0, 2.0]) + sum(transpose(F) \ [3.0, 1.0]))),
+        "complex"                  => () -> (A = sparse([4.0 + 1im 1; 2 3.0]); r6(real(sum(lu(A) \ [1.0 + 0im, 2])))),
+        "a complex right side"     => () -> (A = sparse([4.0 1; 2 3.0]); r6(imag(sum(lu(A) \ [1.0 + 1im, 2])))),
+        "a random system"          => () -> (A = sprand(MersenneTwister(1), 200, 200, 0.05) + 10I; r6(sum(lu(A) \ ones(200)))),
+        "lu!"                      => () -> (A = sparse([4.0 1; 2 3.0]); F = lu(A); lu!(F, sparse([5.0 1; 2 3.0])); r6(sum(F \ [1.0, 2.0]))),
+        "factorize"                => () -> (A = sparse([4.0 1; 2 3.0]); r6(sum(factorize(A) \ [1.0, 2.0]))),
+        "ldiv! of a factorization" => () -> (A = sparse([4.0 1; 2 3.0]); x = zeros(2); ldiv!(x, lu(A), [1.0, 2.0]); r6(sum(x))),
+        "singular"                 => () -> (A = sparse([1.0 2; 2 4.0]); try; lu(A) \ [1.0, 2]; 0; catch e; e isa SingularException ? 1 : 2; end),
+        "singular, check = false"  => () -> (A = sparse([1.0 2; 2 4.0]); F = lu(A; check = false); Int(issuccess(F)) + 2 * Int(det(F) == 0)),
+        "many factorizations"      => () -> (s = 0.0; for i in 1:300; A = sparse([4.0 + i 1; 2 3.0]); s += sum(lu(A) \ [1.0, 2.0]); end; r6(s)),
+        # (symmetric matrices: `cholesky`, `ldlt`, and what `\` and `factorize` do with them)
+        "\\ of a symmetric matrix"   => () -> r6(sum(poisson(20) \ ones(400))),
+        "cholesky"                 => () -> (A = sparse([4.0 1; 1 3.0]); F = cholesky(Symmetric(A)); r6(sum(F \ [1.0, 2.0])) + r6(logdet(F))),
+        "cholesky of 900"          => () -> r6(sum(cholesky(Symmetric(poisson(30))) \ ones(900))),
+        "cholesky, the lower triangle" => () -> r6(sum(cholesky(Symmetric(poisson(10), :L)) \ ones(100))),
+        "ldlt"                     => () -> (A = sparse([4.0 1; 1 3.0]); r6(sum(ldlt(Symmetric(A)) \ [1.0, 2.0]))),
+        "ldlt of an indefinite matrix" => () -> (A = sparse([1.0 2; 2 1.0]); r6(sum(ldlt(Symmetric(A)) \ [1.0, 2.0]))),
+        "determinants of cholesky" => () -> (A = sparse([4.0 1 0; 1 3.0 1; 0 1 5.0]); F = cholesky(Symmetric(A)); r6(det(F)) + r6(logdet(F))),
+        "shift"                    => () -> (A = sparse([4.0 1; 1 3.0]); r6(sum(cholesky(Symmetric(A); shift = 0.5) \ [1.0, 2.0]))),
+        "cholesky!"                => () -> (A = sparse([4.0 1; 1 3.0]); F = cholesky(Symmetric(A)); cholesky!(F, Symmetric(sparse([5.0 1; 1 3.0]))); r6(sum(F \ [1.0, 2.0]))),
+        "complex Hermitian"        => () -> (A = sparse([4.0 1im; -1im 3.0]); r6(real(sum(cholesky(Hermitian(A)) \ [1.0 + 0im, 2])))),
+        "not positive definite"    => () -> (A = sparse([1.0 2; 2 1.0]); try; cholesky(Symmetric(A)); 0; catch e; e isa PosDefException ? 1 : 2; end),
+        "not positive definite, check = false" => () -> (A = sparse([1.0 2; 2 1.0]); Int(issuccess(cholesky(Symmetric(A); check = false)))),
+        "factorize of a symmetric matrix" => () -> (A = sparse([4.0 1; 1 3.0]); r6(sum(factorize(A) \ [1.0, 2.0]))),
+        "factorize of an indefinite one" => () -> (A = sparse([1.0 2; 2 1.0]); r6(sum(factorize(Symmetric(A)) \ [1.0, 2.0]))),
+        "a matrix of right sides, symmetric" => () -> (A = sparse([4.0 1; 1 3.0]); r6(sum(A \ [1.0 0; 0 1.0]))),
+        "isposdef"                 => () -> (A = sparse([4.0 1; 1 3.0]); Int(isposdef(A))),
+    ]; libraries = :replace)
+
+    @testset "The program is not linked with UMFPACK" begin
+        f = () -> (A = sparse([4.0 1; 2 3.0]); r6(sum(lu(A) \ [1.0, 2.0])))
+        mod = StaticRuntime.static_llvm_module(f, (); libraries = :replace)
+        has_umfpack = mentions(mod, "umfpack")
+        @test !has_umfpack
+        g = () -> (A = sparse([4.0 1; 1 3.0]); r6(sum(cholesky(Symmetric(A)) \ [1.0, 2.0])))
+        has_cholmod = mentions(StaticRuntime.static_llvm_module(g, (); libraries = :replace), "cholmod")
+        @test !has_cholmod
+    end
+end

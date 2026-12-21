@@ -122,6 +122,11 @@ end
 # (libm can differ from Julia's in the last bit: results of functions of it are compared to 6 digits)
 r6(x) = round(Int, 1e6 * x)
 
+# Whether the text of `x` (an LLVM module, a report) has `what` in it, and how many times. `@test` prints the arguments of a call that fails, and an LLVM module is hundreds of kilobytes: the answer is made
+# first, and `@test` is given that (`found = mentions(mod, "umfpack"); @test !found`)
+mentions(x, what) = occursin(what, string(x))
+mentions_count(x, what) = count(what, string(x))
+
 # how much of the message of a case that is not compiled is shown (`TEST_DETAIL=4000` shows where the call that needs the runtime is, which the first 300 characters do not)
 const DETAIL_CHARS = something(tryparse(Int, get(ENV, "TEST_DETAIL", "")), 300)
 check_folded() = get(ENV, "TEST_FOLDED", "1") != "0" # (on unless `TEST_FOLDED=0`; `TEST_FOLDED=report` lists the cases instead of failing them)

@@ -190,8 +190,9 @@ end
               ret i64 %r
             }""")
         StaticRuntime.clear_musttail!(mod)
-        @test !occursin("musttail", string(mod))
-        @test occursin("call i64 @callee", string(mod))
+        has_musttail, has_call = mentions(mod, "musttail"), mentions(mod, "call i64 @callee")
+        @test !has_musttail
+        @test has_call
         LLVM.dispose(mod)
     end
 end

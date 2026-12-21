@@ -54,7 +54,8 @@ function brief(e::InferenceError)
     return String(take!(io))
 end
 
-function Base.showerror(io::IO, e::InferenceError)
+Base.showerror(io::IO, e::InferenceError) = Runtime.show_bounded(show_inference_error, io, e)
+function show_inference_error(io::IO, e::InferenceError)
     println(io, "InferenceError: ", e.call, " does not infer to a concrete type: it is `", e.rt, "`")
     if e.rt === Union{}
         println(io, "\nThat means that the compiler found that it can only throw, or that it calls something that no method fits the arguments of.")

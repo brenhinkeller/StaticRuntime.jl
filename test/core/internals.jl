@@ -266,3 +266,31 @@ end
     @test (try; error("no"); catch e; StaticRuntime.rethrow_interrupt(e); :caught; end) === :caught
     @test_throws InterruptException (try; throw(InterruptException()); catch e; StaticRuntime.rethrow_interrupt(e); :swallowed; end)
 end
+
+# The message of one of our errors is cut to a limit (a program of a package whose types are lines of a thousand characters, with a call that does not infer, gave messages of hundreds of kilobytes), and says so
+@testset "The messages of errors are bounded" begin
+    R = StaticRuntime.Runtime
+    huge = ["a call of $i with a long type: " * repeat("Vector{Dict{Symbol,Tuple{Int,String}}}, ", 400) for i in 1:60]
+    inference = StaticRuntime.InferenceError("main", Union{}, huge, huge[1:5])
+    # (the lengths and the answers are made first: `@test` prints the arguments of a call that fails, and these texts are what this is about)
+    shown(e) = sprint(showerror, e)
+    text = shown(inference)
+    n, cut, starts = length(text), occursin("more characters", text), startswith(text, "InferenceError: main")
+    @test 8000 <= n < 8400 && cut && starts
+    sites = [R.DynamicSite("jl_apply_generic", string("signature ", i, repeat("x", 3000)), [string("frame ", j, repeat("y", 500)) for j in 1:6], [string("step ", j, repeat("z", 500)) for j in 1:30]) for i in 1:40]
+    unsupported = R.UnsupportedCodeError(Pair{String,Vector{String}}["call $i" => [repeat("c", 2000) for _ in 1:5] for i in 1:40], Tuple{String,String}[("f$i", repeat("p", 2000)) for i in 1:40], String[repeat("g", 2000) for _ in 1:40],
+                                         Pair{String,Vector{R.DynamicSite}}["call $i" => sites for i in 1:3])
+    u = shown(unsupported)
+    n_u, cut_u = length(u), occursin("more characters", u)
+    @test n_u < 8400 && cut_u
+    # (a message that is short is as it was, and the limit is asked for in the environment: more of it, or all of it with `0`)
+    short = shown(StaticRuntime.InferenceError("main", Union{}, ["f(::Int)"], String[]))
+    short_cut = occursin("more characters", short)
+    @test !short_cut
+    more = withenv(() -> length(shown(inference)), "STATIC_RUNTIME_MESSAGE_LIMIT" => "20000")
+    @test 20000 <= more < 20400
+    all_of_it, all_cut = withenv(() -> (t = shown(inference); (length(t), occursin("more characters", t))), "STATIC_RUNTIME_MESSAGE_LIMIT" => "0")
+    @test all_of_it > 30_000 && !all_cut
+    bounded_short, bounded_long = R.bounded_message("abc", 10), R.bounded_message("abcdefghij", 4)
+    @test bounded_short == "abc" && startswith(bounded_long, "abcd\n[… 6 more characters")
+end

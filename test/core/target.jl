@@ -70,6 +70,28 @@ end
     end
 end
 
+# A replacement is for the calls that it has a method for: `lu` of a sparse matrix is replaced by a function that has methods for those, and `lu` of a dense one, which it has none for, is the call of `lu`
+@testset "A replacement covers the calls that it has methods for" begin
+    f(x) = x
+    g(x::Int) = 2x
+    g(x::AbstractString, y...) = x
+    StaticRuntime.replace_on_target!(:cross, f, g)
+    try
+        types(ts...) = Any[ts...]
+        replaced(ts...) = StaticRuntime.target_replacement(StaticRuntime.REGISTRY.replacements, StaticRuntime.cross_target("wasm64-unknown-unknown"), false, f, types(ts...))
+        @test replaced(Int) === g
+        @test replaced(Core.Const(3)) === g # (what inference has of a constant is its type)
+        @test replaced(String, Int, Int) === g
+        @test replaced(Float64) === nothing # (a call that it has no method for is the call of `f`)
+        @test replaced(Int, Int) === nothing
+        @test replaced(Union{Int,Float64}) === nothing # (the types that are not known are not a type that it covers)
+        @test replaced(Vararg{Int}) === g # (arguments that are not known in number)
+        @test StaticRuntime.target_replacement(StaticRuntime.REGISTRY.replacements, StaticRuntime.cross_target("wasm64-unknown-unknown"), false, f) === g # (types not given: any call)
+    finally
+        StaticRuntime.remove_replacement!(:cross, f)
+    end
+end
+
 # `static_llvm_module` is given the hooks that a program is: the module is post-processed (the runtime is linked to it), and finalized, by the caller's `llvm_finalize` or the target's
 @testset "Hooks of static_llvm_module" begin
     main = StaticRuntime.make_main(() -> 0)
@@ -204,7 +226,8 @@ end
         # (a name that is there already: the uses go to it)
         m = parse_module("@stdout = external global ptr\n@__stdoutp = external global ptr\ndefine ptr @f() {\n  %p = load ptr, ptr @__stdoutp\n  ret ptr %p\n}\n")
         StaticRuntime.rename_system_symbols!(m, StaticRuntime.Linux())
-        @test count("@stdout", string(m)) == 2 && !occursin("__stdoutp", string(m))
+        n_stdout, has_stdoutp = mentions_count(m, "@stdout"), mentions(m, "__stdoutp")
+        @test n_stdout == 2 && !has_stdoutp
         LLVM.dispose(m)
         # what StaticTools and Julia have on a Windows host: the streams of the UCRT, and `ijl_setjmp` for `try`
         m = parse_module("declare ptr @__acrt_iob_func(i32)\ndefine ptr @f(i32 %i) {\n  %p = call ptr @__acrt_iob_func(i32 %i)\n  ret ptr %p\n}\n")
@@ -217,13 +240,15 @@ end
         for triple in ("x86_64-unknown-linux-gnu", "x86_64-apple-macosx11.0.0", "wasm64-unknown-unknown")
             m = parse_module("declare ptr @__acrt_iob_func(i32)\ndefine ptr @f(i32 %i) {\n  %p = call ptr @__acrt_iob_func(i32 %i)\n  ret ptr %p\n}\n")
             StaticRuntime.finalize_module!(m, StaticRuntime.cross_target(triple); prepare = false)
-            @test !occursin("__acrt_iob_func", replace(string(m), "_static_acrt_iob_func" => ""))
+            has_iob = occursin("__acrt_iob_func", replace(string(m), "_static_acrt_iob_func" => ""))
+            @test !has_iob
             LLVM.dispose(m)
         end
         # the registers that the collector saves are by `_setjmp`, which the UCRT does not have: a program for it is given one that stores the callee-saved registers of Windows x64 and the stack pointer
         m = parse_module("declare i32 @_setjmp(ptr) returns_twice\ndefine i32 @f(ptr %b) {\n  %r = call i32 @_setjmp(ptr %b) returns_twice\n  ret i32 %r\n}\n")
         StaticRuntime.define_windows_libc!(m, StaticRuntime.Windows{:ucrt}())
-        @test !LLVM.isdeclaration(LLVM.functions(m)["_setjmp"]) && all(occursin(r, string(m)) for r in ("%rbx", "%r15", "%rsp", "{rcx}"))
+        has_regs = all(mentions(m, r) for r in ("%rbx", "%r15", "%rsp", "{rcx}"))
+        @test !LLVM.isdeclaration(LLVM.functions(m)["_setjmp"]) && has_regs
         LLVM.verify(m)
         LLVM.dispose(m)
         m = parse_module("declare i32 @_setjmp(ptr) returns_twice\ndefine i32 @f(ptr %b) {\n  %r = call i32 @_setjmp(ptr %b) returns_twice\n  ret i32 %r\n}\n")
@@ -246,7 +271,8 @@ end
             fns = LLVM.functions(m)
             defined = !LLVM.isdeclaration(fns["dlopen"]) && !LLVM.isdeclaration(fns["dlsym"])
             @test defined == (system isa StaticRuntime.Windows)
-            @test occursin("@LoadLibraryExA", string(m)) == (system isa StaticRuntime.Windows)
+            has_load = mentions(m, "@LoadLibraryExA")
+            @test has_load == (system isa StaticRuntime.Windows)
             LLVM.verify(m)
             LLVM.dispose(m)
         end

@@ -41,7 +41,8 @@ const RX_HOLDER = RxHolder(r"\d+")
     @testset "The program is not linked with PCRE2" begin
         f = () -> (m = match(r"(\d+)", s("a12")); m === nothing ? 0 : parse(Int, m[1]))
         mod = StaticRuntime.static_llvm_module(f, (); libraries = :replace)
-        @test !occursin("pcre2_", string(mod))
+        has_pcre = mentions(mod, "pcre2_")
+        @test !has_pcre
         exe = compile_main(f; libraries = :replace)
         @test !isdir(joinpath(dirname(exe), "lib")) || !any(contains("pcre"), readdir(joinpath(dirname(exe), "lib")))
         @test strip(read(`$exe`, String)) == "12"

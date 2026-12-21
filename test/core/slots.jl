@@ -332,19 +332,22 @@ end
     c.slots.open_reason[k1] = "pass 1: a store of a type that is not known: Any  in  somewhere"
     c.slots.open_reason[k2] = "pass 2: it came to hold more than 64 types (Union{...})"
     text = slots_why_report(() -> SW.report_why(c))
-    @test occursin("== slots that are given up: 3", text)
-    @test occursin("field $SBox v: pass 1: a store of a type that is not known: Any  in  somewhere", text)
-    @test occursin("elem Any nothing: pass 2: it came to hold more than 64 types", text)
-    @test occursin("field $SMeters m: (the reason was not kept", text)
+    has(what) = occursin(what, text) # (`@test` prints the arguments of a call that fails: the report, which is long, is not one of them)
+    @test has("== slots that are given up: 3")
+    @test has("field $SBox v: pass 1: a store of a type that is not known: Any  in  somewhere")
+    @test has("elem Any nothing: pass 2: it came to hold more than 64 types")
+    @test has("field $SMeters m: (the reason was not kept")
     # (none given up: no such section)
     c0 = withenv("STATIC_RUNTIME_SLOTS_WHY" => "1") do
         SW.Compilation(SW.Settings(); target = SW.default_target())
     end
-    @test !occursin("slots that are given up", slots_why_report(() -> SW.report_why(c0)))
+    given_up_in_c0 = occursin("slots that are given up", slots_why_report(() -> SW.report_why(c0)))
+    @test !given_up_in_c0
 
     # in a compilation: with a limit of two types, the slots that hold more are given up, and it says so (the variables of the program are not `c`, `k` or `s` of this test: a closure that assigns one of those is
     # assigning that variable, which it then holds in a box, and the compilation that `c` is is then in the program)
     text = slots_why_report(() -> static_status(() -> (a = SBox(opaque(1)); b = SBox(2.5); e = SBox("x"); d = SBox('c'); println(a.v, b.v, e.v, d.v); 0); slot_limit = 2))
-    @test occursin("== slots that are given up:", text)
-    @test occursin("more than 2 types", text)
+    has(what) = occursin(what, text)
+    @test has("== slots that are given up:")
+    @test has("more than 2 types")
 end

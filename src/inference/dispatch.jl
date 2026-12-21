@@ -653,20 +653,25 @@ function target_replacement(@nospecialize(f), @nospecialize(argtypes) = nothing)
 end
 function target_replacement(replacements, target::Target, replace_libs::Bool, @nospecialize(f), @nospecialize(argtypes) = nothing)
     isempty(replacements) && return nothing
-    # (a replacement of a kind of call only (`Matching`) is for the calls whose arguments are of the types that it says: with `argtypes` not given, only the replacements of every call)
-    g = chosen_replacement(get(replacements, system_symbol(system_of(target)), nothing), f, argtypes)
+    g = covering_replacement(get(replacements, system_symbol(system_of(target)), nothing), f, argtypes)
     g === nothing || return g
     # (`libraries = :replace`: what is written in Julia for a function of a library: the functions of `Base.PCRE`, in `overrides/regex_replace.jl`, those of BLAS and LAPACK, in `ext/StaticRuntimeLinearAlgebraExt.jl`)
-    g = chosen_replacement(replace_libs ? get(replacements, :replace, nothing) : nothing, f, argtypes)
+    g = covering_replacement(replace_libs ? get(replacements, :replace, nothing) : nothing, f, argtypes)
     g === nothing || return g
     # (`:cross`: for every program that is made for another target than the host's: what a function of a library is, where there is no library to call)
-    return chosen_replacement(is_cross(target) ? get(replacements, :cross, nothing) : nothing, f, argtypes)
+    return covering_replacement(is_cross(target) ? get(replacements, :cross, nothing) : nothing, f, argtypes)
 end
-function chosen_replacement(table, @nospecialize(f), @nospecialize(argtypes))
+
+# The replacement of `f` in a table, if it covers the call: it has a method for the types of the arguments. A call that it has none for is the call of `f` as it is (`lu` of a sparse matrix is replaced, and `lu`
+# of a dense one is not, by a `g` that has methods for the sparse ones). As for an `@override`, what has a method for the call is called, and not one of `f`'s that is more specific; unlike an override it is for
+# the target that the table is for, and a call is not split over the members of a `Union` of the types of its arguments (a `g` with no method for the union as a whole does not cover it). A call that has arguments
+# that are not known in number (a splat) is replaced, and so is any call when the types are not given.
+function covering_replacement(table, @nospecialize(f), @nospecialize(argtypes))
     table === nothing && return nothing
     g = get(table, f, nothing)
-    g isa Matching || return g
-    return argtypes === nothing ? nothing : replacement_for(g, argtypes)
+    (g === nothing || argtypes === nothing) && return g
+    any(t -> t isa Core.TypeofVararg, argtypes) && return g
+    return hasmethod(g, Tuple{Any[CC.widenconst(t) for t in argtypes]...}) ? g : nothing
 end
 
 # `libraries = :replace` and a function of a library that has no replacement written in Julia (what a package registers in the table `:unreplaced`, with the function that says so): the program is told, once for each
