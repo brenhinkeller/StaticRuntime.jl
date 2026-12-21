@@ -777,6 +777,9 @@ function holds_listeners(holders::IdDict{Any,Bool}, @nospecialize(T))
     return holders[T] = Base.invokelatest(listener_holder, T)::Bool
 end
 
+# whether `x` is the compiler's own state, which a program does not have: a `Compilation`, and the registry that it takes a copy of
+compiler_state(@nospecialize(x)) = x isa Compilation || x isa Registry || x isa Registered
+
 function scan_facts(@nospecialize(x0), holders::IdDict{Any,Bool} = IdDict{Any,Bool}())
     facts = Set{Tuple{SlotKey,Any}}()
     seen = Base.IdSet{Any}()
@@ -786,6 +789,12 @@ function scan_facts(@nospecialize(x0), holders::IdDict{Any,Bool} = IdDict{Any,Bo
         x = pop!(stack)
         push!(facts, ((:universe, typeof(x), nothing), Any))
         scan_leaf(x) && continue
+        # (the state of a compilation is not part of a program: what it holds, the registry and the slots of the compilation, would be taken for what the program stores, and what the program does
+        # would then depend on what packages have registered. It is said, and not looked at: see `note_slots_in!`)
+        if compiler_state(x)
+            push!(facts, ((:compiler_state, typeof(x), nothing), Any))
+            continue
+        end
         # (an object that holds listeners, see "Listeners" in closures.jl: one that is mutable, as an `Observable` is,
         # of a type that is said to hold them, which is asked once for each type in a compilation)
         if ismutable(x) && holds_listeners(holders, typeof(x))
@@ -845,6 +854,10 @@ function note_slots_in!(c::Compilation, @nospecialize(x))
             note_listener!(c, key[2], key[3])
         elseif k === :listener_type
             (key[2], key[3]) in c.closures.seen_noted || push!(c.closures.seen_noted, (key[2], key[3]))
+        elseif k === :compiler_state
+            throw(ArgumentError(string("the program refers to the compiler's own state, a `", key[2], "`, which is not part of a program: what it holds would be taken for what the program stores, and the program would then depend on ",
+                                       "what packages register. (A closure that assigns a variable of the scope that it is in, rather than its own, takes that variable: if it holds the compiler's state, as the `c` ",
+                                       "of a test of the compiler does, it is that one that the program has. Give the variable of the closure another name.)")))
         elseif c.slots.mode === :off
             continue # (only the listeners are looked for: see `CC.ssa_inlining_pass!`)
         else

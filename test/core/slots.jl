@@ -94,6 +94,21 @@ struct UHostMarker; x::Int; end
     end
 end
 
+# The compiler's own state is not part of a program: a closure that assigns a variable of the scope that it is in, rather than a variable of its own, takes that variable, and if it holds a `Compilation`
+# (as `c` does in the tests of the compiler) the program has it, with the registry that it holds a copy of, and what it does depends on what packages have registered
+@testset "The state of the compiler is not part of a program" begin
+    c = StaticRuntime.Compilation(StaticRuntime.Settings(); target = StaticRuntime.default_target())
+    facts = StaticRuntime.scan_facts(Core.Box(c))
+    @test any(f -> f[1][1] === :compiler_state && f[1][2] === StaticRuntime.Compilation, facts)
+    @test length(facts) < 10 # (what it holds is not looked at)
+    @test any(f -> f[1][1] === :compiler_state, StaticRuntime.scan_facts(StaticRuntime.REGISTRY))
+    # (the closure assigns `c`, which is the one above: the program is refused, and says why)
+    status, detail = static_status(() -> (c = SBox(opaque(1)); println(c.v); 0))
+    @test status == :compile_error && occursin("the compiler's own state", detail) # (the message is cut: how much of it is shown is `TEST_DETAIL`)
+    # (with a name of its own it is a program)
+    @test static_status(() -> (e = SBox(opaque(1)); println(e.v); 0)) == (:ok, "")
+end
+
 @testset "The universe" begin
     # (what is in it: types that the program makes. A `Val{MyType}` is not one: it is the argument of a method that is made from it, and a call with an argument of the type `Val` made over it can't succeed, which made
     # what called it one that does not return, where the code is not inlined, as it is under `--code-coverage`)
@@ -327,8 +342,9 @@ end
     end
     @test !occursin("slots that are given up", slots_why_report(() -> SW.report_why(c0)))
 
-    # in a compilation: with a limit of two types, the slots that hold more are given up, and it says so
-    text = slots_why_report(() -> static_status(() -> (a = SBox(opaque(1)); b = SBox(2.5); c = SBox("x"); d = SBox('c'); println(a.v, b.v, c.v, d.v); 0); slot_limit = 2))
+    # in a compilation: with a limit of two types, the slots that hold more are given up, and it says so (the variables of the program are not `c`, `k` or `s` of this test: a closure that assigns one of those is
+    # assigning that variable, which it then holds in a box, and the compilation that `c` is is then in the program)
+    text = slots_why_report(() -> static_status(() -> (a = SBox(opaque(1)); b = SBox(2.5); e = SBox("x"); d = SBox('c'); println(a.v, b.v, e.v, d.v); 0); slot_limit = 2))
     @test occursin("== slots that are given up:", text)
     @test occursin("more than 2 types", text)
 end

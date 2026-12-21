@@ -358,13 +358,13 @@ function CC.abstract_call_gf_by_type(interp::OverridesInterpreter, @nospecialize
     if sv isa CC.InferenceState
         warn_unreplaced!(c, f)
         # (a function that the target does not have, replaced by one of Julia's: see `replace_on_target!`)
-        replacement = target_replacement(f)
+        replacement = target_replacement(f, @view arginfo.argtypes[2:end])
         replacement === nothing || return redirect(interp, replacement, Any[], 2, arginfo, si, vtypes, sv)
         # (a call with keywords is `Core.kwcall(keywords, f, args...)`: the same, with the function that is called replaced)
         if f === Core.kwcall && length(arginfo.argtypes) >= 3
             called = CC.singleton_type(arginfo.argtypes[3])
             called === nothing || warn_unreplaced!(c, called)
-            replacement = called === nothing ? nothing : target_replacement(called)
+            replacement = called === nothing ? nothing : target_replacement(called, @view arginfo.argtypes[4:end])
             replacement === nothing || return redirect(interp, kwcall_with, Any[replacement], 2, arginfo, si, vtypes, sv; positions = Int[2; 4:length(arginfo.argtypes)])
         end
     end
@@ -646,21 +646,27 @@ end
 
 # What a target does not have is replaced by what is written in Julia (`replace_on_target!`, registry.jl): the table that a program for the target is given, from what the compilation took of the registry when it started.
 kwcall_with(g, keywords, args...) = Core.kwcall(keywords, g, args...)
-function target_replacement(@nospecialize(f))
+function target_replacement(@nospecialize(f), @nospecialize(argtypes) = nothing)
     c = CURRENT_COMPILATION[]
-    c === nothing && return target_replacement(REGISTRY.replacements, default_target(), false, f)
-    return target_replacement(c.registered.replacements, c.target, c.settings.replace_libs, f)
+    c === nothing && return target_replacement(REGISTRY.replacements, default_target(), false, f, argtypes)
+    return target_replacement(c.registered.replacements, c.target, c.settings.replace_libs, f, argtypes)
 end
-function target_replacement(replacements, target::Target, replace_libs::Bool, @nospecialize(f))
+function target_replacement(replacements, target::Target, replace_libs::Bool, @nospecialize(f), @nospecialize(argtypes) = nothing)
     isempty(replacements) && return nothing
-    table = get(replacements, system_symbol(system_of(target)), nothing)
-    table === nothing || (g = get(table, f, nothing)) === nothing || return g
+    # (a replacement of a kind of call only (`Matching`) is for the calls whose arguments are of the types that it says: with `argtypes` not given, only the replacements of every call)
+    g = chosen_replacement(get(replacements, system_symbol(system_of(target)), nothing), f, argtypes)
+    g === nothing || return g
     # (`libraries = :replace`: what is written in Julia for a function of a library: the functions of `Base.PCRE`, in `overrides/regex_replace.jl`, those of BLAS and LAPACK, in `ext/StaticRuntimeLinearAlgebraExt.jl`)
-    table = replace_libs ? get(replacements, :replace, nothing) : nothing
-    table === nothing || (g = get(table, f, nothing)) === nothing || return g
+    g = chosen_replacement(replace_libs ? get(replacements, :replace, nothing) : nothing, f, argtypes)
+    g === nothing || return g
     # (`:cross`: for every program that is made for another target than the host's: what a function of a library is, where there is no library to call)
-    table = is_cross(target) ? get(replacements, :cross, nothing) : nothing
-    return table === nothing ? nothing : get(table, f, nothing)
+    return chosen_replacement(is_cross(target) ? get(replacements, :cross, nothing) : nothing, f, argtypes)
+end
+function chosen_replacement(table, @nospecialize(f), @nospecialize(argtypes))
+    table === nothing && return nothing
+    g = get(table, f, nothing)
+    g isa Matching || return g
+    return argtypes === nothing ? nothing : replacement_for(g, argtypes)
 end
 
 # `libraries = :replace` and a function of a library that has no replacement written in Julia (what a package registers in the table `:unreplaced`, with the function that says so): the program is told, once for each
