@@ -100,7 +100,7 @@ struct Trace
     times::Bool         # (`STATIC_RUNTIME_TRACE=times`) the time of each kind of work, written when a compilation ends (`report_times`)
 end
 function Trace(v::AbstractString = get(ENV, "STATIC_RUNTIME_TRACE", "0"))
-    on = !(v == "0" || v == "times" || isempty(v))
+    on = !(v == "0" || v == "times" || v == "objects" || isempty(v))
     return Trace(on, v == "methoderrors", startswith(v, "ir:") ? String(v[4:end]) : "", v == "dispatch",
                  get(ENV, "STATIC_RUNTIME_CENSUS", ""), get(ENV, "STATIC_RUNTIME_CENSUS_FLOW", ""), get(ENV, "STATIC_RUNTIME_CENSUS_SETS", ""), haskey(ENV, "STATIC_RUNTIME_FLOW"), get(ENV, "STATIC_RUNTIME_PRECISION", ""),
                  v == "times" || on)

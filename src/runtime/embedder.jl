@@ -36,6 +36,17 @@
 # with what Julia computes from them as the answer, also with the collector run as often as it can.
 
 # (the objects of the program that are in the binary, by the address that they have in this process)
+# What `STATIC_RUNTIME_TRACE=objects` keeps of the objects that are copied into a program, for `report_objects`: the object that each was first reached from (0: from the code), its size in the binary, the order in which they
+# were copied, the objects that are being copied (a stack: what an object refers to is copied while it is), and the functions that refer to the objects that the code refers to
+mutable struct ObjectTrace
+    parents::Dict{UInt, UInt}
+    sizes::Dict{UInt, Int}
+    order::Vector{UInt}
+    building::Vector{UInt}
+    users::Dict{UInt, Vector{String}}
+end
+ObjectTrace() = ObjectTrace(Dict{UInt, UInt}(), Dict{UInt, Int}(), UInt[], UInt[], Dict{UInt, Vector{String}}())
+
 mutable struct ObjectEmbedder
     mod::LLVM.Module
     globals::Dict{UInt, Union{LLVM.GlobalVariable, Nothing}} # object address => its global
@@ -46,6 +57,7 @@ mutable struct ObjectEmbedder
     dangling::Vector{Tuple{Any, Symbol}} # the fields of the constants that hold an address of this process, which are null in the program: see `warn_dangling_pointer`
     well_known::Dict{UInt, Pair{String, Any}} # which of the well-known objects is at an address (found when the first is asked for: see `well_known_at`)
     svecs::Dict{Int, Core.SimpleVector} # the lists of the types that stand for the `types` of a type, by their length (kept for as long as the program is linked, so that their addresses are not reused: see `sized_svec`)
+    objects::Union{Nothing, ObjectTrace} # what `STATIC_RUNTIME_TRACE=objects` keeps of the objects that are copied (`nothing`: not asked for)
 end
 
 # (the plans are not made if nothing uses them: see `egal_layout!`)
@@ -54,7 +66,7 @@ calls_genericmemory_copyto(mod::LLVM.Module) = any(g -> startswith(LLVM.name(g),
 
 ObjectEmbedder(mod::LLVM.Module, globals) =
     ObjectEmbedder(mod, globals, haskey(LLVM.functions(mod), "jl_egal__unboxed") || calls_genericmemory_copyto(mod), Dict{UInt, String}(), Tuple{Any, Symbol}[],
-                   Dict{UInt, Pair{String, Any}}(), Dict{Int, Core.SimpleVector}())
+                   Dict{UInt, Pair{String, Any}}(), Dict{Int, Core.SimpleVector}(), get(ENV, "STATIC_RUNTIME_TRACE", "") == "objects" ? ObjectTrace() : nothing)
 
 # an object we can't reproduce, and why
 struct EmbedFailure <: Exception
@@ -166,6 +178,21 @@ function embed_global!(e::ObjectEmbedder, addr::UInt)
 end
 
 function embed_new_global!(e::ObjectEmbedder, addr::UInt)
+    tr = e.objects
+    tr === nothing && return build_global!(e, addr)
+    tr.parents[addr] = isempty(tr.building) ? UInt(0) : tr.building[end]
+    push!(tr.order, addr)
+    push!(tr.building, addr)
+    try
+        g = build_global!(e, addr)
+        tr.sizes[addr] = Int(LLVM.abi_size(LLVM.datalayout(e.mod), LLVM.value_type(LLVM.initializer(g))))
+        return g
+    finally
+        pop!(tr.building)
+    end
+end
+
+function build_global!(e::ObjectEmbedder, addr::UInt)
     T = object_type(addr)
     T === nothing && throw(EmbedFailure("not an object, at $(string(addr, base = 16)): tag word $(repr(safe_load(addr - 8)))"))
     reason = something(address_hashed_reason(T, addr), runtime_binding_reason(T, addr), Some(nothing))
@@ -511,4 +538,73 @@ function struct_pieces(e::ObjectEmbedder, T::DataType, addr::UInt; n::Int=1)
     # values are created after the global, but the references they hold must exist before
     # it is (to compute the global's type), so they are created here and handed out later
     return types, g -> LLVM.Constant[thunk(g) for thunk in thunks]
+end
+
+# ---------------------------------------------------------------------------------------
+# `STATIC_RUNTIME_TRACE=objects`: where the bytes of the data of a program are. Each object is charged to the object of
+# the code that it was reached from (a constant that the code names by its address: its root), and the roots are
+# listed by what they add up to, with the functions that use them, and then the types by what their objects add up to.
+
+# the function that an instruction of the code that uses `op` is in
+function function_of_use(op)
+    for u in LLVM.uses(op)
+        inst = LLVM.user(u)
+        inst isa LLVM.Instruction && return LLVM.name(LLVM.parent(LLVM.parent(inst)))
+    end
+    return nothing
+end
+
+function note_root!(e::ObjectEmbedder, base::UInt, ops)
+    tr = e.objects
+    tr === nothing && return
+    users = get!(Vector{String}, tr.users, base)
+    for op in ops
+        f = try
+            function_of_use(op)
+        catch
+            nothing
+        end
+        f === nothing || f in users || length(users) >= 3 || push!(users, f)
+    end
+    return
+end
+
+function object_root(tr::ObjectTrace, addr::UInt)
+    while true
+        p = get(tr.parents, addr, UInt(0))
+        p == 0 && return addr
+        addr = p
+    end
+end
+
+function object_label(addr::UInt)
+    T = object_type(addr)
+    return T === nothing ? "?" : first(string(T), 90)
+end
+
+function report_objects(e::ObjectEmbedder; top::Int = 15, io::IO = stderr)
+    tr = e.objects
+    tr === nothing && return
+    total = sum(values(tr.sizes); init = 0)
+    per_root = Dict{UInt, Tuple{Int, Int}}()
+    per_type = Dict{String, Tuple{Int, Int}}()
+    for addr in tr.order
+        n = get(tr.sizes, addr, 0)
+        r = object_root(tr, addr)
+        c, b = get(per_root, r, (0, 0))
+        per_root[r] = (c + 1, b + n)
+        label = object_label(addr)
+        c, b = get(per_type, label, (0, 0))
+        per_type[label] = (c + 1, b + n)
+    end
+    println(io, "[static-runtime] objects copied into the program: ", length(tr.order), ", ", total, " bytes")
+    println(io, "[static-runtime]   by what the code refers to (the object, what is reached from it, the functions that use it):")
+    for (r, (c, b)) in first(sort!(collect(per_root); by = x -> -last(last(x))), top)
+        println(io, "[static-runtime]   ", lpad(b, 9), " B in ", lpad(c, 6), " objects  ", object_label(r), "  ", get(tr.users, r, String[]))
+    end
+    println(io, "[static-runtime]   by type:")
+    for (t, (c, b)) in first(sort!(collect(per_type); by = x -> -last(last(x))), top)
+        println(io, "[static-runtime]   ", lpad(b, 9), " B in ", lpad(c, 6), " objects  ", t)
+    end
+    return
 end

@@ -168,6 +168,31 @@ end
     @test !occursin("pass 1:", text) # (no line for a pass)
 end
 
+# `STATIC_RUNTIME_TRACE=objects`: where the bytes of the data of a program are, written when the objects are copied into it: what the code refers to, with what is reached from it and
+# the functions that use it, and the types
+const REPORT_DATA = collect(1.0:2000.0)
+report_data_sum() = (s = 0.0; for i in 1:opaque(10); s += REPORT_DATA[i]; end; println(s); 0)
+
+@testset "Where the data of a program is" begin
+    main = StaticRuntime.make_main(report_data_sum)
+    path = tempname()
+    open(path, "w") do io
+        redirect_stderr(io) do
+            withenv("STATIC_RUNTIME_TRACE" => "objects") do
+                @test isfile(compile_executable(main, (Int, Ptr{Ptr{UInt8}}), mktempdir(), string(nameof(main))))
+            end
+        end
+    end
+    text = read(path, String)
+    # (the last of the reports is that of the program: the others are of the pieces of the runtime that are linked first)
+    totals = [parse(Int, m[1]) for m in eachmatch(r"objects copied into the program: \d+, (\d+) bytes", text)]
+    @test !isempty(totals) && last(totals) >= 16_000
+    @test occursin("by what the code refers to", text)
+    @test occursin("by type:", text)
+    @test occursin(r"\d+ B in +\d+ objects +Vector\{Float64\}", text) # (the array that the program reads, which is the most of its data)
+    @test occursin(r"\d+ B in +\d+ objects +Memory\{Float64\}", text)
+end
+
 # A call that needs the runtime and is only on the way to a `throw` (the message of an error, a method looked up to say which one) is not refused: it stops the program, with a message, if it is reached
 # (src/runtime/strict.jl). The same call where the program goes on is.
 cold_dynamic_only(x::Int) = x > 0 ? x * 2 : (io = Base.inferencebarrier(STDOUT)::IO; println(io, "bad value"); throw(ArgumentError("bad")))

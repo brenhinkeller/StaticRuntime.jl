@@ -549,7 +549,10 @@ function embed_constants_with_tags!(e::ObjectEmbedder; known_objects::AbstractVe
                 end
                 nothing
             end
-            replacement === nothing || break
+            if replacement !== nothing
+                note_root!(e, base, ops)
+                break
+            end
         end
         replacement === nothing && continue
         @debug "Embedded the object of an address constant" address = string(addr, base = 16) objects = [(string(b, base = 16), d, object_type(b)) for (b, d) in find_objects(addr)]
@@ -570,6 +573,7 @@ function embed_constants_with_tags!(e::ObjectEmbedder; known_objects::AbstractVe
     changed |= define_symbol_table!(e)
     changed |= define_symbol_texts!(e)
     changed |= define_symbol_names!(e)
+    e.objects === nothing || report_objects(e)
     return changed
 end
 
