@@ -51,8 +51,14 @@ string_get() = STRING_DICT["b"]
 empty_iddict() = (d = EMPTY_IDDICT; d[AddrKey(1)] = 5; length(d))
 runtime_dict() = (d = Dict{AddrKey, Int}(); k = AddrKey(1); d[k] = 3; get(d, k, -1))
 
+# (the same lookups with a key that is not known when compiling: the table is in the program, and its keys have other addresses there)
+addr_haskey_runtime() = haskey(ADDR_DICT, ADDR_KEYS[opaque(1)])
+addr_get_runtime() = get(ADDR_DICT, ADDR_KEYS[opaque(2)], -1)
+addr_wrapped_runtime() = get(WRAP_DICT, WRAPS[opaque(1)], -1)
+
 @testset "Dict, Set and IdDict constants that are hashed by address" begin
-    for f in (addr_haskey, addr_get, addr_in_set, addr_iddict, addr_wrapped)
+    # (refused where the table is in the program: a key that is not known when it is compiled, a set, an `IdDict`)
+    for f in (addr_haskey_runtime, addr_get_runtime, addr_wrapped_runtime, addr_in_set, addr_iddict)
         status, detail = static_status(f)
         @testset "$(nameof(f))" begin
             @test status == :compile_error # (it is refused, and says why)
@@ -64,6 +70,12 @@ runtime_dict() = (d = Dict{AddrKey, Int}(); k = AddrKey(1); d[k] = 3; get(d, k, 
             @test static_status(f)[1] == :ok
         end
     end
+    # (a lookup of a key that is a constant, in a table that nothing changes, is the answer that it has when compiling, and the table is not in the program)
+    check_cases([
+        "haskey with a key hashed by address" => addr_haskey,
+        "get with a key hashed by address"    => addr_get,
+        "get with a key that wraps an array"  => addr_wrapped,
+    ])
 end
 
 # a vector of a union that has a type with references (`Union{Nothing,Symbol}`) is a vector of references: as a constant it is copied into the binary

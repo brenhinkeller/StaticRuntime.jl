@@ -491,8 +491,41 @@ tracked_dict_inner(x::Int; scheme::Symbol = :entry1, scale::Int = 1) = sum(track
 tracked_dict_outer(x::Int; scheme::Symbol = :entry1, scale::Int = 1) = tracked_dict_inner(x + 1; scheme, scale)
 tracked_dict_lookup() = (println(tracked_dict_outer(1; scheme = :entry7, scale = 2)); 0)
 
-@testset "A name of a tracked dict is followed to the lookup, through functions and keywords" begin
+@testset "A key of a tracked dict is followed to the lookup, through functions and keywords" begin
     exe = compile_main(tracked_dict_lookup)
     @test folded_lookup_output(exe) == string(tracked_dict_outer(1; scheme = :entry7, scale = 2))
     @test filesize(exe) < 500_000 # (300 vectors of 4 kB are 1.2 MB)
+end
+
+# `get` and `haskey` of a table are followed as `table[key]` is
+table_get(name::Symbol) = get(TRACKED_DICT, name, nothing)
+table_has(name::Symbol) = haskey(TRACKED_DICT, name)
+table_get_lookup() = (println(sum(table_get(:entry7)::Vector{Float64})); println(table_has(:entry7), " ", table_has(:entry8)); 0)
+table_has_missing() = (println(table_has(:entry7), " ", table_has(:missing)); 0)
+
+@testset "get and haskey of a table are folded" begin
+    exe = compile_main(table_get_lookup)
+    @test split(readchomp(`$exe`), '\n')[1:2] == [string(sum(TRACKED_DICT[:entry7])), "true true"]
+    @test filesize(exe) < 500_000
+    # (a name that the table does not have is not one that is followed, so the program keeps the table, and gives what Julia does)
+    exe = compile_main(table_has_missing)
+    @test first(split(readchomp(`$exe`), '\n')) == "true false"
+end
+
+# What a lookup that is folded gives is a constant in the code, whatever it is: a string or a symbol is a value there, and not the name of a variable
+const TEXT_VALUES = Dict(:a => "first", :b => :second)
+text_values_lookup() = (println(TEXT_VALUES[:a], " ", get(TEXT_VALUES, :b, :none)); 0)
+
+@testset "A string or a symbol that a lookup is folded to is a constant of the code" begin
+    exe = compile_main(text_values_lookup)
+    @test folded_lookup_output(exe) == "first second"
+end
+
+# A type that has a free type variable is a constant that a lookup is made with or gives: the lookup is left as it is, and the program compiles
+const TYPE_TABLE = Dict(:a => Vector{T} where T<:Integer, :b => Matrix)
+type_values_lookup() = (println(TYPE_TABLE[:a] <: AbstractVector, " ", get(TYPE_TABLE, :b, nothing) === Matrix); 0)
+
+@testset "A lookup that gives a type with a free type variable compiles" begin
+    exe = compile_main(type_values_lookup)
+    @test folded_lookup_output(exe) == "true true"
 end

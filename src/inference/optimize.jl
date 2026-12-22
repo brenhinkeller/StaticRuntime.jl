@@ -65,9 +65,11 @@ function CC.optimize(interp::OverridesInterpreter, opt::CC.OptimizationState, ca
         elseif (keyed = keyed_replacement(c, called, call, opt.stmt_info[pc], opt.src.ssavaluetypes[pc])) !== nothing
             # (code for each object, and the constants that it has: see object_calls.jl)
             keyed
-        elseif called === Base.getindex && length(call.args) == 3 && (found = folded_dict_lookup(opt, call, findings)) !== nothing
-            # (`table[key]` of a `Dict` that is a constant and a key that is a constant: the value, so that the program has that and not the table)
-            something(found)
+        elseif (called === Base.getindex || called === Base.haskey) && length(call.args) == 3 && (found = folded_dict_lookup(opt, called, call, findings)) !== nothing ||
+               called === Base.get && length(call.args) == 4 && (found = folded_dict_lookup(opt, called, call, findings)) !== nothing
+            # (`table[key]`, `get(table, key, default)` and `haskey(table, key)` of a `Dict` that is a constant and a key that is a constant: the value, so that the program has that and not the table.
+            # A quoted constant: a symbol in the code is the name of a variable)
+            QuoteNode(found.value)
         elseif called === call_callback && length(call.args) >= 3
             # (`call_callback(T, f, args...)` is `f(args...)`, or no call at all where no function was registered for
             # `T`: see closures.jl. A call that gives no value is also one of functions that only throw, which has what is known of the call)
@@ -95,19 +97,24 @@ function CC.optimize(interp::OverridesInterpreter, opt::CC.OptimizationState, ca
     end
 end
 
-# What an argument of a call is when it is a constant: `Some(value)`, or `nothing` (a literal, a constant global, a value that inference found to
+# (not `Some`: `Some(x)` of a type with a free type variable is an error in Julia 1.14, and these are constants of any kind)
+struct ConstantValue
+    value::Any
+end
+
+# What an argument of a call is when it is a constant: `ConstantValue(value)`, or `nothing` (a literal, a constant global, a value that inference found to
 # be a constant, an argument of the method that it was given as a constant)
 function constant_value_of(opt::CC.OptimizationState, @nospecialize(x))
     if x isa QuoteNode
-        return Some(x.value)
+        return ConstantValue(x.value)
     elseif x isa GlobalRef
-        return isconst(x.mod, x.name) ? Some(getglobal(x.mod, x.name)) : nothing
+        return isconst(x.mod, x.name) ? ConstantValue(getglobal(x.mod, x.name)) : nothing
     elseif x isa Core.SSAValue
         t = opt.src.ssavaluetypes[x.id]
-        return t isa CC.Const ? Some(t.val) : nothing
+        return t isa CC.Const ? ConstantValue(t.val) : nothing
     elseif x isa Core.Argument
         t = opt.slottypes[x.n]
-        return t isa CC.Const ? Some(t.val) : nothing
+        return t isa CC.Const ? ConstantValue(t.val) : nothing
     elseif x isa Core.SlotNumber
         # (a variable that is set once, to a constant: a name that the code of `symbol_call` has as a constant)
         found = nothing
@@ -121,26 +128,33 @@ function constant_value_of(opt::CC.OptimizationState, @nospecialize(x))
         end
         return found === nothing || found isa Core.SlotNumber ? nothing : constant_value_of(opt, found)
     elseif x isa Symbol || x isa Number || x isa AbstractString
-        return Some(x)
+        return ConstantValue(x)
     end
     return nothing
 end
 
-# `table[key]` where `table` is a `Dict` (a constant object, as of the global `ColorSchemes.colorschemes` of 1,481 colour schemes) and `key` is a
-# constant that it has: `Some(table[key])`, so that the program holds the value that it reads, and not the table with the thousands that it does not. The table
-# is as it is when the program is compiled, where the program does not change a table of its type (`container_frozen`). A key that the table does not have is a call that throws, and is left to throw.
-function folded_dict_lookup(opt::CC.OptimizationState, call::Expr, findings)
+# `table[key]`, `get(table, key, default)` or `haskey(table, key)` where `table` is a `Dict` (a constant object, as of the global `ColorSchemes.colorschemes`
+# of 1,481 colour schemes) and `key` is a constant that it has: a `ConstantValue` of what the call gives, so that the program holds the value that it reads, and not
+# the table with the thousands that it does not. The table is as it is when the program is compiled, where the program does not change a table of its type
+# (`container_frozen`). A key that the table does not have is a call that throws (`getindex`) or gives the default (`get`), and is left as it is (`haskey` is `false`).
+function folded_dict_lookup(opt::CC.OptimizationState, called, call::Expr, findings)
     table = constant_value_of(opt, call.args[2])
     table === nothing && return nothing
-    something(table) isa Dict || return nothing
+    table.value isa Dict || return nothing
+    d = table.value::Dict
     key = constant_value_of(opt, call.args[3])
     if key === nothing
-        # (a table of names that is looked up with a name that is not known here: the names of it are tracked, in the next pass, so that a call that is given one has code of its own: see `symbol_call_plan`)
-        something(table) isa Dict{Symbol} && findings !== nothing && !any(t -> t === something(table), findings.lookups) && push!(findings.lookups, something(table))
+        # (a table that is looked up with a name that is not known here: the names of it are tracked, in the next pass, so that a call that is given one has
+        # code of its own: see `symbol_call_plan`)
+        findings === nothing || note_looked_up!(findings, d)
         return nothing
     end
-    d = something(table)::Dict
-    haskey(d, something(key)) || return nothing
+    # (only a key that is hashed and compared as Julia does it: a type with a `hash` of its own may make it of what it holds, which the program may change. The hash of a mutable
+    # object, which is its address, is what it is in this process: the answer that is folded is the one that it has here, and the table, whose keys have other addresses in the
+    # program, is not in it)
+    julia_hashed(key.value) || return nothing
+    present = haskey(d, key.value)
+    (present || called === Base.haskey) || return nothing
     # (only where the program does not change a table of the type: what the lookup gives is what the table holds when the program runs, which is what it holds now
     # if nothing writes it: the facts of the pass before, as for `fold_container_read`, and the method is optimized again if they are different)
     c = compilation()
@@ -152,7 +166,23 @@ function folded_dict_lookup(opt::CC.OptimizationState, call::Expr, findings)
         return nothing
     end
     container_frozen(c, findings, d) || return nothing
-    return Some(d[something(key)])
+    called === Base.haskey && return ConstantValue(present)
+    v = d[key.value]
+    return v isa Type ? nothing : ConstantValue(v) # (a type is a constant to inference already, and in the code a constant that `new` is given is checked when it is compiled)
+end
+
+# whether the hash and the equality of a key are those of Julia, whatever type it is (not a method that a package defines)
+function julia_hashed(@nospecialize(k))
+    T = typeof(k)
+    h = attempt(() -> which(hash, Tuple{T, UInt}))
+    e = attempt(() -> which(isequal, Tuple{T, T}))
+    return h !== nothing && e !== nothing && h.module === Base && e.module === Base
+end
+
+function note_looked_up!(findings, d::Dict)
+    d isa Dict{Symbol} || return
+    any(t -> t === d, findings.lookups) || push!(findings.lookups, d)
+    return
 end
 
 # A call that inference made with the constants that it has (`start_assemble(K, f; atomic = false)`), and whose type is a type that the constants

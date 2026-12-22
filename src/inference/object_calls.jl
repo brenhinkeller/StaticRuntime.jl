@@ -408,19 +408,22 @@ for n in 0:SYMBOL_CALL_MAX_ARGS
     end
 end
 
+# (a constant that a table of names is looked up with)
+name_like(@nospecialize(x)) = x isa Symbol
+
 # the elements of a tuple or keywords that are names (symbols that are constants), in what inference has of an argument: `(index, name)`
 function element_names(@nospecialize(t))
-    found = Tuple{Int, Symbol}[]
+    found = Tuple{Int, Any}[]
     if t isa Core.Const
         v = t.val
         if v isa Tuple || v isa NamedTuple
             for (i, x) in enumerate(v)
-                x isa Symbol && push!(found, (i, x))
+                name_like(x) && push!(found, (i, x))
             end
         end
     elseif t isa Core.PartialStruct
         for (i, ft) in enumerate(t.fields)
-            ft isa Core.Const && ft.val isa Symbol && push!(found, (i, ft.val))
+            ft isa Core.Const && name_like(ft.val) && push!(found, (i, ft.val))
         end
     end
     return found
@@ -428,17 +431,17 @@ end
 
 function (::SymbolCallGenerator)(world::UInt, source, @nospecialize(self), @nospecialize(F), @nospecialize(CV), @nospecialize(given...))
     consts = CV.parameters[1]::Tuple
-    whole = Dict{Int, Symbol}(p => s for (p, i, s) in consts if i == 0)
-    inside = Dict{Int, Vector{Tuple{Int, Symbol}}}()
+    whole = Dict{Int, Any}(p => s for (p, i, s) in consts if i == 0)
+    inside = Dict{Int, Vector{Tuple{Int, Any}}}()
     for (p, i, s) in consts
-        i == 0 || push!(get!(Vector{Tuple{Int, Symbol}}, inside, p), (i, s))
+        i == 0 || push!(get!(Vector{Tuple{Int, Any}}, inside, p), (i, s))
     end
     norig = length(given) + length(whole) # (the arguments of the method after itself)
     types = Vector{Any}(undef, norig)
     runtime = Int[]
     for p in 1:norig
         if haskey(whole, p)
-            types[p] = Symbol
+            types[p] = typeof(whole[p])
         else
             push!(runtime, p)
             types[p] = given[length(runtime)]
@@ -542,7 +545,7 @@ function (::SymbolCallGenerator)(world::UInt, source, @nospecialize(self), @nosp
 end
 
 # (a method whose code can not be taken: the call of `f`, with the names that are arguments as constants)
-function symbol_call_fallback(source, whole::Dict{Int, Symbol}, ngiven::Int)
+function symbol_call_fallback(source, whole::Dict{Int, Any}, ngiven::Int)
     given = [Symbol(:a, k) for k in 1:ngiven]
     args, g = Any[], 0
     for p in 1:(ngiven + length(whole))
@@ -566,9 +569,9 @@ function symbol_call_plan(c::Compilation, interp, @nospecialize(f), arginfo::CC.
     Base.issingletontype(F) || return nothing
     any(a -> a isa Core.TypeofVararg, argtypes) && return nothing
     # (the names that the call is given: symbols that are constants, as arguments or in the tuples and keywords that are)
-    named = Tuple{Int, Int, Symbol}[]
+    named = Tuple{Int, Int, Any}[]
     for (p, t) in enumerate(argtypes[2:end])
-        if t isa Core.Const && t.val isa Symbol
+        if t isa Core.Const && name_like(t.val)
             push!(named, (p, 0, t.val))
         else
             for (i, s) in element_names(t)
@@ -577,14 +580,14 @@ function symbol_call_plan(c::Compilation, interp, @nospecialize(f), arginfo::CC.
         end
     end
     isempty(named) && return nothing
-    # (the method that is called, for the types of the arguments: that of a package, whose lookups are followed)
-    types = Any[any(x -> x[1] == p && x[2] == 0, named) ? Symbol : CC.widenconst(argtypes[p + 1]) for p in 1:n]
+    # (the method that is called, for the types of the arguments: that of a package, whose lookups are tracked)
+    types = Any[(k = findfirst(x -> x[1] == p && x[2] == 0, named)) === nothing ? CC.widenconst(argtypes[p + 1]) : typeof(named[k][3]) for p in 1:n]
     all(t -> isconcretetype(t) || t <: Type, types) || return nothing # (a type that is an argument is passed as itself, and is not a type that a value has)
     match = object_call_method(c, F, types[1], types[2:end], CC.get_inference_world(interp))
     match === nothing && return nothing
     mod = Base.moduleroot(match.method.module)
     (mod === Base || mod === Core || mod === CC || mod === @__MODULE__) && return nothing
-    # (what is made of the names depends on the tables that are known: the call is inferred again if a pass finds another)
+    # (what is made of the names depends on the tables that are tracked: the call is inferred again if a pass finds another)
     depends!(c, sv, (:tables,))
     tracked = c.objects.tracked_names
     consts = filter(x -> x[3] in tracked, named)
