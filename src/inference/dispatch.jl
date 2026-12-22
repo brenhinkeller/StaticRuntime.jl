@@ -388,6 +388,9 @@ function CC.abstract_call_gf_by_type(interp::OverridesInterpreter, @nospecialize
     if sv isa CC.InferenceState
         plan = object_call_plan(c, interp, f, arginfo)
         plan === nothing || return redirect(interp, plan[1], plan[2], 0, arginfo, si, vtypes, sv; positions = plan[3])
+        # (a call that is given the name of an entry of a table that is looked up: code of its own for the name, see "Any function, for each name of a table" in object_calls.jl)
+        plan = symbol_call_plan(c, interp, f, arginfo, sv)
+        plan === nothing || return redirect(interp, plan[1], plan[2], 0, arginfo, si, vtypes, sv; positions = plan[3])
     end
     registered = false
     slot_argtypes = arginfo.argtypes # (what the arguments were before they were closed: see below)

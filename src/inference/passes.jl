@@ -132,7 +132,9 @@ function run_passes(c::Compilation, compile)
         more_pruned && (failure = nothing)
         more_boxes = any(((k, T),) -> T === Any ? haskey(bx.types, k) : get(bx.types, k, nothing) !== T, bx.seen)
         more_listeners = update_listeners!(c)
-        wanted = more_functions || more_callbacks || !isempty(newc) || more_boxes || slots_retry || more_listeners || more_pruned
+        # (tables that the program looks up with a name that is not known, that were found in this pass: the names of them are tracked in the next)
+        newtracked = new_tracked(c.objects)
+        wanted = more_functions || more_callbacks || !isempty(newc) || more_boxes || slots_retry || more_listeners || more_pruned || !isempty(newtracked)
         retry = function_passes < MAX_FUNCTION_PASSES && pass < MAX_FUNCTION_PASSES + SLOT_PASS_LIMIT + SLOT_NARROWINGS + 2 && wanted
         census_pass_on() && trace_census(c, pass)
         trace_on() && trace_pass(c, pass, started, slots_retry, had_failure, failure, new, more_functions, newcb, more_listeners, more_boxes, newc, wanted, retry, function_passes)
@@ -146,6 +148,7 @@ function run_passes(c::Compilation, compile)
                 add_noted!(cl, k, T)
             end
             more_functions && append!(cl.functions, new)
+            adopt_tracked!(c.objects, newtracked)
             for x in newc
                 push!(cl.cfunction_roots, Runtime.CFunctionRoot(length(cl.cfunction_roots) + 1, x[1], x[2], x[3]))
                 push!(cl.cfunction_functions, x[4])
@@ -268,6 +271,7 @@ function current_answer(c::Compilation, q::Tuple)
     k === :noted && return noted_answer(c.closures, q[2])            # the types that a `call_over_noted` of the kind is made over (noted.jl)
     k === :closures && return c.answers.closures                     # the functions, callbacks and listeners (closures.jl)
     k === :box && return get(c.boxes.types, q[2], nothing)           # the type of what a box holds (boxes.jl)
+    k === :tables && return c.objects.tracked_hash                # the names of the tables that are looked up with a name that is not known (object_calls.jl)
     o = c.objects
     k === :objready && return o.ready                                # whether the facts of the objects are there (objects.jl)
     k === :written && return written_in(o.use_written, q[2], q[3])   # whether a field is written
@@ -298,7 +302,7 @@ method again. `sv === nothing` is a read that is not made for inference (the ana
 function depends!(c::Compilation, @nospecialize(sv), q::Tuple)
     sv === nothing && return
     c.settings.share_cache && return # (the key of the cache is all of the state)
-    f = deps_findings(sv)
+    f = sv isa InferenceFindings ? sv : deps_findings(sv) # (the optimizer asks for the method that it optimizes: see `folded_dict_lookup`)
     if f === nothing
         # (a constant frame with no known caller, from an inference outside the passes such as the entry check's `code_typed`:
         # its results live in the calls of its method, which have the method as an edge. The question is kept for the method

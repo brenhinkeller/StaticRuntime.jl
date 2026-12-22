@@ -310,7 +310,7 @@ function keyable_type(c::Compilation, @nospecialize(T))
     found = false
     for i in 1:fieldcount(T) # (a loop: see `meets_any`)
         FT = fieldtype(T, i)
-        if !isconcretetype(FT) || tracked_object_type(FT)
+        if !isconcretetype(FT) || known_object_type(FT)
             found = true
             break
         end
@@ -332,7 +332,7 @@ function object_call_plan(c::Compilation, interp, @nospecialize(f), arginfo::CC.
     n = length(argtypes) - 2
     0 <= n || return nothing
     x = argtypes[2]
-    (x isa Core.Const && tracked_object_type(typeof(x.val))) || return nothing
+    (x isa Core.Const && known_object_type(typeof(x.val))) || return nothing
     # (not a type, nor another object of Julia's own (a binding, a `TypeVar`): what is called with those is chosen by
     # the value, `::Type{T}`, and they are not what a package keeps its state in)
     (x.val isa Type || parentmodule(typeof(x.val)) === Core) && return nothing
@@ -383,4 +383,212 @@ function object_keys(@nospecialize(sig), out::Vector{Any} = Any[])
         end
     end
     return out
+end
+
+
+## Any function, for each name of a table that it is given
+#
+# Julia propagates a constant into a call for inference, and compiles the method once, for the types: where `f(x, :name)` looks `:name`
+# up in a table (`ColorSchemes.colorschemes[:name]`, in a function that its caller gave the name of a keyword), the program has the lookup
+# in the whole table, and so the table. Here a call that is given a name that is a key of a table that the program looks up (a constant `Dict` of names, looked up with a name that is not known:
+# `tracked_names`), as an argument or as an element of a tuple or keywords that is one, is made `symbol_call(f, Val(C), args...)`, `C`
+# the `(position, element, name)` of the names: a generated method for each set of names (`SymbolCallGenerator`) whose code is that of
+# `f`'s method with the names as constants. What it calls with them is made so in turn, and the lookup in the table with a constant
+# name is the value that it has (`folded_dict_lookup`), so that the program has the entry and not the table. Methods of Julia are not made
+# anew (a name that is given to one of them is not followed).
+const SYMBOL_CALL_MAX_ARGS = 48
+
+struct SymbolCallGenerator <: Core.CachedGenerator end
+
+for n in 0:SYMBOL_CALL_MAX_ARGS
+    args = [Symbol(:a, k) for k in 1:n]
+    @eval function symbol_call(f, c::Val, $(args...))
+        $(Expr(:meta, :generated, SymbolCallGenerator()))
+        $(Expr(:meta, :generated_only))
+    end
+end
+
+# the elements of a tuple or keywords that are names (symbols that are constants), in what inference has of an argument: `(index, name)`
+function element_names(@nospecialize(t))
+    found = Tuple{Int, Symbol}[]
+    if t isa Core.Const
+        v = t.val
+        if v isa Tuple || v isa NamedTuple
+            for (i, x) in enumerate(v)
+                x isa Symbol && push!(found, (i, x))
+            end
+        end
+    elseif t isa Core.PartialStruct
+        for (i, ft) in enumerate(t.fields)
+            ft isa Core.Const && ft.val isa Symbol && push!(found, (i, ft.val))
+        end
+    end
+    return found
+end
+
+function (::SymbolCallGenerator)(world::UInt, source, @nospecialize(self), @nospecialize(F), @nospecialize(CV), @nospecialize(given...))
+    consts = CV.parameters[1]::Tuple
+    whole = Dict{Int, Symbol}(p => s for (p, i, s) in consts if i == 0)
+    inside = Dict{Int, Vector{Tuple{Int, Symbol}}}()
+    for (p, i, s) in consts
+        i == 0 || push!(get!(Vector{Tuple{Int, Symbol}}, inside, p), (i, s))
+    end
+    norig = length(given) + length(whole) # (the arguments of the method after itself)
+    types = Vector{Any}(undef, norig)
+    runtime = Int[]
+    for p in 1:norig
+        if haskey(whole, p)
+            types[p] = Symbol
+        else
+            push!(runtime, p)
+            types[p] = given[length(runtime)]
+        end
+    end
+    match = norig >= 1 ? object_call_method(F, types[1], types[2:end], world) : nothing
+    match === nothing && return symbol_call_fallback(source, whole, length(given))
+    orig = Base.uncompressed_ir(match.method)
+    no = 1 + norig                      # (the arguments of the method: itself, and the others)
+    nn = 3 + length(given)              # (those of `symbol_call`: itself, `f`, the constants, the others that are given)
+    localpos = vcat(sort!(collect(keys(whole))), sort!(collect(keys(inside)))) # (the arguments that the code has as variables of its own)
+    nlocal = length(localpos)
+    function slotmap(i::Int)
+        i == 1 && return 2
+        if i <= no
+            p = i - 1
+            k = findfirst(==(p), localpos)
+            k === nothing || return nn + k
+            return 3 + findfirst(==(p), runtime)
+        end
+        return i - no + nn + nlocal
+    end
+    # (the statements that are put first: the names, and the tuples and keywords that are made again with them)
+    pre = Any[]
+    for p in sort!(collect(keys(whole)))
+        push!(pre, Expr(:(=), Core.SlotNumber(nn + findfirst(==(p), localpos)), QuoteNode(whole[p])))
+    end
+    for p in sort!(collect(keys(inside)))
+        T = types[p]
+        param = Core.SlotNumber(3 + findfirst(==(p), runtime))
+        named = Dict(inside[p])
+        elements = Any[]
+        for j in 1:fieldcount(T)
+            if haskey(named, j)
+                push!(elements, QuoteNode(named[j]))
+            else
+                push!(pre, Expr(:call, Core.getfield, param, j))
+                push!(elements, Core.SSAValue(length(pre)))
+            end
+        end
+        push!(pre, Expr(:call, Core.tuple, elements...))
+        made = Core.SSAValue(length(pre))
+        push!(pre, Expr(:(=), Core.SlotNumber(nn + findfirst(==(p), localpos)), T <: NamedTuple ? Expr(:call, T, made) : made))
+    end
+    shift = length(pre)
+    sparams = match.sparams
+    function remap(@nospecialize(x))
+        if x isa Core.SlotNumber
+            return Core.SlotNumber(slotmap(x.id))
+        elseif x isa Core.SSAValue
+            return Core.SSAValue(x.id + shift)
+        elseif x isa Core.GotoNode
+            return Core.GotoNode(x.label + shift)
+        elseif x isa Core.GotoIfNot
+            return Core.GotoIfNot(remap(x.cond), x.dest + shift)
+        elseif x isa Core.ReturnNode
+            return isdefined(x, :val) ? Core.ReturnNode(remap(x.val)) : x
+        elseif x isa Core.EnterNode
+            dest = x.catch_dest == 0 ? 0 : x.catch_dest + shift
+            return isdefined(x, :scope) ? Core.EnterNode(dest, remap(x.scope)) : Core.EnterNode(dest)
+        elseif x isa Core.NewvarNode
+            return Core.NewvarNode(remap(x.slot))
+        elseif x isa Expr
+            if x.head === :static_parameter
+                v = sparams[x.args[1]]
+                return v isa Symbol || v isa Expr || v isa QuoteNode ? QuoteNode(v) : v
+            end
+            return Expr(x.head, Any[remap(a) for a in x.args]...)
+        end
+        return x
+    end
+    code = Any[pre...]
+    for st in orig.code
+        push!(code, remap(st))
+    end
+    ci = ccall(:jl_new_code_info_uninit, Ref{Core.CodeInfo}, ())
+    ci.code = code
+    nstmts = length(code)
+    stream = CC.DebugInfoStream(nothing, orig.debuginfo, length(orig.code))
+    stream.def = orig.debuginfo.def
+    stream.codelocs = vcat(zeros(Int32, 3 * shift), stream.codelocs)
+    ci.debuginfo = Core.DebugInfo(stream, nstmts)
+    ci.ssavaluetypes = nstmts
+    ci.ssaflags = vcat(zeros(UInt32, shift), orig.ssaflags)
+    names, flags = orig.slotnames, orig.slotflags
+    ci.slotnames = Symbol[Symbol("#self#"), :f, :c, (names[p + 1] for p in runtime)..., (names[p + 1] for p in localpos)..., names[no+1:end]...]
+    ci.slotflags = UInt8[0x00, 0x00, 0x00, (flags[p + 1] for p in runtime)..., (flags[p + 1] | CC.SLOT_ASSIGNEDONCE for p in localpos)..., flags[no+1:end]...]
+    ci.nargs = nn
+    ci.isva = false
+    ci.propagate_inbounds = orig.propagate_inbounds
+    ci.has_fcall = orig.has_fcall
+    ci.nospecializeinfer = orig.nospecializeinfer
+    ci.inlining = orig.inlining
+    ci.constprop = orig.constprop
+    ci.purity = orig.purity
+    ci.edges = Core.svec(CC.specialize_method(match))
+    ci.method_for_inference_limit_heuristics = match.method
+    ci.min_world = world
+    ci.max_world = world
+    return ci
+end
+
+# (a method whose code can not be taken: the call of `f`, with the names that are arguments as constants)
+function symbol_call_fallback(source, whole::Dict{Int, Symbol}, ngiven::Int)
+    given = [Symbol(:a, k) for k in 1:ngiven]
+    args, g = Any[], 0
+    for p in 1:(ngiven + length(whole))
+        haskey(whole, p) ? push!(args, QuoteNode(whole[p])) : push!(args, given[g += 1])
+    end
+    loc = LineNumberNode(Int(source.line), source.file)
+    lam = Expr(:lambda, [Symbol("#self#"), :f, :c, given...], Expr(:var"scope-block", Expr(:block, loc, Expr(:return, Expr(:call, :f, args...)))))
+    return Base.generated_body_to_codeinfo(Expr(:toplevel_pure, lam), @__MODULE__, false, loc)
+end
+
+# The arguments of `redirect` for a call `f(args...)` that is given names of a tracked table, or `nothing`: `(symbol_call, prefix, positions)`, with the
+# positions of the arguments that are passed (those that are not names). A tracked table is one that the program looks up with a name that is not known (its
+# names are those that a pass before found: see `run_passes`), so that what the call is made for is only what the program has.
+function symbol_call_plan(c::Compilation, interp, @nospecialize(f), arginfo::CC.ArgInfo, sv)
+    arginfo.fargs === nothing && return nothing # (only a call that is a statement, as for `object_call_plan`)
+    argtypes = arginfo.argtypes
+    n = length(argtypes) - 1
+    1 <= n <= SYMBOL_CALL_MAX_ARGS || return nothing
+    f isa Core.Builtin && return nothing
+    F = typeof(f)
+    Base.issingletontype(F) || return nothing
+    any(a -> a isa Core.TypeofVararg, argtypes) && return nothing
+    # (the names that the call is given: symbols that are constants, as arguments or in the tuples and keywords that are)
+    named = Tuple{Int, Int, Symbol}[]
+    for (p, t) in enumerate(argtypes[2:end])
+        if t isa Core.Const && t.val isa Symbol
+            push!(named, (p, 0, t.val))
+        else
+            for (i, s) in element_names(t)
+                push!(named, (p, i, s))
+            end
+        end
+    end
+    isempty(named) && return nothing
+    # (the method that is called, for the types of the arguments: that of a package, whose lookups are followed)
+    types = Any[any(x -> x[1] == p && x[2] == 0, named) ? Symbol : CC.widenconst(argtypes[p + 1]) for p in 1:n]
+    all(t -> isconcretetype(t) || t <: Type, types) || return nothing # (a type that is an argument is passed as itself, and is not a type that a value has)
+    match = object_call_method(c, F, types[1], types[2:end], CC.get_inference_world(interp))
+    match === nothing && return nothing
+    mod = Base.moduleroot(match.method.module)
+    (mod === Base || mod === Core || mod === CC || mod === @__MODULE__) && return nothing
+    # (what is made of the names depends on the tables that are known: the call is inferred again if a pass finds another)
+    depends!(c, sv, (:tables,))
+    tracked = c.objects.tracked_names
+    consts = filter(x -> x[3] in tracked, named)
+    isempty(consts) && return nothing
+    positions = Int[p + 1 for p in 1:n if !any(x -> x[1] == p && x[2] == 0, consts)]
+    return (symbol_call, Any[f, Val(Tuple(consts))], positions)
 end

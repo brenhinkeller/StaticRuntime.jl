@@ -14,8 +14,8 @@
 
 # (a type whose objects are known one by one: a struct that is not a bits type, as those are values that the code makes
 # by other means than `new`, `reinterpret` say, and a singleton is a constant to inference already)
-tracked_object_type(@nospecialize(S)) = S isa DataType && isconcretetype(S) && isstructtype(S) && !isbitstype(S) && !(S <: Core.GenericMemory) && !(S <: Array) &&
-                                        !(S <: Core.MethodInstance) && !(S <: Core.CodeInstance) && !(S <: Method) && !(S <: Core.TypeName) && !(S <: Module) && !(S <: Task)
+known_object_type(@nospecialize(S)) = S isa DataType && isconcretetype(S) && isstructtype(S) && !isbitstype(S) && !(S <: Core.GenericMemory) && !(S <: Array) &&
+                                      !(S <: Core.MethodInstance) && !(S <: Core.CodeInstance) && !(S <: Method) && !(S <: Core.TypeName) && !(S <: Module) && !(S <: Task)
 
 # (kept with the method while its facts are recorded, and found again when they are replayed, as the stores in the slots
 # are: a pass that takes a method from the cache does not look at its code again)
@@ -120,7 +120,7 @@ function fold_field_read(c::Compilation, argtypes::Vector{Any}, @nospecialize(sv
     v = getfield(x, i)
     # (only what is worth knowing as a constant: an object, which is what the reads of its fields are known of, or what
     # a field of an abstract type holds)
-    (tracked_object_type(typeof(v)) || !isconcretetype(fieldtype(S, i))) || return nothing
+    (known_object_type(typeof(v)) || !isconcretetype(fieldtype(S, i))) || return nothing
     o = c.objects
     depends!(c, sv, (:objready,)) # (what is read is known once the facts are there: see passes.jl)
     if !o.ready
@@ -185,7 +185,7 @@ function fold_container_read(c::Compilation, @nospecialize(f), argtypes::Vector{
         v = x[key]
         ET = eltype(x)
     end
-    (tracked_object_type(typeof(v)) || !isconcretetype(ET)) || return nothing
+    (known_object_type(typeof(v)) || !isconcretetype(ET)) || return nothing
     o = c.objects
     depends!(c, sv, (:objready,)) # (see passes.jl)
     if !o.ready
@@ -217,7 +217,7 @@ end
 # of the type (`unattributed`).
 
 # (a field of an object whose stores are kept by object: a field of an abstract type of a mutable struct)
-object_slot(@nospecialize(S), name) = S isa DataType && ismutabletype(S) && tracked_object_type(S) && name isa Symbol && Base.fieldindex(S, name, false) != 0 && needs_slot_type(fieldtype(S, name))
+object_slot(@nospecialize(S), name) = S isa DataType && ismutabletype(S) && known_object_type(S) && name isa Symbol && Base.fieldindex(S, name, false) != 0 && needs_slot_type(fieldtype(S, name))
 
 function add_object_store!(c::Compilation, key, @nospecialize(T), table::Dict)
     o = c.objects
@@ -289,7 +289,7 @@ end
 # (whether an argument of a method can be an object whose stores are kept: a mutable struct with a field of an abstract
 # type)
 function holds_object_slots(@nospecialize(P))
-    (P isa DataType && ismutabletype(P) && tracked_object_type(P)) || return false
+    (P isa DataType && ismutabletype(P) && known_object_type(P)) || return false
     for i in 1:fieldcount(P) # (a loop: see `meets_any`)
         needs_slot_type(fieldtype(P, i)) && return true
     end
@@ -322,7 +322,7 @@ end
 # object: a mutable struct with a field of an abstract type, or an immutable struct of such)
 function leads_to_slots_type(@nospecialize(P), depth::Int = 0)
     holds_object_slots(P) && return true
-    (depth < 2 && P isa DataType && isconcretetype(P) && isstructtype(P) && !ismutabletype(P) && tracked_object_type(P)) || return false
+    (depth < 2 && P isa DataType && isconcretetype(P) && isstructtype(P) && !ismutabletype(P) && known_object_type(P)) || return false
     for i in 1:fieldcount(P) # (a loop: see `meets_any`)
         leads_to_slots_type(fieldtype(P, i), depth + 1) && return true
     end
@@ -551,7 +551,7 @@ function leads_to_object_slots(c::Compilation, @nospecialize(x), depth::Int = 0)
     x isa Type && return false # (a type is a constant to inference already, as `Type{Int64}`: see `given_constants`)
     T = typeof(x)
     holds_object_slots(T) && return true
-    (depth < 2 && isstructtype(T) && !ismutabletype(T) && tracked_object_type(T)) || return false
+    (depth < 2 && isstructtype(T) && !ismutabletype(T) && known_object_type(T)) || return false
     for i in 1:fieldcount(T)
         isdefined(x, i) && leads_to_object_slots(c, getfield(x, i), depth + 1) && return true
     end
@@ -563,7 +563,7 @@ end
 function worth_knowing(@nospecialize(a), name)
     a isa Core.Const || return false
     S = typeof(a.val)
-    (tracked_object_type(S) && ismutabletype(S)) || return false # (inference knows what an immutable constant holds)
+    (known_object_type(S) && ismutabletype(S)) || return false # (inference knows what an immutable constant holds)
     i = name isa Symbol ? Base.fieldindex(S, name, false) : (name isa Integer && 1 <= name <= fieldcount(S) ? Int(name) : 0)
     i == 0 && return false
     return needs_slot_type(fieldtype(S, i))

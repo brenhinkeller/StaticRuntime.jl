@@ -277,6 +277,13 @@ Base.@kwdef mutable struct ObjectState
     keyed_objects::Vector{Any} = Any[]                                # the object of each `ObjectKey{N}`
     key_index::IdDict{Any, Int} = IdDict{Any, Int}()
     call_methods::Dict{Tuple{Any, UInt}, Any} = Dict{Tuple{Any, UInt}, Any}() # `object_call_method` of each signature and world
+    # (compilation) the tables of names that the program looks up with a name that is not known (`seen_tables`, found by the optimizer: see `folded_dict_lookup`), and those of
+    # them that the names are tracked for (`tracked`, which a pass adopts what the passes before found of: see `run_passes`), with their names
+    seen_tables::Vector{Any} = Any[]
+    seen_tables_set::Base.IdSet{Any} = Base.IdSet{Any}()
+    tracked::Base.IdSet{Any} = Base.IdSet{Any}()
+    tracked_names::Set{Symbol} = Set{Symbol}()
+    tracked_hash::UInt = UInt(0)                                     # (of the names: the answer to `(:tables,)`, see `current_answer`)
     keyable::IdDict{Any, Bool} = IdDict{Any, Bool}()                    # `keyable_type` of each type
     remakers::Dict{Tuple{Any, Symbol}, Any} = Dict{Tuple{Any, Symbol}, Any}() # (compilation) `remade_by` of each field (boxes.jl)
 end
@@ -531,6 +538,7 @@ function inference_key(target::Target, settings::Settings, registered::Registere
     h = hash(boxes_hash(boxes), h)
     h = hash(slots_hash(slots), h)
     h = hash(objects_hash(objects), h)
+    h = hash(objects.tracked_hash, h)
     return h % Int
 end
 
@@ -641,6 +649,7 @@ Base.@kwdef mutable struct InferenceFindings
     callback_call_requested::Bool = false
     box_function_seen::Bool = false
     deps::Union{Nothing, Dict{Any, Any}} = nothing # questions asked of the compilation's state, with their answers (passes.jl)
+    lookups::Vector{Any} = Any[]                      # the tables of names that the method looks up with a name that is not known (`folded_dict_lookup`)
 end
 
 findings_of(x) = CC.traverse_analysis_results(x) do @nospecialize result
@@ -696,9 +705,37 @@ function replay_findings!(c::Compilation, interp, root)
         f.union_used && (cl.union_used = true)
         f.callback_call_requested && (cl.callback_call_requested = true)
         f.box_function_seen && (cl.box_function_seen = true)
+        for d in f.lookups
+            note_seen_table!(c.objects, d)
+        end
         for (src, mi) in f.boxes
             learn_boxes!(c.boxes, src, mi)
         end
     end
+    return
+end
+
+# A table of names that the program looks up with a name that is not known when it is compiled (found in the code of a method: see `folded_dict_lookup`)
+function note_seen_table!(o::ObjectState, @nospecialize(table))
+    table in o.seen_tables_set && return
+    push!(o.seen_tables_set, table)
+    push!(o.seen_tables, table)
+    return
+end
+
+# The tables that were looked up in the passes before and are not tracked yet: they are adopted at the end of a pass that finds them
+# (the names of the tables are what a call that is given one is made over, in the next pass: see "Any function, for each name of a table" in object_calls.jl)
+new_tracked(o::ObjectState) = Any[d for d in o.seen_tables if !(d in o.tracked)]
+
+function adopt_tracked!(o::ObjectState, tables)
+    for d in tables
+        push!(o.tracked, d)
+        union!(o.tracked_names, keys(d))
+    end
+    h = UInt(0)
+    for k in o.tracked_names
+        h += hash(k)
+    end
+    o.tracked_hash = hash(length(o.tracked_names), h)
     return
 end

@@ -461,3 +461,38 @@ end
         end
     end
 end
+
+# A lookup in a constant `Dict` with a constant key gives the value that is looked up, and the program does not hold the table: a tracked_dict of thousands of
+# entries (the colour schemes of ColorSchemes.jl: two megabytes) is not in the binary of a program that reads one entry
+const FOLDED_TABLE = Dict(Symbol("k", i) => collect(1.0:1000.0) .+ i for i in 1:200)
+folded_lookup() = (println(sum(FOLDED_TABLE[:k7])); 0)
+folded_lookup_output(exe) = first(split(readchomp(`$exe`), '\n'))
+
+@testset "A lookup in a constant Dict with a constant key is folded" begin
+    exe = compile_main(folded_lookup)
+    @test folded_lookup_output(exe) == "507500.0"
+    @test filesize(exe) < 400_000 # (200 vectors of 8 kB are 1.6 MB)
+end
+
+# The lookup is not folded where the program changes a table of its type: it gives what the table holds when the program runs
+const MUTATED_TABLE = Dict(Symbol("m", i) => collect(1.0:500.0) .+ i for i in 1:5)
+mutated_lookup() = (MUTATED_TABLE[:m1] = [1.0, 2.0]; println(sum(MUTATED_TABLE[:m1])); 0)
+
+@testset "A lookup in a table that the program changes is not folded" begin
+    exe = compile_main(mutated_lookup)
+    @test folded_lookup_output(exe) == "3.0"
+end
+
+# A name that is given to a function that looks it up in a table (a constant Dict of names that the program looks up with a name that is not known) is followed through the functions that pass it on,
+# through the keywords of a call too, so that the program has the entry that it reads and not the tracked dict (the colour schemes that UnicodePlots is given by name: 2.4 MB)
+const TRACKED_DICT = Dict(Symbol("entry", i) => collect(1.0:500.0) .+ i for i in 1:300)
+tracked_dict_pick(name::Symbol) = TRACKED_DICT[name]
+tracked_dict_inner(x::Int; scheme::Symbol = :entry1, scale::Int = 1) = sum(tracked_dict_pick(scheme)) * x * scale
+tracked_dict_outer(x::Int; scheme::Symbol = :entry1, scale::Int = 1) = tracked_dict_inner(x + 1; scheme, scale)
+tracked_dict_lookup() = (println(tracked_dict_outer(1; scheme = :entry7, scale = 2)); 0)
+
+@testset "A name of a tracked dict is followed to the lookup, through functions and keywords" begin
+    exe = compile_main(tracked_dict_lookup)
+    @test folded_lookup_output(exe) == string(tracked_dict_outer(1; scheme = :entry7, scale = 2))
+    @test filesize(exe) < 500_000 # (300 vectors of 4 kB are 1.2 MB)
+end
