@@ -114,8 +114,7 @@ end
     @test StaticRuntime.type_hash(Union{Int, String}) == StaticRuntime.type_hash(Union{String, Int})
 end
 
-# The version of the registry is a hash of what it has: the same content is the same version, in any order of registering and in any process (what was inferred for a version is found by every session that has it), and
-# another content is another version. (A registry of its own is used here, not the one of the process.)
+# The version of the registry is a hash of what it has: the same content is the same version, in any order of registering and in any process (it is kept so for a cache that compilations or sessions might share: see `type_hash`), and another content is another version. (A registry of its own is used here, not the one of the process.)
 const REGISTRY_PROBE = """
     using StaticRuntime
     S = StaticRuntime
@@ -167,7 +166,7 @@ end
 @testset "The globals that can be changed are these" begin
     allowed = Dict(
         "StaticRuntime" => [:REGISTRY, :method_table,                                           # what is registered, and Julia's overlay table
-                            :CURRENT_COMPILATION, :LAST_COMPILATION, :COMPILATION_COUNT, :COMPILATION_LOCK, # (the compiler's: to be passed on)
+                            :CURRENT_COMPILATION, :LAST_COMPILATION, :COMPILATION_LOCK, # (the compiler's: to be passed on)
                             :DISPATCH_STATS, :DISPATCH_STATS_ON, :CRASH_REPORTS, :wrapper_counter, # (diagnostics and the testing helpers)
                             :CRC32C_TABLE],                                                      # (only read)
         "StaticRuntime.Runtime" => [:PROCESS])

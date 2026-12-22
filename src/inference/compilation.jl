@@ -353,10 +353,9 @@ end
 
 Compilation(settings::Settings, registered::Registered = Registered(); target::Target = default_target()) = Compilation(; settings, registered, target)
 
-# The name of a compilation's inference cache: unique (time, process and count, so that code instances made by the
+# The name of a compilation's inference cache: unique (the time and the process, so that code instances made by the
 # precompile workload, in another process, are never found).
-const COMPILATION_COUNT = Threads.Atomic{Int}(0)
-new_compilation_id() = Int(hash((time_ns(), getpid(), Threads.atomic_add!(COMPILATION_COUNT, 1))) >> 1)
+new_compilation_id() = Int(hash((time_ns(), getpid())) >> 1)
 
 # A warning found during inference, said once when the compilation ends (a `@generated` function's code runs during
 # inference, where writing to a terminal would switch tasks, which is not allowed there).
@@ -469,9 +468,10 @@ end
 
 ## The key of the inference cache
 
-# A hash of a type that is the same in every process (an `objectid` is not), so that what the precompile workload infers
-# is found by the sessions that load the package. `hash` of a `Union` is the same for all unions, so unions, and types
-# with unions among their parameters (`Tuple{Union{A,B}}`), are hashed by their parts.
+# A hash of a type that tells unions apart: `hash` of a `Union` is the same for all unions, so unions, and types
+# with unions among their parameters (`Tuple{Union{A,B}}`), are hashed by their parts. It is also the same in every process (an
+# `objectid` is not), on purpose: no cache is shared between compilations now, but the key of one that was (what a state *is*, and not
+# which objects hold it) would need it, so that the results of a precompile workload could be found by the sessions that load the package.
 function type_hash(@nospecialize(T))
     T isa Union && return hash(sort!(UInt[type_hash(t) for t in Base.uniontypes(T)]))
     if T isa DataType && !isempty(T.parameters)
@@ -661,14 +661,10 @@ end
 # (the names of the tables are what a call that is given one is made over, in the next pass: see "Any function, for each name of a table" in object_calls.jl)
 new_tracked(o::ObjectState) = Any[d for d in o.seen_tables if !(d in o.tracked)]
 
-# The names of a named tuple are the names of its fields, which are generic (`:x`, `:color`): they are tracked only if it holds a page or more of data, as a call
-# is made for each name that is tracked, and a small named tuple would cost more in copies of code than it holds
-const TRACKED_NAMED_TUPLE_MIN_BYTES = 16 * 1024
-
 function adopt_tracked!(o::ObjectState, tables)
     for d in tables
         push!(o.tracked, d)
-        (d isa NamedTuple && Base.summarysize(d) < TRACKED_NAMED_TUPLE_MIN_BYTES) || union!(o.tracked_names, keys(d))
+        union!(o.tracked_names, keys(d))
     end
     h = UInt(0)
     for k in o.tracked_names
