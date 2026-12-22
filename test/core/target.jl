@@ -21,6 +21,38 @@ replacement(f, triple; replace_libs = false) = StaticRuntime.target_replacement(
     @test isfile(obj) && filesize(obj) > 1000
 end
 
+# `cpu`: the host's own CPU for a program that is made for the host, the generic one for what is made to be taken elsewhere, and what is asked for
+@testset "cpu" begin
+    host = StaticRuntime.default_target()
+    check(cpu, product = :executable) = StaticRuntime.with_cpu(host, cpu, product)
+    @test check(:auto) === host && check(:native) === host
+    @test StaticRuntime.static_target(check(:auto, :object)).machine.cpu == "generic" # (objects are for other machines)
+    @test StaticRuntime.static_target(check(:native, :object)).machine.cpu == StaticRuntime.default_static_target().machine.cpu
+    @test StaticRuntime.static_target(check(:generic)).machine.cpu == "generic"
+    @test StaticRuntime.static_target(check("apple-m2")).machine.cpu == "apple-m2"
+    @test_throws ArgumentError check(:fastest)
+    @test_throws ArgumentError check("")
+    @test_throws ArgumentError StaticRuntime.with_cpu(StaticRuntime.cross_target("x86_64-unknown-linux-gnu"), :generic, :executable)
+    # (a triple has the CPU that is asked for, a target that is made already has its own)
+    @test StaticRuntime.cross_target_for_cpu("x86_64-unknown-linux-gnu", :auto).static.machine.cpu == "generic"
+    @test StaticRuntime.cross_target_for_cpu("x86_64-unknown-linux-gnu", "skylake").static.machine.cpu == "skylake"
+    same, other = StaticRuntime.host_arch() === :x86_64 ? ("x86_64", "aarch64") : ("aarch64", "x86_64") # (the architecture of the host, and another)
+    @test_throws ArgumentError StaticRuntime.cross_target_for_cpu(other * "-unknown-linux-gnu", :native)
+    @test StaticRuntime.cross_target_for_cpu(same * "-unknown-linux-gnu", :native).static.machine.cpu == StaticRuntime.default_static_target().machine.cpu
+    @test_throws ArgumentError StaticRuntime.check_options(:compile_executable, true, StaticRuntime.default_static_target(), nothing, :auto, :executable, "skylake")
+    @test_throws ArgumentError StaticRuntime.check_options(:compile_executable, true, StaticRuntime.cross_target("x86_64-unknown-linux-gnu"), nothing, :auto, :executable, "skylake")
+    @test StaticRuntime.check_options(:compile_executable, true, "x86_64-unknown-linux-gnu", nothing, :auto, :executable, "skylake").made_for.static.machine.cpu == "skylake"
+    @test StaticRuntime.with_cpu(StaticRuntime.cross_target("x86_64-unknown-linux-gnu"), :auto, :executable) isa StaticRuntime.CrossTarget
+    # (the program is the same for any of them: only the machine code differs)
+    f() = (println(sum(Float32[i for i in 1:(100 + time_ns() >> 63)])); 0)
+    main = StaticRuntime.make_main(f)
+    types = (Int, Ptr{Ptr{UInt8}})
+    for cpu in (:auto, :generic)
+        exe = compile_executable(main, types, mktempdir(), "cpu_$cpu"; small = true, strict = false, cpu)
+        @test readchomp(`$exe`) == "5050.0\n0"
+    end
+end
+
 # the kernels of BLAS that are written in Julia (for a program made for another target) fill and read fresh arrays through pointers: the arrays have to be preserved, or the stores that fill them are dropped
 @testset "Level 1 kernels of fresh arrays" begin
     LA = Base.get_extension(StaticRuntime, :StaticRuntimeLinearAlgebraExt)

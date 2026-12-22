@@ -214,17 +214,25 @@ end
 # What the keywords say, checked, and the target that the code is made for (`made_for`) and the one that it is made with (`target`: the host's, for what is
 # made for another by retargeting). `libraries` is what the program does with the libraries that it calls (`:system`, `:bundle`, `:error`) and `replace_libs`
 # whether those with a replacement in Julia are replaced.
-function check_options(name::Symbol, foreign::Bool, target, libraries, gc, product)
+function check_options(name::Symbol, foreign::Bool, target, libraries, gc, product, cpu = :auto)
     libraries === nothing || libraries in (:system, :bundle, :replace, :error) || throw(ArgumentError("`libraries` is `:system`, `:bundle`, `:replace` or `:error`, not `$(repr(libraries))`"))
     # (a cosmopolitan target is a program for the architecture that it is of, which `compile_executable` makes, and merges with those of the others, in one file: a library, or the code of a program, is not made for it)
     name === :compile_executable || !(target === :cosmopolitan || target isa Union{AbstractVector, Tuple} || is_cosmopolitan(target)) ||
         throw(ArgumentError("$COSMOPOLITAN_ONLY (not `$name`)"))
-    target = resolve_target(target)
+    # (`cpu` is for a program that is made for a triple, or the host: a `StaticTarget` or a `Target` that was made already has the CPU that it was made with)
+    check_cpu(cpu)
+    cpu === :auto || !(target isa StaticCompiler.StaticTarget) || throw(ArgumentError(CPU_OF_TARGET))
+    if target isa AbstractString && !is_host(target)
+        target = cross_target_for_cpu(target, cpu)
+        cpu = :auto # (made with it)
+    else
+        target = resolve_target(target)
+    end
     product in (:executable, :object, :llvmir) || throw(ArgumentError("`output` is `:executable`, `:object` or `:llvmir`, not `$(repr(product))`"))
     # (another system or architecture than the host's: the code is made for the host and the last steps are the target's, see cross.jl. Only a program is made for it, and not what looks at the code or a library)
     is_foreign(target) && !foreign && throw(ArgumentError("`target` is not the host's: only `compile_executable` can make a program for it (not `$name`)"))
-    # (`output = :object` or `:llvmir` is made by the same steps as for another target, with the host's: the code of the generic CPU)
-    product === :executable || is_cross(target) || (target = cross_target(target.triple))
+    # (the CPU: the host's own for a program that is made for the host, and the generic one for what is made by the steps of another target: see `with_cpu`)
+    target = with_cpu(target, cpu, product)
     # (the code for a target that is made by retargeting does not use what only the host's CPU has)
     made_for = target
     target = is_cross(target) ? generic_host_target() : static_target(target) # (what StaticCompiler is given of it, here and in the checks)
@@ -235,6 +243,38 @@ function check_options(name::Symbol, foreign::Bool, target, libraries, gc, produ
     replace_libs && (libraries = can_load_libraries(made_for) ? :bundle : :system)
     check_gc(gc)
     return (; target, made_for, libraries, replace_libs)
+end
+
+# The CPU that a program is made for (`cpu` of `compile_executable` and the others): `:auto` is the host's own CPU, with all of its instructions and vector widths, for a program that is made for the host
+# (an executable or a library), and the generic CPU of the architecture for the code that is made by the steps of another target (`output = :object` or `:llvmir`, which are made to be taken to other machines).
+# `:native` is the host's CPU for those too; `:generic` is the generic CPU, for a program that is to run on any machine of the architecture; a name (`"skylake"`, `"apple-m1"`) is that CPU. The IR is made for the
+# generic CPU where the steps are those of another target (see `generic_host_target`), and the machine code for the CPU that is asked for. The libraries of the machine are not for a program that is not made
+# for its own CPU (`can_load_libraries`): `libraries` is `:replace` unless it is given.
+check_cpu(cpu::AbstractString) = !isempty(cpu) || throw(ArgumentError("`cpu` is `:auto`, `:native`, `:generic` or the name of a CPU, not an empty string"))
+check_cpu(cpu::Symbol) = cpu in (:auto, :native, :generic) || throw(ArgumentError("`cpu` is `:auto`, `:native`, `:generic` or the name of a CPU, not `$(repr(cpu))`"))
+function with_cpu(target::HostTarget, cpu, product::Symbol)
+    check_cpu(cpu)
+    cpu === :auto && return product === :executable ? target : cross_target(target.triple)
+    cpu === :native && return product === :executable ? target : native_cross_target(target.triple)
+    return cross_target(target.triple; cpu = cpu === :generic ? "generic" : String(cpu))
+end
+function with_cpu(target::CrossTarget, cpu, product::Symbol)
+    check_cpu(cpu)
+    cpu === :auto || throw(ArgumentError(CPU_OF_TARGET))
+    return target
+end
+const CPU_OF_TARGET = "`cpu` is for a program that is made for the host or for a triple (`target = \"x86_64-unknown-linux-gnu\"`): a target that is made already has its CPU, which `cross_target(triple; cpu = ...)` says"
+# the target for a triple that is not the host's, with the CPU that `cpu` says (the generic one unless it is a name: the host's own is for the same architecture, whatever the system)
+function cross_target_for_cpu(triple::AbstractString, cpu)
+    cpu === :auto && return cross_target(triple)
+    cpu === :generic && return cross_target(triple; cpu = "generic")
+    cpu === :native && return triple_arch(triple) == host_arch() ? native_cross_target(triple) : throw(ArgumentError("`cpu = :native` is the CPU of the host, which `$triple` is not an architecture of: give the name of a CPU"))
+    return cross_target(triple; cpu = String(cpu))
+end
+# the host's CPU, for the code that is made by the steps of another target
+function native_cross_target(triple::AbstractString)
+    machine = default_static_target().machine
+    return cross_target(triple; cpu = machine.cpu, features = machine.features)
 end
 
 # What is done to the code of a program when it has been made, as a function of the module (`llvm_postprocess`): the runtime is linked to it (`link_runtime!`).
@@ -264,10 +304,10 @@ end
 function front_end(make, name::Symbol, @nospecialize(args...); program::Bool = false, foreign::Bool = false, bounded::Bool = false, product::Symbol = :executable,
                    method_table = method_table, params = nothing, strict::Bool = true, stub_errors::Bool = true, allow = (), gc = default_gc(), target = default_target(),
                    libraries::Union{Symbol, Nothing} = nothing, small::Bool = false, optimize::Union{Bool, Symbol} = default_optimize(), merge_functions::Bool = true, strip::Bool = true, llvm_postprocess = nothing, inspect_llvm = nothing,
-                   split_limit::Int = DEFAULT_SPLIT_LIMIT, dispatch_limit::Int = DEFAULT_DISPATCH_LIMIT, slot_limit::Int = DEFAULT_SLOT_LIMIT, regexes = (), kwargs...)
+                   split_limit::Int = DEFAULT_SPLIT_LIMIT, dispatch_limit::Int = DEFAULT_DISPATCH_LIMIT, slot_limit::Int = DEFAULT_SLOT_LIMIT, regexes = (), cpu::Union{Symbol, AbstractString} = :auto, kwargs...)
     # (before the target is looked at: what the toolchain is says which C library a program for Windows has)
     get(kwargs, :llvm_to_clang, false) === true && target isa Target && (target = ir_target(target))
-    (; target, made_for, libraries, replace_libs) = check_options(name, foreign, target, libraries, gc, product)
+    (; target, made_for, libraries, replace_libs) = check_options(name, foreign, target, libraries, gc, product, cpu)
     register_custom_deepcopy!() # (this can change the registry, which the compilation takes a copy of when it starts)
     # With a postprocess of the caller's, the code is given to it as `strip` says.
     stages = optimize_stages(optimize)
