@@ -78,9 +78,9 @@ function static_deepcopy_memory(x::Memory, ::Type{T}, stackdict::IdDict) where {
     return dest
 end
 
-function static_deepcopy(x::Array{T,N}, stackdict::IdDict) where {T,N}
+function static_deepcopy(x::Array{T, N}, stackdict::IdDict) where {T, N}
     haskey(stackdict, x) && return stackdict[x]::typeof(x)
-    y = stackdict[x] = Array{T,N}(undef, ntuple(Base.Returns(0), Val{N}()))
+    y = stackdict[x] = Array{T, N}(undef, ntuple(Base.Returns(0), Val{N}()))
     setfield!(y, :ref, static_deepcopy(x.ref, stackdict))
     setfield!(y, :size, x.size)
     return y
@@ -95,7 +95,7 @@ function static_deepcopy(x::GenericMemoryRef, stackdict::IdDict)
     return dest
 end
 
-function static_deepcopy(x::Union{Dict,IdDict}, stackdict::IdDict)
+function static_deepcopy(x::Union{Dict, IdDict}, stackdict::IdDict)
     haskey(stackdict, x) && return stackdict[x]::typeof(x)
     isbitstype(eltype(x)) && return (stackdict[x] = copy(x))
     dest = empty(x)

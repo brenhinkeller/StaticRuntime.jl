@@ -23,7 +23,7 @@ reached with them).
 function implicated_slot_keys(c::Compilation, @nospecialize(e))
     keys = Any[]
     (e isa Runtime.UnsupportedCodeError && !isempty(c.inferred)) || return keys
-    wanted = Set{Tuple{String,String,Int}}()
+    wanted = Set{Tuple{String, String, Int}}()
     for (_, sites) in e.sites, site in sites
         union!(wanted, site.methods)
     end
@@ -100,7 +100,8 @@ function run_passes(c::Compilation, compile)
                     # slots, and compile once more with the others)
                     s.narrowed += 1
                     for k in implicated
-                        delete!(s.types, k); push!(s.open, k)
+                        delete!(s.types, k)
+                        push!(s.open, k)
                         c.settings.why && note_open_reason!(s, k, string("pass ", pass, ": it was read by the code that failed to compile (the pass is made again without it)"))
                     end
                     trace_on() && trace("pass ", pass, ": the slots that the code that failed read are given up (", length(implicated), "): ", first(join((string(k) for k in implicated), ", "), 1500))
@@ -109,7 +110,8 @@ function run_passes(c::Compilation, compile)
                 elseif s.mode === :on && !isempty(s.types) && c.settings.slots_fallback && !s.fell_back
                     # (the slot types may be what failed: compile once more without them)
                     s.fell_back = true
-                    empty!(s.types); s.type_slots = false
+                    empty!(s.types)
+                    s.type_slots = false
                     s.mode = :off
                     slots_retry = true
                     failure = nothing
@@ -123,7 +125,7 @@ function run_passes(c::Compilation, compile)
         more_functions = cl.dispatch_requested && !isempty(new) && (failure !== nothing || had_failure || !strict || cl.union_used || cl.box_function_seen)
         # (types that the code says that the program has: callbacks, if a call of a callback was inferred, and those of a kind of
         # `call_over_noted` that was asked for. Another pass is made over them)
-        newcb = Tuple{Any,Type}[x for x in cl.seen_noted if !(x[2] in get(cl.noted, x[1], Type[])) && (x[1] isa Symbol ? x[1] in cl.asked_noted : cl.callback_call_requested)]
+        newcb = Tuple{Any, Type}[x for x in cl.seen_noted if !(x[2] in get(cl.noted, x[1], Type[])) && (x[1] isa Symbol ? x[1] in cl.asked_noted : cl.callback_call_requested)]
         more_callbacks = !isempty(newcb)
         # (a call over the registered types that has a case that can not be compiled: that case is left out in the next pass)
         more_pruned = failure isa UnsupportedCodeError && prune_unviable!(c, failure)
@@ -238,10 +240,16 @@ function pass_answers(c::Compilation)
     u = UInt(0)
     for t in s.universe; u += type_hash(t); end
     th = UInt(0)
-    for t in s.thrown; th += type_hash(t); end # (the exceptions that a `catch e` is made over: part of the same answer)
+    # (the exceptions that a `catch e` is made over: part of the same answer)
+    for t in s.thrown
+        th += type_hash(t)
+    end
     u = hash(th, u)
     tv = UInt(0)
-    for T in s.type_values; tv += T isa Type ? type_hash(T) : hash(T); end # (a set: the order that they were found in does not matter)
+    # (a set: the order that they were found in does not matter)
+    for T in s.type_values
+        tv += T isa Type ? type_hash(T) : hash(T)
+    end
     tv = hash(s.type_slots, hash(length(s.type_values), tv))
     lt = UInt(0)
     for F in cl.listener_types; lt += type_hash(F); end
@@ -297,7 +305,7 @@ function depends!(c::Compilation, @nospecialize(sv), q::Tuple)
         # (`orphan_deps`), and a different answer takes away what has it as an edge)
         mi = deps_root_instance(sv)
         if mi isa Core.MethodInstance
-            deps = get!(Dict{Any,Any}, c.orphan_deps, mi)
+            deps = get!(Dict{Any, Any}, c.orphan_deps, mi)
             haskey(deps, q) || (deps[q] = current_answer(c, q))
             return
         end
@@ -308,7 +316,7 @@ function depends!(c::Compilation, @nospecialize(sv), q::Tuple)
         return
     end
     deps = f.deps
-    deps === nothing && (deps = f.deps = Dict{Any,Any}())
+    deps === nothing && (deps = f.deps = Dict{Any, Any}())
     haskey(deps, q) || (deps[q] = current_answer(c, q))
     return
 end
@@ -345,7 +353,7 @@ function invalidate_stale!(c::Compilation)
     started = time()
     lost = c.deps_lost || !c.settings.reuse # (`STATIC_RUNTIME_REUSE=0`: nothing is kept)
     c.deps_lost = false
-    live = IdDict{Core.MethodInstance,Core.CodeInstance}()
+    live = IdDict{Core.MethodInstance, Core.CodeInstance}()
     owner = c.inferred[1][2]
     for (mi, o) in c.inferred
         o === owner || continue
@@ -354,7 +362,7 @@ function invalidate_stale!(c::Compilation)
         ci === nothing || (live[mi] = ci)
     end
     stale = Core.MethodInstance[]
-    changed = Dict{Symbol,Int}() # (for `STATIC_RUNTIME_TRACE`: the kinds of the questions that were answered differently)
+    changed = Dict{Symbol, Int}() # (for `STATIC_RUNTIME_TRACE`: the kinds of the questions that were answered differently)
     function answered(deps)
         for (q, a) in deps
             isequal(current_answer(c, q), a) && continue
@@ -381,7 +389,7 @@ function invalidate_stale!(c::Compilation)
         end
         direct = length(stale)
         # (what has one of them as an edge: what calls it, or has its code inlined; and what has that, and so on)
-        callers = IdDict{Core.MethodInstance,Vector{Core.MethodInstance}}()
+        callers = IdDict{Core.MethodInstance, Vector{Core.MethodInstance}}()
         for (mi, ci) in live, e in ci.edges
             callee = e isa Core.CodeInstance ? CC.get_ci_mi(e) : e isa Core.MethodInstance ? e : nothing
             callee isa Core.MethodInstance || continue

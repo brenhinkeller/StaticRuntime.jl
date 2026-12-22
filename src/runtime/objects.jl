@@ -31,7 +31,7 @@ end
 # `ReadProcessMemory` says whether it could), so we don't crash on a bad pointer.
 
 @static if Sys.iswindows()
-    function safe_load(addr::UInt)::Union{UInt,Nothing}
+    function safe_load(addr::UInt)::Union{UInt, Nothing}
         out = Ref{UInt}(0)
         got = Ref{UInt}(0)
         process = ccall((:GetCurrentProcess, "kernel32"), Ptr{Cvoid}, ())
@@ -39,7 +39,7 @@ end
         return ok != 0 && got[] == 8 ? out[] : nothing
     end
 else
-    function safe_load(addr::UInt)::Union{UInt,Nothing}
+    function safe_load(addr::UInt)::Union{UInt, Nothing}
         cache = process_cache()
         if cache.pipe[1] < 0
             read_end, write_end = StaticTools.pipe()
@@ -189,7 +189,10 @@ function is_symbol(addr::UInt)
 end
 
 
-symbol_tag() = (process_cache().symbol_tag == 0 && (process_cache().symbol_tag = unsafe_load(Ptr{UInt}(UInt(ccall(:jl_value_ptr, Ptr{Cvoid}, (Any,), :a)) - 8)) & ~UInt(15)); process_cache().symbol_tag)
+function symbol_tag()
+    process_cache().symbol_tag == 0 && (process_cache().symbol_tag = unsafe_load(Ptr{UInt}(UInt(ccall(:jl_value_ptr, Ptr{Cvoid}, (Any,), :a)) - 8)) & ~UInt(15))
+    process_cache().symbol_tag
+end
 
 # Tables whose places depend on addresses: a `Dict` (or a `Set`) of keys that `hash` by `objectid`, which for a mutable
 # object is its address, and an `IdDict`, which is made with the addresses of the keys, whatever they are. The copy of
@@ -339,7 +342,7 @@ end
 const MAX_INTERIOR = 2048
 
 function find_objects(addr::UInt)
-    candidates = Tuple{UInt,Int}[]
+    candidates = Tuple{UInt, Int}[]
     # an address that is the start of an object (a type, say) is that object: an object that has it in its data, nearer
     # or farther, would be another that something that looks like one found (the tag of the next, or a number in a
     # field)

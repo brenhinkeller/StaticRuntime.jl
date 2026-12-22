@@ -19,21 +19,21 @@ using Enzyme.EnzymeCore.EnzymeRules: FwdConfigWidth, RevConfigWidth, AugmentedRe
 
 ## `autodiff`, compiled as `autodiff_deferred`
 
-@override function Enzyme.autodiff(mode::Enzyme.ReverseMode, f::FA, ::Type{A}, args::Vararg{Enzyme.Annotation,N}) where {FA<:Enzyme.Annotation,A<:Enzyme.Annotation,N}
+@override function Enzyme.autodiff(mode::Enzyme.ReverseMode, f::FA, ::Type{A}, args::Vararg{Enzyme.Annotation, N}) where {FA<:Enzyme.Annotation, A<:Enzyme.Annotation, N}
     return Enzyme.autodiff_deferred(mode, f, A, args...)
 end
-@override function Enzyme.autodiff(mode::Enzyme.ForwardMode, f::FA, ::Type{A}, args::Vararg{Enzyme.Annotation,N}) where {FA<:Enzyme.Annotation,A<:Enzyme.Annotation,N}
+@override function Enzyme.autodiff(mode::Enzyme.ForwardMode, f::FA, ::Type{A}, args::Vararg{Enzyme.Annotation, N}) where {FA<:Enzyme.Annotation, A<:Enzyme.Annotation, N}
     return Enzyme.autodiff_deferred(mode, f, A, args...)
 end
 
 ## The derivative of `x^y`
 
 const PowBody = typeof(Base.Math.pow_body)
-const PowArg = Union{Const{Float64},Duplicated{Float64}}
-const PowActive = Union{Const{Float64},Active{Float64}}
+const PowArg = Union{Const{Float64}, Duplicated{Float64}}
+const PowActive = Union{Const{Float64}, Active{Float64}}
 
 # d/dx x^y = y x^(y-1) and d/dy x^y = x^y log(x), for x > 0 (`^` gives `pow_body` the absolute value)
-function EnzymeRules.forward(config::FwdConfigWidth{1}, func::Const{PowBody}, ::Type{<:Union{Const,Duplicated,DuplicatedNoNeed}}, x::PowArg, y::PowArg)
+function EnzymeRules.forward(config::FwdConfigWidth{1}, func::Const{PowBody}, ::Type{<:Union{Const, Duplicated, DuplicatedNoNeed}}, x::PowArg, y::PowArg)
     p = func.val(x.val, y.val)
     dx = x isa Const ? 0.0 : x.dval
     dy = y isa Const ? 0.0 : y.dval

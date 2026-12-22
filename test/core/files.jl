@@ -181,7 +181,7 @@ end
 @testset "Filesystem" begin
     dir() = (d = joinpath(tempdir(), string("static_cov_", Libc.getpid())); isdir(d) && rm(d; recursive = true); mkdir(d); d)
     not_on_windows = ("paths", "symlink and readlink", "readlink of what is not there", "the memory of the machine")
-    check_cases(filter(c -> !(Sys.iswindows() && c.first in not_on_windows), Pair{String,Function}[
+    check_cases(filter(c -> !(Sys.iswindows() && c.first in not_on_windows), Pair{String, Function}[
         "paths"                    => () -> (println(basename("/a/b.txt"), dirname("/a/b.txt"), splitext("b.txt"), joinpath("a", "b"), normpath("/a/../b")); 0),
         "mkdir, isdir, rm"         => () -> (d = dir(); r = Int(isdir(d)); rm(d); r + Int(isdir(d)) + Int(ispath(d))),
         "files: isfile, filesize"  => () -> (d = dir(); p = joinpath(d, "f"); write(p, "hello"); r = Int(isfile(p)) + Int(ispath(p)) + filesize(p) + Int(isdir(p)); rm(d; recursive = true); r),
@@ -203,7 +203,7 @@ end
 
 @testset "System" begin
     not_on_windows = ("the memory of the machine",)
-    check_cases(filter(c -> !(Sys.iswindows() && c.first in not_on_windows), Pair{String,Function}[
+    check_cases(filter(c -> !(Sys.iswindows() && c.first in not_on_windows), Pair{String, Function}[
         "environment"              => () -> (ENV["STATIC_COVERAGE_X"] = "5"; r = parse(Int, ENV["STATIC_COVERAGE_X"]) + Int(haskey(ENV, "STATIC_COVERAGE_X")); delete!(ENV, "STATIC_COVERAGE_X"); r + Int(haskey(ENV, "STATIC_COVERAGE_X"))),
         "process id and homedir"   => () -> Int(Libc.getpid() > 0) + Int(length(homedir()) > 0),
         "gethostname"              => () -> (println(gethostname() == gethostname(), " ", !isempty(gethostname())); 0),

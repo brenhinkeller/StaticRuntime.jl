@@ -89,8 +89,8 @@ Base.@kwdef mutable struct ProcessCache
     svec_tag::UInt = 0                       # the tag of `svec`s
     symbol_tag::UInt = 0                     # the tag of symbols
     empty_svec::UInt = 0                     # the address of the empty `svec()`
-    tag_types::Union{Nothing,Dict{UInt,Any}} = nothing # the types of the tags, while the constants of a program are embedded (see constants.jl)
-    heap_ir::Dict{Tuple{Bool,Bool},String} = Dict{Tuple{Bool,Bool},String}() # (see `heap_ir` in heap_link.jl)
+    tag_types::Union{Nothing, Dict{UInt, Any}} = nothing # the types of the tags, while the constants of a program are embedded (see constants.jl)
+    heap_ir::Dict{Tuple{Bool, Bool}, String} = Dict{Tuple{Bool, Bool}, String}() # (see `heap_ir` in heap_link.jl)
     loader_ir::String = ""                   # (see `loader_ir` in libraries.jl)
 end
 const PROCESS = Ref(ProcessCache())
@@ -262,7 +262,7 @@ end
 function cold_functions(mod::LLVM.Module)
     marked = Set{LLVM.Function}(fn for fn in LLVM.functions(mod) if !LLVM.isdeclaration(fn) &&
                                 any(a -> a in collect(LLVM.function_attributes(fn)), (LLVM.EnumAttribute("cold"), LLVM.EnumAttribute("noreturn"))))
-    return error_functions(mod, Dict{LLVM.Function,Set{LLVM.BasicBlock}}(); seeds = marked)
+    return error_functions(mod, Dict{LLVM.Function, Set{LLVM.BasicBlock}}(); seeds = marked)
 end
 
 # The code that is rarely run is optimized for size (`optsize` and `minsize`, as `-Oz` does): the code that runs only to

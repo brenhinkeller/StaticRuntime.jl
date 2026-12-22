@@ -17,7 +17,7 @@ using Makie: Makie, Scene, SSAO, Attributes
 @override function Base.iterate(x::Attributes, state...)
     s = iterate(keys(x), state...)
     s === nothing && return nothing
-    return (Pair{Symbol,Any}(s[1], x[s[1]]), s[2])
+    return (Pair{Symbol, Any}(s[1], x[s[1]]), s[2])
 end
 
 # The defaults of the `SSAO` are the attributes of the theme, with values of the types of its fields. The theme for a
@@ -82,20 +82,20 @@ end
 # tuple, so that the type of the observable, and of the reference that the node keeps its value in, are in the type of
 # the table, and the loop over the keys is one block of statements for each of them (`stage_apply!`). An observable that
 # is added to the graph afterwards is not in the table.
-struct StagedEntry{T,R<:CP.RefValue,D}
+struct StagedEntry{T, R<:CP.RefValue, D}
     key::Symbol
     node::CP.Computed
     ref::R                      # (the reference that the value of the node is in: it is the same one for as long as the node is)
     obs::Makie.Observables.Observable{T}
 end
 
-struct StagedOnChange{G,TB<:Tuple}
+struct StagedOnChange{G, TB<:Tuple}
     graph::G
     table::TB
 end
 
 # (one key: the value of its output is set in its observable)
-@noinline function stage_apply_one!(e::StagedEntry{T,R,D}, changeset::Set{Symbol}) where {T,R,D}
+@noinline function stage_apply_one!(e::StagedEntry{T, R, D}, changeset::Set{Symbol}) where {T, R, D}
     e.key in changeset || return nothing
     e.node[] # (the node is resolved if it is not yet: what the package does by reading `graph.outputs[key][]`)
     val = e.ref[]
@@ -139,7 +139,7 @@ function stage_onchange!(graph::CP.ComputeGraph)
     for (key, obs) in graph.observables
         node = graph.outputs[key]
         ref = node.value
-        push!(entries, StagedEntry{eltype(obs),typeof(ref),key in graph.should_deepcopy}(key, node, ref, obs))
+        push!(entries, StagedEntry{eltype(obs), typeof(ref), key in graph.should_deepcopy}(key, node, ref, obs))
     end
     table = Tuple(entries)
     listeners = graph.onchange.listeners
@@ -148,7 +148,7 @@ function stage_onchange!(graph::CP.ComputeGraph)
         # (the one that `ComputeGraph()` makes is a closure of the module of the package, that has the graph; or the one
         # that was made here before, by a `prepare!` before nodes were added: `typed_drawing`)
         if p.second isa StagedOnChange || parentmodule(typeof(p.second)) === CP && occursin("ComputeGraph", string(nameof(typeof(p.second))))
-            listeners[i] = Pair{Int,Any}(p.first, StagedOnChange(graph, table))
+            listeners[i] = Pair{Int, Any}(p.first, StagedOnChange(graph, table))
         end
     end
     return graph
@@ -162,7 +162,7 @@ end
 # nodes that are known to have a few types of value get a reference of the union of them: it is made again with the
 # value that it has, before the graph is resolved (the typed edges keep the references that the nodes have when they are
 # resolved). The list is of the nodes of the scene that were found to need it.
-const DECLARED_NODE_TYPES = Dict{Symbol,Any}(:shading => Union{Makie.Automatic,Makie.ShadingAlgorithm})
+const DECLARED_NODE_TYPES = Dict{Symbol, Any}(:shading => Union{Makie.Automatic, Makie.ShadingAlgorithm})
 
 function declare_node_types!(graph::CP.ComputeGraph)
     for (key, T) in DECLARED_NODE_TYPES
@@ -190,7 +190,10 @@ function declare_node_types!(graph::CP.ComputeGraph)
         end
         value isa T || continue
         edges_typed = any(n -> n.parent isa CP.ComputeEdge && isassigned(n.parent.typed_edge) && any(r -> r === ref, (n.parent.typed_edge[].inputs..., n.parent.typed_edge[].outputs...)), values(graph.outputs))
-        edges_typed && (@warn "the node `$key` of a graph is resolved: its reference can not be made again with the type of its value" maxlog = 1; continue)
+        if edges_typed
+            @warn "the node `$key` of a graph is resolved: its reference can not be made again with the type of its value" maxlog = 1
+            continue
+        end
         node.value = Base.RefValue{T}(value)
     end
     return graph
@@ -231,12 +234,12 @@ StaticRuntime.prepare!(scene::Scene) = (StaticRuntime.prepare!(scene.compute); s
 # them (what an edge depends on before it), each with the types of its own edge or input; reading the node is doing the
 # steps and reading its reference. A step does nothing when what it resolves is not dirty, as in the package (an input
 # that changed makes everything that depends on it dirty: `mark_dirty!`).
-struct InputStep{F,V}
+struct InputStep{F, V}
     input::CP.Input{CP.ComputeGraph}
     f::F # (the function of the input, a `StagedInputFunction` that sets the reference of the node: see `prepare!`)
 end
 
-struct EdgeStep{TE<:CP.TypedEdge,IT<:Tuple}
+struct EdgeStep{TE<:CP.TypedEdge, IT<:Tuple}
     edge::CP.ComputeEdge{CP.ComputeGraph}
     typed::TE # (`IT`: the types of the values of its inputs when the program was compiled, see `typed_inputs`)
 end
@@ -245,14 +248,14 @@ end
 # given: see `typed_node`. `V`: the type of the value, which is that of the reference, or the type of what it had when
 # the program was compiled for a reference of an abstract type, `RefValue{Any}`: one of another type stops the program,
 # as for the inputs of an edge)
-struct TypedNode{V,R<:Base.RefValue,S<:Tuple}
+struct TypedNode{V, R<:Base.RefValue, S<:Tuple}
     node::CP.Computed
     ref::R
     steps::S
     fixed::Vector{CP.Input{CP.ComputeGraph}}
 end
 
-@noinline function run_step!(s::InputStep{F,V}) where {F,V}
+@noinline function run_step!(s::InputStep{F, V}) where {F, V}
     input = s.input
     input.dirty || return nothing
     value = input.value
@@ -295,7 +298,7 @@ end
 # the program, as one of the outputs does (`narrow_result`).
 @noinline input_type_error(name::Symbol, @nospecialize(T)) = error("the node `", name, "` of a compute graph has a value of another type than it had when the program was compiled (", T, ")")
 
-@generated function typed_inputs(inputs::NamedTuple{N}, ::Type{IT}) where {N,IT<:Tuple}
+@generated function typed_inputs(inputs::NamedTuple{N}, ::Type{IT}) where {N, IT<:Tuple}
     reads = map(1:length(N)) do i
         T = fieldtype(IT, i)
         :(let v = inputs[$i][]; v isa $T || input_type_error($(QuoteNode(N[i])), $T); v::$T end)
@@ -304,7 +307,7 @@ end
 end
 
 # (the same as `resolve!` of a typed edge above, with the inputs read as their types)
-function resolve_step!(edge::CP.TypedEdge{<:Any,<:NamedTuple}, ::EdgeStep{TE,IT}) where {TE,IT}
+function resolve_step!(edge::CP.TypedEdge{<:Any, <:NamedTuple}, ::EdgeStep{TE, IT}) where {TE, IT}
     if any(edge.inputs_dirty)
         dirty = CP._get_named_change(edge.inputs, edge.inputs_dirty)
         result = edge.callback(typed_inputs(edge.inputs, IT), dirty, typed_outputs(edge.outputs))
@@ -319,7 +322,7 @@ function resolve_step!(edge::CP.TypedEdge{<:Any,<:NamedTuple}, ::EdgeStep{TE,IT}
     end
     return
 end
-resolve_step!(edge::CP.TypedEdge{<:Any,<:NamedTuple,typeof(CP.compute_identity)}, ::EdgeStep) = CP.resolve!(edge)
+resolve_step!(edge::CP.TypedEdge{<:Any, <:NamedTuple, typeof(CP.compute_identity)}, ::EdgeStep) = CP.resolve!(edge)
 
 @generated function run_steps!(steps::S) where {S<:Tuple}
     return Expr(:block, (:(run_step!(steps[$i])) for i in 1:fieldcount(S))..., :(return nothing))
@@ -348,14 +351,14 @@ Makie.to_value(t::TypedNode) = t[]
 # changes), only those inputs and the edges that depend on one of them are steps: nothing else can need to be resolved
 # again (what an edge depends on can only change if an input that it comes from does), and the other inputs are `fixed`.
 # Whether it depends on one of the inputs that change is what this gives.
-function collect_steps!(steps::Vector{Any}, fixed::Vector{CP.Input{CP.ComputeGraph}}, seen::Base.IdDict{Any,Bool}, node::CP.Computed, changing)
+function collect_steps!(steps::Vector{Any}, fixed::Vector{CP.Input{CP.ComputeGraph}}, seen::Base.IdDict{Any, Bool}, node::CP.Computed, changing)
     CP.hasparent(node) || return false
     p = node.parent
     haskey(seen, p) && return seen[p]
     if p isa CP.Input
         p.f isa StagedInputFunction || error("a node depends on the input `", p.name, "` of a graph that `StaticRuntime.prepare!` was not called on")
         live = changing === nothing || p in changing
-        live ? push!(steps, InputStep{typeof(p.f),typeof(p.value)}(p, p.f)) : push!(fixed, p)
+        live ? push!(steps, InputStep{typeof(p.f), typeof(p.value)}(p, p.f)) : push!(fixed, p)
     else
         live = false
         for n in p.inputs
@@ -365,7 +368,7 @@ function collect_steps!(steps::Vector{Any}, fixed::Vector{CP.Input{CP.ComputeGra
         if live
             te = p.typed_edge[]
             IT = Tuple{(isconcretetype(eltype(r)) ? eltype(r) : typeof(r[]) for r in values(te.inputs))...}
-            push!(steps, EdgeStep{typeof(te),IT}(p, te))
+            push!(steps, EdgeStep{typeof(te), IT}(p, te))
         end
     end
     seen[p] = live
@@ -378,17 +381,17 @@ function StaticRuntime.typed_node(graph::CP.ComputeGraph, key::Symbol; inputs = 
     steps = Any[]
     fixed = CP.Input{CP.ComputeGraph}[]
     changing = inputs === nothing ? nothing : Base.IdSet{Any}(i.input for i in inputs)
-    collect_steps!(steps, fixed, Base.IdDict{Any,Bool}(), node, changing)
+    collect_steps!(steps, fixed, Base.IdDict{Any, Bool}(), node, changing)
     ref = node.value
     V = isconcretetype(eltype(ref)) ? eltype(ref) : typeof(ref[])
-    return TypedNode{V,typeof(ref),typeof(Tuple(steps))}(node, ref, Tuple(steps), fixed)
+    return TypedNode{V, typeof(ref), typeof(Tuple(steps))}(node, ref, Tuple(steps), fixed)
 end
 
 # An input that the program sets (`input[] = value`, as `update!(graph; key = value)` does). The package then notifies
 # the observables in `graph.obs_to_update` (a `Vector{Observable}`, of the `onchange` of each graph that the change
 # reaches), which is a call over all the observables of the program and all their listeners: the graphs that the input
 # reaches are found when it is made, and their `onchange` and its listeners are kept with their types.
-struct TypedInput{V,L<:Tuple}
+struct TypedInput{V, L<:Tuple}
     input::CP.Input{CP.ComputeGraph}
     graphs::L # (for each graph that a change of the input reaches: its `onchange`, and a tuple of the listeners of it)
 end
@@ -445,14 +448,14 @@ function StaticRuntime.typed_input(graph::CP.ComputeGraph, key::Symbol)
     input = graph.inputs[key]::CP.Input{CP.ComputeGraph}
     graphs = reached_graphs!(Any[graph], input.dependents)
     entries = Tuple((g.onchange, Tuple(l[2] for l in g.onchange.listeners)) for g in graphs)
-    return TypedInput{typeof(input.value),typeof(entries)}(input, entries)
+    return TypedInput{typeof(input.value), typeof(entries)}(input, entries)
 end
 
 ## Resolving a graph in the program
 
 # (an edge that gives its inputs as its outputs, which a node of another graph is connected with: the method of the
 # package for it, which the one below would be used in place of)
-@override function CP.resolve!(edge::CP.TypedEdge{IT,OT,typeof(CP.compute_identity)}) where {IT,OT<:NamedTuple}
+@override function CP.resolve!(edge::CP.TypedEdge{IT, OT, typeof(CP.compute_identity)}) where {IT, OT<:NamedTuple}
     for i in eachindex(edge.inputs_dirty)
         edge.output_nodes[i].dirty |= edge.inputs_dirty[i]
     end
@@ -463,11 +466,11 @@ end
 # `RefValue{Any}`, `Any` (`map(getindex, outputs)` makes a named tuple of the types of the values, which for such a
 # reference is not known, and the type of the output that the result is converted to, `narrow_result`, is then not known
 # either)
-@generated function typed_outputs(outputs::NamedTuple{N,RT}) where {N,RT<:Tuple}
-    return :(NamedTuple{N,Tuple{$((eltype(fieldtype(RT, i)) for i in 1:length(N))...)}}(($((:(outputs[$i][]) for i in 1:length(N))...),)))
+@generated function typed_outputs(outputs::NamedTuple{N, RT}) where {N, RT<:Tuple}
+    return :(NamedTuple{N, Tuple{$((eltype(fieldtype(RT, i)) for i in 1:length(N))...)}}(($((:(outputs[$i][]) for i in 1:length(N))...),)))
 end
 
-@override @noinline function CP.resolve!(edge::CP.TypedEdge{<:Any,<:NamedTuple})
+@override @noinline function CP.resolve!(edge::CP.TypedEdge{<:Any, <:NamedTuple})
     if any(edge.inputs_dirty)
         dirty = CP._get_named_change(edge.inputs, edge.inputs_dirty)
         result = edge.callback(map(getindex, edge.inputs), dirty, typed_outputs(edge.outputs))
@@ -497,11 +500,11 @@ end
     return nothing
 end
 
-@generated function set_results!(edge::CP.TypedEdge{IT,OT}, result::Tuple) where {IT,OT<:NamedTuple}
+@generated function set_results!(edge::CP.TypedEdge{IT, OT}, result::Tuple) where {IT, OT<:NamedTuple}
     return Expr(:block, (:(set_one_result!(edge.outputs[$i], edge.output_nodes[$i], result[$i])) for i in 1:fieldcount(OT))..., :(return nothing))
 end
 
-@override CP.set_result!(edge::CP.TypedEdge{<:Any,<:NamedTuple}, result::Tuple) = set_results!(edge, result)
+@override CP.set_result!(edge::CP.TypedEdge{<:Any, <:NamedTuple}, result::Tuple) = set_results!(edge, result)
 
 # What a function that is given to `map!` gives is of any type where inference does not know it (`lighting_mode` gives
 # the `shading`, which is an `Any`, or a `ShadingAlgorithm`), and the tuple that is made of it is made of the runtime
@@ -584,7 +587,7 @@ end
 # with its type, and it sets the value itself.
 struct InputFunction end # (the tag of the callbacks that are the functions of the inputs: see `call_callback`)
 
-struct StagedInputFunction{F,R<:CP.RefValue} <: Function
+struct StagedInputFunction{F, R<:CP.RefValue} <: Function
     f::F
     ref::R
 end

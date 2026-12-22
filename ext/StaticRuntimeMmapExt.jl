@@ -22,7 +22,7 @@ const SEEK_END = Cint(2)
 
 mmap_error(what::AbstractString, path::AbstractString) = throw(SystemError(string(what, "(", repr(path), ")"), Int(Base.Libc.errno())))
 
-function mmap_file(path::String, ::Type{Array{T,N}}, dims::NTuple{N,Integer}, offset::Integer, grow::Bool, shared::Bool) where {T,N}
+function mmap_file(path::String, ::Type{Array{T, N}}, dims::NTuple{N, Integer}, offset::Integer, grow::Bool, shared::Bool) where {T, N}
     isbitstype(T) || throw(ArgumentError("unable to mmap $T; must satisfy isbitstype(T) == true"))
     len = Mmap.checked_bytesize(dims, Base.aligned_sizeof(T))
     len >= 0 || throw(ArgumentError("requested size must be ≥ 0, got $len"))
@@ -58,12 +58,12 @@ function mmap_file(path::String, ::Type{Array{T,N}}, dims::NTuple{N,Integer}, of
     return unsafe_wrap(Array, Ptr{T}(ptr + skip), dims)
 end
 
-@override function Mmap.mmap(file::AbstractString, ::Type{Array{T,N}}, dims::NTuple{N,Integer}, offset::Integer = 0; grow::Bool = true, shared::Bool = true) where {T,N}
-    return mmap_file(String(file), Array{T,N}, dims, offset, grow, shared)
+@override function Mmap.mmap(file::AbstractString, ::Type{Array{T, N}}, dims::NTuple{N, Integer}, offset::Integer = 0; grow::Bool = true, shared::Bool = true) where {T, N}
+    return mmap_file(String(file), Array{T, N}, dims, offset, grow, shared)
 end
 
-@override function Mmap.mmap(file::AbstractString, ::Type{Array{T,N}}, len::Integer, offset::Integer = 0; grow::Bool = true, shared::Bool = true) where {T,N}
-    return mmap_file(String(file), Array{T,N}, (Int(len),), offset, grow, shared)
+@override function Mmap.mmap(file::AbstractString, ::Type{Array{T, N}}, len::Integer, offset::Integer = 0; grow::Bool = true, shared::Bool = true) where {T, N}
+    return mmap_file(String(file), Array{T, N}, (Int(len),), offset, grow, shared)
 end
 
 # (without a size: the file from the offset to its end, in elements of `T`)

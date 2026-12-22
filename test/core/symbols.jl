@@ -7,7 +7,7 @@ sy_sym() = Base.inferencebarrier(:foo)::Symbol
 
 const SY_DICT = Dict(:a => 1, :b => 2, :abc => 3, :end => 4)
 const SY_SET = Set([:x, :y, :abc])
-const SY_TYPES = Dict(Int => 1, Float64 => 2, Number => 3, Vector{Int} => 4, Tuple{Int,String} => 5)
+const SY_TYPES = Dict(Int => 1, Float64 => 2, Number => 3, Vector{Int} => 4, Tuple{Int, String} => 5)
 const SY_LIST = [:red, :green, :blue]
 
 sy_struct_a() = @opaque((s = Pair(:a, 3); getfield(s, Base.inferencebarrier(:first)::Symbol) === :a))
@@ -15,7 +15,7 @@ sy_struct_a() = @opaque((s = Pair(:a, 3); getfield(s, Base.inferencebarrier(:fir
 # the symbols of a binary: in tables made when compiling, and used by a program that makes its own
 sy_dict_get() = @opaque(SY_DICT[:b] + get(SY_DICT, :zz, 100) + SY_DICT[:end])
 sy_set_in() = @opaque((:x in SY_SET) + 2 * (:q in SY_SET))
-sy_dict_runtime() = @opaque((d = Dict{Symbol,Int}(); d[:a] = 1; d[:b] = 2; d[:a] + d[:b] + length(d)))
+sy_dict_runtime() = @opaque((d = Dict{Symbol, Int}(); d[:a] = 1; d[:b] = 2; d[:a] + d[:b] + length(d)))
 sy_dict_mixed() = @opaque((d = Dict(:a => 1, :b => 2); d[Symbol("a")] + d[Symbol(sy_word()[1:1] == "h" ? "b" : "a")]))
 sy_symbol_list() = (n = 0; for s in SY_LIST; n += length(string(s)); end; n)
 
@@ -25,7 +25,7 @@ sy_made_in_const_dict() = SY_DICT[Symbol("ab" * string(Base.inferencebarrier('c'
 sy_made_in_const_set() = Symbol(Base.inferencebarrier("a") * "bc") in SY_SET
 sy_made_twice() = (Symbol("new_" * sy_word()) === Symbol("new_" * sy_word())) + 2 * (Symbol("new_a") !== Symbol("new_b")) + 4 * (Symbol("zzz" * sy_word()) !== :zzz)
 sy_made_hash() = (hash(Symbol("new_" * sy_word())) == hash(Symbol("new_" * sy_word()))) + 2 * (hash(Symbol(Base.inferencebarrier("abc"))) == hash(:abc))
-sy_made_in_dict() = (d = Dict{Symbol,Int}(); for i in 1:50; d[Symbol("key", i)] = i; end; s = 0; for i in 1:50; s += d[Symbol("key", i)]; end; s + length(d))
+sy_made_in_dict() = (d = Dict{Symbol, Int}(); for i in 1:50; d[Symbol("key", i)] = i; end; s = 0; for i in 1:50; s += d[Symbol("key", i)]; end; s + length(d))
 sy_many() = (s = 0; for i in 1:2000; s += Symbol("sym_", i) === Symbol("sym_", i); end; s)
 sy_roundtrip() = (n = 0; for s in (opaque(:red), opaque(:green), opaque(:blue)); n += (Symbol(string(s)) === s) + (Symbol(String(s)) === s); end; n)
 
@@ -58,8 +58,8 @@ sy_show_container() = (println(Any[:a, Symbol("b c"), :+, 1]); println(Dict(:x =
 # types: `==` of them, `hash`, and `Dict`s and `Set`s of them
 sy_types_eq() = @opaque((Int == Int) + 2 * (Int == Float64) + 4 * (Number == Number) + 8 * (Vector{Int} == Vector{Int}) + 16 * (Vector{Int} == Vector{Float64}) + 32 * (Int == Number))
 sy_types_eq_runtime() = @opaque((T = Base.inferencebarrier(Int)::DataType; S = Base.inferencebarrier(Float64)::DataType; (T == T) + 2 * (T == S) + 4 * (T === T)))
-sy_types_dict_const() = @opaque(SY_TYPES[Float64] + SY_TYPES[Number] + SY_TYPES[Vector{Int}] + SY_TYPES[Tuple{Int,String}] + get(SY_TYPES, Bool, 100))
-sy_types_dict_runtime() = @opaque((d = Dict{DataType,Int}(); d[Int] = 1; d[Float64] = 2; d[Number] = 3; d[Int] + d[Float64] + d[Number] + length(d)))
+sy_types_dict_const() = @opaque(SY_TYPES[Float64] + SY_TYPES[Number] + SY_TYPES[Vector{Int}] + SY_TYPES[Tuple{Int, String}] + get(SY_TYPES, Bool, 100))
+sy_types_dict_runtime() = @opaque((d = Dict{DataType, Int}(); d[Int] = 1; d[Float64] = 2; d[Number] = 3; d[Int] + d[Float64] + d[Number] + length(d)))
 sy_types_dict_lookup() = @opaque((T = Base.inferencebarrier(Float64)::DataType; SY_TYPES[T] + SY_TYPES[Base.inferencebarrier(Vector{Int})::DataType]))
 sy_types_set() = @opaque((s = Set{DataType}([Int, Float64, Int]); length(s) + (Int in s) + 2 * (Bool in s)))
 sy_types_hash() = (hash(Int) == hash(Int)) + 2 * (hash(Int) != hash(Float64)) + 4 * (hash(Base.inferencebarrier(Int)::DataType) == hash(Int))

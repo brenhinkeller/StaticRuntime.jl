@@ -6,12 +6,12 @@ struct OidPt; x::Int; y::Float64; end
 struct OidPad; a::UInt8; b::Int64; end
 struct OidNamed; name::String; id::Int; end
 struct OidNested; p::OidNamed; tag::Symbol; w::Int8; end
-struct OidOpt; v::Union{Int,Nothing}; end
-struct OidStrOpt; v::Union{String,Nothing}; end
+struct OidOpt; v::Union{Int, Nothing}; end
+struct OidStrOpt; v::Union{String, Nothing}; end
 struct OidEmpty; end
 struct OidAny; v::Any; end
 struct Oid3; a::UInt8; b::UInt8; c::UInt8; end
-struct OidBig; a::NTuple{5,Int}; end
+struct OidBig; a::NTuple{5, Int}; end
 mutable struct OidMut; x::Int; end
 const OID_DICT = Dict(OidNamed("a", 1) => 10, OidNamed("b", 2) => 20, OidNamed("c", 3) => 30)
 const OID_PTS = Dict(OidPt(1, 2.0) => 1, OidPt(3, 4.0) => 2)
@@ -33,7 +33,7 @@ const OID_PTS = Dict(OidPt(1, 2.0) => 1, OidPt(3, 4.0) => 2)
     mk(s) = s * string(1)
     cases = [
         "struct key"       => () -> (d = Dict(OidNamed("a", 1) => 7); get(d, OidNamed(mk("a")[1:1], 1), 0) + 10 * get(d, OidNamed("a", 2), 0)),
-        "many keys"        => () -> (d = Dict{OidNamed,Int}(); for i in 1:50; d[OidNamed(string(i), i)] = i; end;
+        "many keys"        => () -> (d = Dict{OidNamed, Int}(); for i in 1:50; d[OidNamed(string(i), i)] = i; end;
                                      s = 0; for i in 1:50; s += get(d, OidNamed(string(i), i), 0); end; s + 1000 * length(d)),
         "bits struct key"  => () -> (d = Dict(OidPt(1, 2.0) => 5); get(d, OidPt(1, 2.0), 0) + 10 * get(d, OidPt(1, 3.0), 0)),
         "Set of structs"   => () -> (s = Set([OidNamed("a", 1), OidNamed("b", 2)]); (OidNamed(mk("a")[1:1], 1) in s) + 2 * (OidNamed("z", 1) in s)),

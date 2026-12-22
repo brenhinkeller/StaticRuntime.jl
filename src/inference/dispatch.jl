@@ -203,7 +203,7 @@ function close_abstract_arguments(c::Compilation, interp, arginfo::CC.ArgInfo, m
                 u = without_pruned(c, arginfo, u)
                 u === nothing && continue
                 u = with_methods(c, interp, arginfo, i, u, max_methods)
-                    registered |= reg
+                registered |= reg
                 argtypes[i] = u
                 changed = true
                 continue
@@ -219,7 +219,7 @@ function close_abstract_arguments(c::Compilation, interp, arginfo::CC.ArgInfo, m
             if u === nothing
                 # (a type that is not abstract is not split: only those that are one are said)
                 (T === Any || T isa Type && !(T <: Type) && isabstracttype(Base.unwrap_unionall(T))) && # (as `registered_union_` asks: `isabstracttype` of a `Type{...}` is deprecated)
-                    note_decision!(c, arginfo, i, :none, T, length(isshow ? c.registered.show : c.registered.dispatch), 0)
+                note_decision!(c, arginfo, i, :none, T, length(isshow ? c.registered.show : c.registered.dispatch), 0)
                 continue
             end
             if u === Union{} # (no object of the type: the call is not made, until the program is found to make one: another pass, as for the types of the universe)
@@ -271,7 +271,7 @@ const METHOD_FILTER_LIMIT = 64
 function method_signatures(c::Compilation, interp, @nospecialize(ft), n::Int)
     world = CC.get_inference_world(interp)
     return get!(c.dispatch.signatures, (world, ft, n)) do
-        found = CC.findall(Tuple{ft, Vararg{Any,n}}, CC.method_table(interp); limit = METHOD_FILTER_LIMIT)
+        found = CC.findall(Tuple{ft, Vararg{Any, n}}, CC.method_table(interp); limit = METHOD_FILTER_LIMIT)
         found === nothing || length(found.matches) > METHOD_FILTER_LIMIT ? nothing : Any[m.method.sig for m in found.matches]
     end
 end
@@ -352,7 +352,7 @@ uncovered(info) = info
 
 function CC.abstract_call_gf_by_type(interp::OverridesInterpreter, @nospecialize(f), arginfo::CC.ArgInfo, si::CC.StmtInfo,
                                      @nospecialize(atype), vtypes::VTypes,
-                                     sv::Union{CC.IRInterpretationState{I},CC.InferenceState{I}} where I<:CC.AbstractInterpreter,
+                                     sv::Union{CC.IRInterpretationState{I}, CC.InferenceState{I}} where I<:CC.AbstractInterpreter,
                                      max_methods::Int)
     c = compilation()
     if sv isa CC.InferenceState
@@ -437,11 +437,11 @@ function CC.abstract_call_gf_by_type(interp::OverridesInterpreter, @nospecialize
     # methods, as functions of types can have; only in programs with slots of types, since unions of a few types are common in
     # Base, `convert(::Union{Type{Bool},Type{Int}}, x)`)
     if any(a -> !(a isa Core.TypeofVararg) && (T = CC.widenconst(a); T isa Union && all(exact_type_value, Base.uniontypes(T))), arginfo.argtypes[2:end]) &&
-       (depends!(c, sv, (:type_values,)); c.slots.type_slots) # (see passes.jl)
+            (depends!(c, sv, (:type_values,)); c.slots.type_slots) # (see passes.jl)
         max_methods = max(max_methods, c.settings.split_limit)
     end
     call = @invoke CC.abstract_call_gf_by_type(interp::CC.AbstractInterpreter, f::Any, arginfo::CC.ArgInfo, si::CC.StmtInfo, atype::Any,
-                    vtypes::VTypes, sv::CC.AbsIntState, max_methods::Int)
+                                               vtypes::VTypes, sv::CC.AbsIntState, max_methods::Int)
     registered || return call
     return CC.Future{CC.CallMeta}(call, interp, sv) do result, interp, sv
         return CC.CallMeta(result.rt, result.exct, result.effects, uncovered(result.info), result.refinements)
@@ -529,9 +529,9 @@ end
 
 # The methods (as `(name, file, line)` of their definitions: what the strict check has for the places that it names) that
 # the code of `mi` reaches, through the methods that it calls and those that were inlined in it
-function reached_methods(c::Compilation, mi::Core.MethodInstance, owner, cache::IdDict{Core.MethodInstance,Set{Tuple{String,String,Int}}})
+function reached_methods(c::Compilation, mi::Core.MethodInstance, owner, cache::IdDict{Core.MethodInstance, Set{Tuple{String, String, Int}}})
     haskey(cache, mi) && return cache[mi]
-    found = Set{Tuple{String,String,Int}}()
+    found = Set{Tuple{String, String, Int}}()
     seen = Base.IdSet{Core.MethodInstance}()
     stack = Core.MethodInstance[mi]
     while !isempty(stack)
@@ -561,12 +561,12 @@ function prune_unviable!(c::Compilation, e)
     isempty(c.inferred) && return false
     owner = c.inferred[1][2]
     # (what each specialization of a function of a case, for the type of the case, reaches)
-    by_name = Dict{Symbol,Vector{Core.MethodInstance}}()
+    by_name = Dict{Symbol, Vector{Core.MethodInstance}}()
     for (mi, o) in c.inferred
         (o === owner && mi.def isa Method) || continue
         push!(get!(Vector{Core.MethodInstance}, by_name, mi.def.name), mi)
     end
-    cache = IdDict{Core.MethodInstance,Set{Tuple{String,String,Int}}}()
+    cache = IdDict{Core.MethodInstance, Set{Tuple{String, String, Int}}}()
     added = false
     for (_, sites) in e.sites, site in sites
         isempty(site.methods) && continue
@@ -694,7 +694,7 @@ end
 const TARGET_EFFECTS = CC.Effects(CC.EFFECTS_TOTAL; consistent = CC.ALWAYS_FALSE)
 program_constant(::typeof(program_system), target::Target) = system_of(target)
 program_constant(::typeof(program_arch), target::Target) = target.arch
-function CC.abstract_call_known(interp::OverridesInterpreter, f::Union{typeof(program_system),typeof(program_arch)}, arginfo::CC.ArgInfo, si::CC.StmtInfo,
+function CC.abstract_call_known(interp::OverridesInterpreter, f::Union{typeof(program_system), typeof(program_arch)}, arginfo::CC.ArgInfo, si::CC.StmtInfo,
                                 vtypes::VTypes, sv::CC.AbsIntState, max_methods::Int = CC.get_max_methods(interp, f, sv))
     if length(arginfo.argtypes) == 1
         c = CURRENT_COMPILATION[]
@@ -784,7 +784,7 @@ function unsplit_calls()
     c = LAST_COMPILATION[]
     c === nothing && return String[]
     limit = c.settings.split_limit
-    lines = Tuple{Int,String}[]
+    lines = Tuple{Int, String}[]
     for ((f, i), (how, T, n, fit)) in c.dispatch.decisions
         how === :split && continue
         what = string("argument ", i, " of a call of `", f, "`: ")

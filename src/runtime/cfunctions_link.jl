@@ -109,7 +109,7 @@ function link_cfunctions!(mod::LLVM.Module, roots::AbstractVector{CFunctionRoot}
     isempty(roots) && return false
     fns = LLVM.functions(mod)
     haskey(fns, "jl_get_abi_converter") || return false
-    wrappers = Dict{LLVM.Function,LLVM.Function}() # (the wrapper => the thunk that it has)
+    wrappers = Dict{LLVM.Function, LLVM.Function}() # (the wrapper => the thunk that it has)
     for use in collect(LLVM.uses(fns["jl_get_abi_converter"]))
         call = LLVM.user(use)
         call isa LLVM.CallInst || continue

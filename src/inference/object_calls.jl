@@ -150,7 +150,7 @@ bakeable(@nospecialize(v)) = v isa Symbol
 # not generated, without varargs, `transplantable`. Looked up as the compiler does: our overrides first (`method_table`,
 # which extensions add to), then Julia's)
 function object_call_method(@nospecialize(F), @nospecialize(T), args, world::UInt)
-    sig = Tuple{F,T,args...}
+    sig = Tuple{F, T, args...}
     found = attempt(() -> CC.findsup(sig, CC.OverlayMethodTable(world, method_table)))
     found === nothing && return nothing
     match = found[1]
@@ -163,7 +163,7 @@ end
 
 # (the same, once for each signature in a compilation: inference visits a call many times, in each pass)
 function object_call_method(c::Compilation, @nospecialize(F), @nospecialize(T), args, world::UInt)
-    key = (Tuple{F,T,args...}, world)
+    key = (Tuple{F, T, args...}, world)
     cache = c.objects.call_methods
     haskey(cache, key) && return cache[key]
     return cache[key] = object_call_method(F, T, args, world)
@@ -192,7 +192,7 @@ function (::ObjectCallGenerator)(world::UInt, source, @nospecialize(self), @nosp
     # (the type of each argument of the method after the object, and where each is: a constant, or the one of
     # `object_call` that it is given as)
     types = Vector{Any}(undef, norig)
-    baked = Dict{Int,Any}(p => v for (p, v) in consts)
+    baked = Dict{Int, Any}(p => v for (p, v) in consts)
     runtime = Int[]
     for p in 1:norig
         if haskey(baked, p)
@@ -289,7 +289,7 @@ end
 # (a method whose code can not be taken: the call of `f` with the object, and the constants, as constants)
 function object_call_fallback(source, consts::Tuple, ngiven::Int)
     given = [Symbol(:a, k) for k in 1:ngiven]
-    baked = Dict{Int,Any}(p => v for (p, v) in consts)
+    baked = Dict{Int, Any}(p => v for (p, v) in consts)
     args, g = Any[], 0
     for p in 1:(ngiven + length(consts))
         haskey(baked, p) ? push!(args, baked[p] isa Symbol ? QuoteNode(baked[p]) : baked[p]) : push!(args, given[g += 1])
@@ -341,7 +341,7 @@ function object_call_plan(c::Compilation, interp, @nospecialize(f), arginfo::CC.
     F = typeof(f)
     Base.issingletontype(F) || return nothing
     any(a -> a isa Core.TypeofVararg, argtypes) && return nothing
-    consts, positions, types = Tuple{Int,Any}[], Int[], Any[]
+    consts, positions, types = Tuple{Int, Any}[], Int[], Any[]
     for (p, t) in enumerate(argtypes[3:end])
         if t isa Core.Const && bakeable(t.val)
             push!(consts, (p, t.val)); push!(types, Core.Typeof(t.val))

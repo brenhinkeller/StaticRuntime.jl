@@ -38,14 +38,14 @@
 # (the objects of the program that are in the binary, by the address that they have in this process)
 mutable struct ObjectEmbedder
     mod::LLVM.Module
-    globals::Dict{UInt,Union{LLVM.GlobalVariable,Nothing}} # object address => its global
+    globals::Dict{UInt, Union{LLVM.GlobalVariable, Nothing}} # object address => its global
     egal::Bool # whether the code compares objects with `jl_egal__unboxed`, and so needs the plans of the types for it
     # (what is found while one program is linked is its own: an address is of an object of this process now, and may be
     # another's the next time, so none of it is kept for another program)
-    failures::Dict{UInt,String} # why the objects that could not be embedded could not (for the messages of the ones that refer to them)
-    dangling::Vector{Tuple{Any,Symbol}} # the fields of the constants that hold an address of this process, which are null in the program: see `warn_dangling_pointer`
-    well_known::Dict{UInt,Pair{String,Any}} # which of the well-known objects is at an address (found when the first is asked for: see `well_known_at`)
-    svecs::Dict{Int,Core.SimpleVector} # the lists of the types that stand for the `types` of a type, by their length (kept for as long as the program is linked, so that their addresses are not reused: see `sized_svec`)
+    failures::Dict{UInt, String} # why the objects that could not be embedded could not (for the messages of the ones that refer to them)
+    dangling::Vector{Tuple{Any, Symbol}} # the fields of the constants that hold an address of this process, which are null in the program: see `warn_dangling_pointer`
+    well_known::Dict{UInt, Pair{String, Any}} # which of the well-known objects is at an address (found when the first is asked for: see `well_known_at`)
+    svecs::Dict{Int, Core.SimpleVector} # the lists of the types that stand for the `types` of a type, by their length (kept for as long as the program is linked, so that their addresses are not reused: see `sized_svec`)
 end
 
 # (the plans are not made if nothing uses them: see `egal_layout!`)
@@ -53,8 +53,8 @@ end
 calls_genericmemory_copyto(mod::LLVM.Module) = any(g -> startswith(LLVM.name(g), "jlplt_jl_genericmemory_copyto"), LLVM.globals(mod))
 
 ObjectEmbedder(mod::LLVM.Module, globals) =
-    ObjectEmbedder(mod, globals, haskey(LLVM.functions(mod), "jl_egal__unboxed") || calls_genericmemory_copyto(mod), Dict{UInt,String}(), Tuple{Any,Symbol}[],
-                   Dict{UInt,Pair{String,Any}}(), Dict{Int,Core.SimpleVector}())
+    ObjectEmbedder(mod, globals, haskey(LLVM.functions(mod), "jl_egal__unboxed") || calls_genericmemory_copyto(mod), Dict{UInt, String}(), Tuple{Any, Symbol}[],
+                   Dict{UInt, Pair{String, Any}}(), Dict{Int, Core.SimpleVector}())
 
 # an object we can't reproduce, and why
 struct EmbedFailure <: Exception
@@ -333,7 +333,7 @@ function egal_plan(dt::DataType)
     nfields, npointers = unsafe_load(Ptr{UInt32}(layout + 4)), unsafe_load(Ptr{UInt32}(layout + 8))
     fieldkind = Base.datatype_fielddesc_type(dt) + 1 # (8, 16 or 32 bit)
     layout_size = 20 + nfields * (2, 4, 8)[fieldkind] + npointers * (1, 2, 4)[fieldkind]
-    ops = Tuple{UInt32,Int,Int}[]
+    ops = Tuple{UInt32, Int, Int}[]
     if ismutabletype(dt)
         count = -1
     else
@@ -345,7 +345,7 @@ function egal_plan(dt::DataType)
             egal_operations!(ops, dt, 0)
         end
         # (neighbors that are compared by bytes are one comparison)
-        merged = Tuple{UInt32,Int,Int}[]
+        merged = Tuple{UInt32, Int, Int}[]
         for op in ops
             if !isempty(merged) && op[1] == EGAL_BYTES && merged[end][1] == EGAL_BYTES && merged[end][2] + merged[end][3] == op[2]
                 merged[end] = (EGAL_BYTES, merged[end][2], merged[end][3] + op[3])

@@ -67,7 +67,7 @@ uses_ucrt(::Target) = false
 uses_ucrt(::Target{Windows{:ucrt}}) = true
 
 # the systems that have the functions of POSIX, or a host that gives them (that of WebAssembly takes the values of Linux where they differ: see `runtime/wasm/core.js`)
-const Posix = Union{MacOS,Linux,WebAssembly}
+const Posix = Union{MacOS, Linux, WebAssembly}
 
 ## What the program is made for, in the code of the program
 

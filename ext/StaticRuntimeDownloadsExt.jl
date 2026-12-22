@@ -47,7 +47,7 @@ function fetch_to_file(url::String, path::String, headers, timeout::Float64)
         status = response_status(curl)
         if code != 0 || (startswith(url, "http") && !(200 <= status < 300))
             message = code == 0 ? "" : unsafe_string(@ccall(libcurl.curl_easy_strerror(code::Cint)::Cstring))
-            throw(RequestError(url, code, message, Response(nothing, url, status, "", Pair{String,String}[])))
+            throw(RequestError(url, code, message, Response(nothing, url, status, "", Pair{String, String}[])))
         end
     finally
         @ccall libcurl.curl_slist_free_all(list::Ptr{Cvoid})::Cvoid
@@ -57,8 +57,8 @@ function fetch_to_file(url::String, path::String, headers, timeout::Float64)
     return path
 end
 
-@override function Downloads.download(url::AbstractString, output::Union{AbstractString,Nothing} = nothing;
-                                             headers = Pair{String,String}[], timeout::Real = Inf)
+@override function Downloads.download(url::AbstractString, output::Union{AbstractString, Nothing} = nothing;
+                                      headers = Pair{String, String}[], timeout::Real = Inf)
     path = output === nothing ? tempname() : String(output)
     existed = ispath(path)
     try

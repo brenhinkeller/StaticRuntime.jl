@@ -2,9 +2,9 @@
 
 @testset "Arithmetic and functions" begin
     check_cases([
-    "arithmetic" => @opaque(() -> 3 * 4 + 1),
-    "float math" => @opaque(() -> sin(1.0) + sqrt(2.0)),
-    ])
+            "arithmetic" => @opaque(() -> 3 * 4 + 1),
+            "float math" => @opaque(() -> sin(1.0) + sqrt(2.0)),
+        ])
 end
 
 @testset "Complex numbers and rationals: broadcasts and products" begin
@@ -71,7 +71,7 @@ end
 # `fma` (and what asks for it: `log`, `^`, `muladd`) is made with the instruction of the processor, as Julia does: it is not made by software, which is several times slower
 fma_of(x::Float64, y::Float64, z::Float64) = fma(x, y, z)
 @testset "`fma` is an instruction" begin
-    llvm = sprint(io -> static_code_llvm(fma_of, Tuple{Float64,Float64,Float64}; io, llvm_postprocess = m -> nothing))
+    llvm = sprint(io -> static_code_llvm(fma_of, Tuple{Float64, Float64, Float64}; io, llvm_postprocess = m -> nothing))
     @test occursin("llvm.fma", llvm)
     @test !occursin("fma_emulated", llvm)
     @test static_status(() -> fma(opaque(2.0), 3.0, 1.0) + log(opaque(2.0)))[1] == :ok
@@ -84,13 +84,13 @@ end
 
 @testset "Random numbers" begin
     check_cases([
-    "rand"                  => () -> (rand(Int) == rand(Int) ? 0 : 1),
-    "rand range"            => () -> (x = rand(1:10); 1 <= x <= 10 ? 1 : 0),
-    "rand Float64"          => () -> (x = rand(); 0 <= x < 1 ? 1 : 0),
-    "randn"                 => () -> (isfinite(randn()) ? 1 : 0),
-    "rand array"            => () -> (v = rand(3); length(v) + (all(0 .<= v .< 1) ? 10 : 0)),
-    "seed!"                 => () -> (Random.seed!(1); Int(rand(UInt64) >> 1)),
-    ])
+            "rand"                  => () -> (rand(Int) == rand(Int) ? 0 : 1),
+            "rand range"            => () -> (x = rand(1:10); 1 <= x <= 10 ? 1 : 0),
+            "rand Float64"          => () -> (x = rand(); 0 <= x < 1 ? 1 : 0),
+            "randn"                 => () -> (isfinite(randn()) ? 1 : 0),
+            "rand array"            => () -> (v = rand(3); length(v) + (all(0 .<= v .< 1) ? 10 : 0)),
+            "seed!"                 => () -> (Random.seed!(1); Int(rand(UInt64) >> 1)),
+        ])
     # the entropy of the system, at each call (`RandomDevice`, and `uuid4()` which uses it)
     check_cases([
         "RandomDevice: a byte"       => @opaque(() -> Int(rand(Random.RandomDevice(), UInt8) * 0 + 1)),

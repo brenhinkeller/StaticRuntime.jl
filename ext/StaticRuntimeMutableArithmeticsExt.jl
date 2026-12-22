@@ -13,7 +13,7 @@ module StaticRuntimeMutableArithmeticsExt
 using StaticRuntime: @override
 using MutableArithmetics: MutableArithmetics
 
-@override @generated function MutableArithmetics.broadcast_mutability(x::AbstractArray, op::F, args::Vararg{Any,N}) where {F,N}
+@override @generated function MutableArithmetics.broadcast_mutability(x::AbstractArray, op::F, args::Vararg{Any, N}) where {F, N}
     if isdefined(F, :instance) # (a function that is not a closure)
         answer = MutableArithmetics.broadcast_mutability(x, F.instance, args...) # (Julia's method, with the types of the arguments)
         return :($(typeof(answer)()))

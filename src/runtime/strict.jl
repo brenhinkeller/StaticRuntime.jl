@@ -102,10 +102,10 @@ struct DynamicSite
     path::Vector{String}
     # the methods that the site is in, as (name, file, line) of their definitions, from the debug information: those of
     # the functions on the path from the entry point and those inlined at the call (for `implicated_slot_keys`)
-    methods::Vector{Tuple{String,String,Int}}
+    methods::Vector{Tuple{String, String, Int}}
     path_signatures::Vector{String} # the signature (`signature_of`) of each function on the path, as the path has them (for the calls over the registered types that can not be compiled: `prune_unviable!`)
 end
-DynamicSite(function_name, signature, frames, path) = DynamicSite(function_name, signature, frames, path, Tuple{String,String,Int}[], String[])
+DynamicSite(function_name, signature, frames, path) = DynamicSite(function_name, signature, frames, path, Tuple{String, String, Int}[], String[])
 DynamicSite(function_name, signature, frames, path, methods) = DynamicSite(function_name, signature, frames, path, methods, String[])
 
 # (the definition of the method of a subprogram of the debug information, as `DynamicSite.methods` has it)
@@ -120,7 +120,7 @@ end
 
 # the methods of the debug information of the call `inst` and of the functions `path` (names of functions of `fns`)
 function site_methods(inst::LLVM.Instruction, path::Vector{String}, fns)
-    found = Tuple{String,String,Int}[]
+    found = Tuple{String, String, Int}[]
     add(m) = (m === nothing || m in found || push!(found, m); nothing)
     loc = attempt(() -> LLVM.debug_location(inst))
     depth = 0
@@ -169,7 +169,7 @@ end
 
 # the callers of each function of the module, to find the way from the entry point to a function
 function callers_of(mod::LLVM.Module)
-    callers = Dict{String,Vector{String}}()
+    callers = Dict{String, Vector{String}}()
     for f in LLVM.functions(mod)
         LLVM.isdeclaration(f) && continue
         fname = LLVM.name(f)
@@ -187,8 +187,8 @@ end
 
 # the shortest chain of functions from one without callers (the entry point) to `name`, as names of functions of the
 # module (`readable_name` makes them what the message shows)
-function path_to_entry(callers::Dict{String,Vector{String}}, name::String; limit::Int = 12)
-    prev = Dict{String,String}()
+function path_to_entry(callers::Dict{String, Vector{String}}, name::String; limit::Int = 12)
+    prev = Dict{String, String}()
     queue = [name]
     seen = Set([name])
     root = name
@@ -217,7 +217,7 @@ end
 # the places that call the runtime functions of `found` (see `dynamic_runtime_calls`): at most `limit` for each, and the
 # first of each function
 function dynamic_call_sites(mod::LLVM.Module, found; limit::Int = 4)
-    sites = Pair{String,Vector{DynamicSite}}[]
+    sites = Pair{String, Vector{DynamicSite}}[]
     isempty(found) && return sites
     callers = callers_of(mod)
     fns = LLVM.functions(mod)
@@ -265,7 +265,7 @@ end
 # The calls of functions of libraries in `mod` (the functions of the C library, of the runtime of Julia, and `libm` are not): the lookups that the code makes of them, and its calls of `dlopen` and `dlsym`
 function library_calls(mod::LLVM.Module; limit::Int = 4)
     fns = LLVM.functions(mod)
-    found = Tuple{LLVM.Instruction,String,String}[]
+    found = Tuple{LLVM.Instruction, String, String}[]
     for f in ("ijl_lazy_load_and_lookup", "ijl_load_and_lookup")
         haskey(fns, f) || continue
         for use in LLVM.uses(fns[f])
@@ -288,7 +288,7 @@ function library_calls(mod::LLVM.Module; limit::Int = 4)
     isempty(found) && return LibraryCall[]
     # (a `ccall` has a function of its own that makes the lookup, `jlplt_name`, and a global that holds what it found (`jlplt_name_got`): the places that matter are the ones that read the global, in the code that calls)
     globals = LLVM.globals(mod)
-    expanded = Tuple{LLVM.Instruction,String,String}[]
+    expanded = Tuple{LLVM.Instruction, String, String}[]
     for (inst, library, name) in found
         fn = LLVM.parent(LLVM.parent(inst))
         got = startswith(LLVM.name(fn), "jlplt_") ? get(globals, LLVM.name(fn) * "_got", nothing) : nothing
@@ -300,7 +300,7 @@ function library_calls(mod::LLVM.Module; limit::Int = 4)
     callers = callers_of(mod)
     calls = LibraryCall[]
     seen = Set{Any}()
-    per_function = Dict{Tuple{String,String},Int}()
+    per_function = Dict{Tuple{String, String}, Int}()
     for (inst, library, name) in found
         fn = LLVM.parent(LLVM.parent(inst))
         fname = LLVM.name(fn)
@@ -373,22 +373,22 @@ would crash the program, or abort it if they are reached. Compile with `strict =
 allow these (see `compile_executable`), or `allow = (...)` to allow specific runtime functions.
 """
 struct UnsupportedCodeError <: Exception
-    dynamic::Vector{Pair{String,Vector{String}}} # runtime function => where it is called from
-    pointers::Vector{Tuple{String,String}}       # (function, instruction) that use an address
+    dynamic::Vector{Pair{String, Vector{String}}} # runtime function => where it is called from
+    pointers::Vector{Tuple{String, String}}       # (function, instruction) that use an address
     globals::Vector{String}                      # the global variables that are not `const` that the code uses (a likely cause of types that are not known)
-    sites::Vector{Pair{String,Vector{DynamicSite}}} # runtime function => the places in the Julia code that call it (source lines and the way there from the entry point)
+    sites::Vector{Pair{String, Vector{DynamicSite}}} # runtime function => the places in the Julia code that call it (source lines and the way there from the entry point)
     objects::Vector{String}                      # what the objects of those addresses are, and why each is not in the binary (`describe_unresolved`)
     calls::Vector{String}                        # how the calls on values of the type `Any` were made over types in the last pass of the compilation (not all of them: those that were not split, or split over the registered types alone)
 end
 
-UnsupportedCodeError(dynamic, pointers) = UnsupportedCodeError(dynamic, pointers, String[], Pair{String,Vector{DynamicSite}}[], String[], String[])
-UnsupportedCodeError(dynamic, pointers, globals) = UnsupportedCodeError(dynamic, pointers, globals, Pair{String,Vector{DynamicSite}}[], String[], String[])
+UnsupportedCodeError(dynamic, pointers) = UnsupportedCodeError(dynamic, pointers, String[], Pair{String, Vector{DynamicSite}}[], String[], String[])
+UnsupportedCodeError(dynamic, pointers, globals) = UnsupportedCodeError(dynamic, pointers, globals, Pair{String, Vector{DynamicSite}}[], String[], String[])
 UnsupportedCodeError(dynamic, pointers, globals, sites) = UnsupportedCodeError(dynamic, pointers, globals, sites, String[], String[])
 UnsupportedCodeError(dynamic, pointers, globals, sites, objects) = UnsupportedCodeError(dynamic, pointers, globals, sites, objects, String[])
 
 # (for the message: the object that each address is in, its type, and why the embedder could not copy it, which it said
 # when it tried: `failures`, by the address of the object)
-function describe_unresolved(failures::Dict{UInt,String}, addresses)
+function describe_unresolved(failures::Dict{UInt, String}, addresses)
     found = String[]
     bases = Set{UInt}() # (each object once, for all the addresses in it)
     for addr in unique(addresses)
@@ -444,9 +444,9 @@ end
 # function of its own, as `print` of a value, is there only for the message). Stubbing starts from none (a function that
 # is only rarely run, which Julia marks `cold`, can return: what is replaced has to be on a path that never does); the
 # optimization for size of the code that is rarely run starts from those (see `cold_functions`)
-function error_functions(mod::LLVM.Module, cache::Dict{LLVM.Function,Set{LLVM.BasicBlock}}; seeds = ())
+function error_functions(mod::LLVM.Module, cache::Dict{LLVM.Function, Set{LLVM.BasicBlock}}; seeds = ())
     errors = Set{LLVM.Function}(seeds)
-    sites = Dict{LLVM.Function,Vector{LLVM.Instruction}}() # the calls of each function, for those whose calls can all be found
+    sites = Dict{LLVM.Function, Vector{LLVM.Instruction}}() # the calls of each function, for those whose calls can all be found
     for fn in LLVM.functions(mod)
         LLVM.isdeclaration(fn) && continue
         isempty(LLVM.uses(fn)) && continue # (the entry points: nothing calls them)
@@ -500,7 +500,7 @@ end
 # the instructions that strict mode refuses, and why: calls of the runtime that needs the Julia runtime, and the
 # addresses of the objects of this process
 function unsupported_instructions(mod::LLVM.Module; allow = ())
-    found = Tuple{LLVM.Instruction,String}[]
+    found = Tuple{LLVM.Instruction, String}[]
     names = String[first(d) for d in DYNAMIC_RUNTIME_FUNCTIONS]
     for fn in LLVM.functions(mod)
         name = LLVM.name(fn)
@@ -526,7 +526,7 @@ end
 # message: what each was
 function stub_error_paths!(mod::LLVM.Module; allow = ())
     stubbed = String[]
-    cache = Dict{LLVM.Function,Set{LLVM.BasicBlock}}()
+    cache = Dict{LLVM.Function, Set{LLVM.BasicBlock}}()
     found = unsupported_instructions(mod; allow)
     isempty(found) && return stubbed
     error_fns = error_functions(mod, cache)
@@ -638,7 +638,7 @@ end
 # The calls (and the functions they are in) to the runtime functions that need dynamic behavior,
 # which a standalone binary cannot provide. These are the declarations in `mod` that are used.
 function dynamic_runtime_calls(mod::LLVM.Module; allow = ())
-    found = Pair{String,Vector{String}}[]
+    found = Pair{String, Vector{String}}[]
     fns = LLVM.functions(mod)
     for (name, _) in DYNAMIC_RUNTIME_FUNCTIONS
         haskey(fns, name) && LLVM.isdeclaration(fns[name]) || continue
@@ -709,8 +709,8 @@ const POINTER_ARGUMENTS_NOT_USED = (
 # in the binary (an address from this process): these are certain to crash. Comparing such a
 # pointer is common (type tags) and fine; passing it as an argument is too only to a few functions.
 function unresolved_pointer_uses(mod::LLVM.Module; instructions = nothing, addresses = nothing)
-    found = Tuple{String,String}[]
-    seen = Set{Tuple{String,UInt}}()
+    found = Tuple{String, String}[]
+    seen = Set{Tuple{String, UInt}}()
     for fn in LLVM.functions(mod), bb in LLVM.blocks(fn), inst in LLVM.instructions(bb)
         ops = if inst isa LLVM.LoadInst
             (LLVM.operands(inst)[1],)

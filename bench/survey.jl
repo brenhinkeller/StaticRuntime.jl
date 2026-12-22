@@ -6,10 +6,10 @@
 # Groups the reasons in a report (the cases that are not `ok`): the count of each status, and the cases of each reason
 function classify(paths)
     rows = [split(l, '\t'; limit = 4) for p in paths for l in eachline(p) if count('\t', l) >= 3]
-    counts = Dict{String,Int}()
+    counts = Dict{String, Int}()
     for r in rows; counts[r[3]] = get(counts, r[3], 0) + 1; end
     println(length(rows), " cases: ", join(("$k $v" for (k, v) in sort(collect(counts); by = last, rev = true)), ", "))
-    reasons = Dict{String,Vector{String}}()
+    reasons = Dict{String, Vector{String}}()
     for r in rows
         r[3] == "ok" && continue
         d = r[4]

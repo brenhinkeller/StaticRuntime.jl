@@ -35,7 +35,7 @@ end
 
 ## Artifacts of the packages of Julia's registry, fetched for a platform without installing the ones for the host (an `llc` is 2 GB): by a process of its own, which has an environment of its own
 
-const FETCHED = Dict{String,Union{String,Nothing}}()
+const FETCHED = Dict{String, Union{String, Nothing}}()
 
 # The directory of the artifact `name` of the package `jll`, for `platform` (a `Platform`, by default the host's), of `version` (by default the one that Pkg picks); `big` says that it is a large download
 # (see `fetch_allowed`). One that was fetched before is used whatever the setting is.

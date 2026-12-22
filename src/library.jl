@@ -28,7 +28,7 @@ end
 # the argument types and the result type of each function (as StaticCompiler checks them: they have to be concrete)
 function library_signatures(@nospecialize(funcs); method_table = method_table)
     # (a loop, and `getfield`: a `do` block over the list, and its destructuring, would be compiled again for each function)
-    signatures = Tuple{Vector{Any},Any}[]
+    signatures = Tuple{Vector{Any}, Any}[]
     for i in eachindex(funcs)
         entry = funcs[i]
         f, types = getfield(entry, 1), getfield(entry, 2)
@@ -54,7 +54,7 @@ function library_dispatcher(@nospecialize(funcs), signatures)
     push!(body.args, :(return nothing))
     return Core.eval(m, Expr(:function, :(static_library_call(k::Int, arguments::Ptr{UInt8}, result::Ptr{UInt8})), body))
 end
-const DISPATCHER_TYPES = Tuple{Int,Ptr{UInt8},Ptr{UInt8}}
+const DISPATCHER_TYPES = Tuple{Int, Ptr{UInt8}, Ptr{UInt8}}
 
 llvm_slot_type(@nospecialize(T)) = T <: Ptr ? LLVM.PointerType() : T === Float64 ? LLVM.DoubleType() : T === Float32 ? LLVM.FloatType() : LLVM.IntType(8 * sizeof(T))
 # how an integer that is narrower than a register is extended, which the ABIs of some systems ask of what returns it (and of the caller, of an argument)
@@ -232,7 +232,7 @@ const JS_IMPORT_PREFIX = "__jsimport:"
 # (what takes the array or string that a function of the page returned: it is held by the host, and copied to where Julia has made room for it)
 const JS_TAKE_SYMBOL = string(JS_IMPORT_PREFIX, "%result:Ptr,Int:Nothing")
 
-@noinline js_import(fallback::F, ::Val{name}, ::Type{R}, args::Vararg{Any,N}) where {F,name,R,N} = R === Nothing ? (fallback(args...); nothing)::R : convert(R, fallback(args...))::R
+@noinline js_import(fallback::F, ::Val{name}, ::Type{R}, args::Vararg{Any, N}) where {F, name, R, N} = R === Nothing ? (fallback(args...); nothing)::R : convert(R, fallback(args...))::R
 
 llvm_type_name(T::Type) = T === Nothing ? "void" : T <: Ptr ? "ptr" : T === Float64 ? "double" : T === Float32 ? "float" : string("i", 8 * sizeof(T))
 
@@ -243,7 +243,7 @@ js_type_name(@nospecialize(T)) = T <: Vector ? "Vector{$(nameof(eltype(T)))}" : 
 is_js_result(@nospecialize(R)) = R === Nothing || is_js_argument(R)
 js_element(@nospecialize(R)) = R === String ? UInt8 : eltype(R)
 
-@generated function js_call(fallback, ::Val{name}, ::Type{R}, args...) where {name,R}
+@generated function js_call(fallback, ::Val{name}, ::Type{R}, args...) where {name, R}
     symbol = string(JS_IMPORT_PREFIX, name, ":", join(map(js_type_name, args), ","), ":", js_type_name(R))
     # an array or a string that the page returns is made in two calls: the first gives how many elements it has (the page keeps it), and Julia makes room for them and has the second copy them there
     returns_array = R === String || R <: Vector
@@ -293,9 +293,9 @@ js_element(@nospecialize(R)) = R === String ? UInt8 : eltype(R)
     attributes #0 = { alwaysinline }
     """
     push!(body.args, :(n = $call_page),
-                     :(out = Vector{$E}(undef, n)),
-                     :(GC.@preserve out Base.llvmcall(($take_ir, "entry"), Nothing, Tuple{Ptr{$E},Int}, pointer(out), n)),
-                     R === String ? :(String(out)) : :(out))
+          :(out = Vector{$E}(undef, n)),
+          :(GC.@preserve out Base.llvmcall(($take_ir, "entry"), Nothing, Tuple{Ptr{$E}, Int}, pointer(out), n)),
+          R === String ? :(String(out)) : :(out))
     return body
 end
 

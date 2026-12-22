@@ -17,20 +17,20 @@
 # is in the key of what is inferred): what is registered after a program that has them was compiled is what the next one
 # has (`test/core/state.jl` compiles one, registers a type, and compiles another).
 
-const SlotKey = Tuple{Symbol,Any,Any} # (the memory of a type of elements, or a field of a struct: see slots.jl)
+const SlotKey = Tuple{Symbol, Any, Any} # (the memory of a type of elements, or a field of a struct: see slots.jl)
 
 mutable struct Registry
     show::Vector{Type}                  # the types that `show` of an `Any` (and a call over the registered types) is made over, besides the usual ones
     deepcopy::Vector{Any}               # the signatures of the methods of `deepcopy_internal` that are not Base's
-    returns::Vector{Tuple{Any,Any}}     # `@assume`: (the signature that a call fits, the type that it gives)
-    fields::Dict{SlotKey,Any}           # `@assume_field`: the slot => the type of what is read from it
+    returns::Vector{Tuple{Any, Any}}     # `@assume`: (the signature that a call fits, the type that it gives)
+    fields::Dict{SlotKey, Any}           # `@assume_field`: the slot => the type of what is read from it
     embedded::Set{SlotKey}              # `@assume_field_embedded`: the slots that hold only what the objects that are embedded hold
-    replacements::Dict{Symbol,Dict{Any,Any}} # the functions that a target does not have, and what a program for it calls in their place (`replace_on_target!`): by where, a system (`:wasm`), `:cross` (any other target than the host's) or `:replace` (`libraries = :replace`)
+    replacements::Dict{Symbol, Dict{Any, Any}} # the functions that a target does not have, and what a program for it calls in their place (`replace_on_target!`): by where, a system (`:wasm`), `:cross` (any other target than the host's) or `:replace` (`libraries = :replace`)
     replacement_hash::UInt              # the sum of the hashes of the replacements, kept as they are added and taken away (the registry has hundreds, registered one at a time: its version is not made of all of them each time)
-    noted::Dict{Any,Vector{Type}}       # the types that the program is said to have, by kind: `add_callback!` (the kind is the type of the value that is called with, the types those of the functions, see closures.jl) and `add_noted_types!` (a kind that is a `Symbol`, see noted.jl)
+    noted::Dict{Any, Vector{Type}}       # the types that the program is said to have, by kind: `add_callback!` (the kind is the type of the value that is called with, the types those of the functions, see closures.jl) and `add_noted_types!` (a kind that is a `Symbol`, see noted.jl)
     version::Int                        # a hash of all of the above: see `registry_version`
 end
-Registry() = Registry(Type[], Any[], Tuple{Any,Any}[], Dict{SlotKey,Any}(), Set{SlotKey}(), Dict{Symbol,Dict{Any,Any}}(), UInt(0), Dict{Any,Vector{Type}}(), 0)
+Registry() = Registry(Type[], Any[], Tuple{Any, Any}[], Dict{SlotKey, Any}(), Set{SlotKey}(), Dict{Symbol, Dict{Any, Any}}(), UInt(0), Dict{Any, Vector{Type}}(), 0)
 
 const REGISTRY = Registry()
 
@@ -78,7 +78,7 @@ end
 # `where` (a system, `:wasm`; or `:cross`, any target that is not the host's; or `:replace`, a program that is made with `libraries = :replace`) the call `g(args...)`, which has a method for each form of call of `f`.
 # A package that gives them (`ext/StaticRuntimeLinearAlgebraExt.jl`: the functions of BLAS and LAPACK, and for a target that has no library to call, the error that says so) registers them when it is loaded.
 function replace_on_target!(where::Symbol, f, g)
-    table = get!(Dict{Any,Any}, REGISTRY.replacements, where)
+    table = get!(Dict{Any, Any}, REGISTRY.replacements, where)
     old = get(table, f, nothing)
     old === g && return nothing
     old === nothing || (REGISTRY.replacement_hash -= replacement_hash(where, f, old))
@@ -155,11 +155,11 @@ struct Registered
     version::Int
     dispatch::Vector{Type}              # the types that a call of an `Any` is made over (not `Vector{Any}`, unless it was registered)
     show::Vector{Type}                  # those of `show`, and `Vector{Any}`
-    returns::Vector{Tuple{Any,Any}}
-    fields::Dict{SlotKey,Any}
+    returns::Vector{Tuple{Any, Any}}
+    fields::Dict{SlotKey, Any}
     embedded::Set{SlotKey}
-    replacements::Dict{Symbol,Dict{Any,Any}}
-    noted::Dict{Any,Vector{Type}}
+    replacements::Dict{Symbol, Dict{Any, Any}}
+    noted::Dict{Any, Vector{Type}}
 end
 
 function Registered(r::Registry = REGISTRY)
@@ -167,8 +167,8 @@ function Registered(r::Registry = REGISTRY)
         unique!(copy(r.show)),
         unique!(copy(r.show)),
         copy(r.returns), copy(r.fields), copy(r.embedded),
-        Dict{Symbol,Dict{Any,Any}}(k => copy(v) for (k, v) in r.replacements),
-        Dict{Any,Vector{Type}}(k => copy(v) for (k, v) in r.noted)
+        Dict{Symbol, Dict{Any, Any}}(k => copy(v) for (k, v) in r.replacements),
+        Dict{Any, Vector{Type}}(k => copy(v) for (k, v) in r.noted)
     )
 end
 

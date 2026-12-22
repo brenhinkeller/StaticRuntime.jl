@@ -52,10 +52,10 @@ end
 struct LibraryPlan
     paths::Vector{String}
     needs::Vector{Vector{Int}}
-    symbols::Vector{Tuple{Int,String}}
+    symbols::Vector{Tuple{Int, String}}
     lbt::Vector{Bool} # whether the library is linked to libblastrampoline, which has to be told what to forward to before the library calls BLAS
 end
-LibraryPlan() = LibraryPlan(String[], Vector{Int}[], Tuple{Int,String}[], Bool[])
+LibraryPlan() = LibraryPlan(String[], Vector{Int}[], Tuple{Int, String}[], Bool[])
 
 # what `otool` says of a file ("" for a path that is not a file: the system's own libraries, as Accelerate, are in the
 # dyld cache of macOS and not files, and `otool` would print an error for them)
@@ -81,7 +81,7 @@ system_library(path::AbstractString) = any(p -> startswith(path, p), ("/usr/lib/
 function pe_imports(path::AbstractString)
     names = String[]
     bytes = read(path)
-    u16(o) = o + 2 <= length(bytes) ? Int(bytes[o+1]) | Int(bytes[o+2]) << 8 : 0
+    u16(o) = o + 2 <= length(bytes) ? Int(bytes[o + 1]) | Int(bytes[o + 2]) << 8 : 0
     u32(o) = u16(o) | u16(o + 2) << 16
     (length(bytes) > 0x40 && bytes[1] == UInt8('M') && bytes[2] == UInt8('Z')) || return names
     pe = u32(0x3c)
@@ -120,7 +120,7 @@ end
 # process has them. (A library that a package names by its path, as HiGHS does, has no list: `libhighs` needs `libz` and
 # `libblastrampoline` by `@rpath`, which is its own folder, where they are not.)
 function library_needs(lib, path::String, libraries::Symbol)
-    needs = Tuple{Any,Any}[]
+    needs = Tuple{Any, Any}[]
     if lib isa Libdl.LazyLibrary
         deps = lib.dependencies
         deps isa AbstractVector || (deps = deps()) # (Julia 1.14: a `OncePerProcess` that makes the list)
@@ -223,7 +223,7 @@ function lookup_target(call::LLVM.CallInst)
         lib = libname
     else
         lib, sym = constant_object(lib_op), constant_object(ops[2])
-        (sym isa Union{Symbol,String}) || return nothing
+        (sym isa Union{Symbol, String}) || return nothing
         name = String(sym)
     end
     path = library_path(lib)
@@ -354,7 +354,7 @@ function library_table_ir(plan::LibraryPlan, libraries::Symbol)
         # (the libraries that libblastrampoline forwards to, as `blas_setup` has them: its path and its name in `lib` (for a bundle, see below), how many, and for each its
         # path, its name in `lib` and suffix, or 0)
         LA = linear_algebra()
-        lbt, libs = LA === nothing ? ("", Tuple{String,String}[]) : blas_setup(LA)
+        lbt, libs = LA === nothing ? ("", Tuple{String, String}[]) : blas_setup(LA)
         # (with `libraries = :bundle` the libraries are loaded from the folder `lib` next to the program, and what they are linked to is what is there: the libblastrampoline that they call is the one in `lib`,
         # not the one that it was at when compiling, which is another library for the system, and which is told what BLAS is, would not be the one that they call. So the one in `lib` is told: the program
         # looks there first, as `open_library` does for the libraries)
@@ -435,7 +435,10 @@ define linkonce_odr hidden i32 @_NSGetExecutablePath(ptr %buffer, ptr %size) {
 """
 
 # `dlopen` and `dlsym` of the program for Windows: what the loaders of libraries and of BLAS call (defined `linkonce_odr`, so that it is defined once, whichever of them links it)
-link_windows_loader!(mod::LLVM.Module, system::System) = (system isa Windows && link_ir!(mod, WINDOWS_LOADER_IR); mod)
+function link_windows_loader!(mod::LLVM.Module, system::System)
+    system isa Windows && link_ir!(mod, WINDOWS_LOADER_IR)
+    mod
+end
 
 function link_libraries!(mod::LLVM.Module, plan::LibraryPlan; libraries::Symbol = :system, system::System = host_system())
     isempty(plan.symbols) && return false
@@ -493,7 +496,7 @@ end
 function blas_setup(LA::Module)
     BLAS = LA.BLAS
     lbt = Base.Libc.Libdl.dlpath(BLAS.libblastrampoline)
-    libs = Tuple{String,String}[]
+    libs = Tuple{String, String}[]
     for lib in BLAS.get_config().loaded_libs
         any(!iszero, lib.active_forwards) && push!(libs, (lib.libname, lib.suffix))
     end
@@ -523,7 +526,7 @@ function resolve_blas_lookups!(mod::LLVM.Module)
             object_type(UInt(addr)) === nothing && return nothing
             return unsafe_pointer_to_objref(Ptr{Cvoid}(UInt(addr)))
         end
-        (objects[1] === LA.BLAS.libblastrampoline && objects[2] isa Union{Symbol,String}) || continue
+        (objects[1] === LA.BLAS.libblastrampoline && objects[2] isa Union{Symbol, String}) || continue
         name = String(objects[2])
         index = something(findfirst(==(name), names), 0)
         if index == 0

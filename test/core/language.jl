@@ -6,22 +6,22 @@ mutable struct MutS; x::Int; end
 const GLOBAL_REF = Ref(0)
 const MIXED = Any[1, "str", 2.5, :sym, nothing, 'c', true, UInt8(7), (1, 2), [1, 2, 3]] # of different types
 struct Pt; x::Int; y::Float64; end
-StaticRuntime.add_dispatch_candidates!(Pt, Tuple{Int,Float64})
+StaticRuntime.add_dispatch_candidates!(Pt, Tuple{Int, Float64})
 struct Other; s::String; end
 classify(x) = x isa Int ? 1 : x isa String ? 10 : x isa Float64 ? 100 : x isa Symbol ? 1000 : x isa Nothing ? 10_000 :
               x isa Char ? 100_000 : x isa Bool ? 1_000_000 : x isa UInt8 ? 10_000_000 : x isa Tuple ? 100_000_000 : 1_000_000_000
 
 @testset "Language" begin
     check_cases([
-    "closure" => @opaque(() -> (a = 5; f = x -> x + a; f(2))),
-    "Ref" => @opaque(() -> (r = Ref(1); r[] += 1; r[])),
-    "mutable struct" => @opaque(() -> (m = MutS(1); m.x += 1; m.x)),
-    "Union return"          => () -> (x = rand(Bool) ? 1 : 1.0; Int(x)),
-    "isa on constants" => @opaque(() -> sum(classify, MIXED)),
-    "isa on boxed values"   => () -> (v = Any[]; push!(v, length(MIXED)); push!(v, "s" * "t"); push!(v, 2.5 * length(MIXED)); push!(v, Pt(1, 2.0)); push!(v, Other("o")); sum(x -> x isa Int ? 1 : x isa String ? 10 : x isa Float64 ? 100 : x isa Pt ? 1000 : x isa Other ? 10_000 : 100_000, v)),
-    "isa Union" => @opaque(() -> (v = Union{Int,String,Nothing}[1, "a", nothing, 2]; sum(x -> x isa Int ? 1 : x isa String ? 10 : 100, v))),
-    "global const Ref" => @opaque(() -> (GLOBAL_REF[] += 1)),
-    ])
+            "closure" => @opaque(() -> (a = 5; f = x -> x + a; f(2))),
+            "Ref" => @opaque(() -> (r = Ref(1); r[] += 1; r[])),
+            "mutable struct" => @opaque(() -> (m = MutS(1); m.x += 1; m.x)),
+            "Union return"          => () -> (x = rand(Bool) ? 1 : 1.0; Int(x)),
+            "isa on constants" => @opaque(() -> sum(classify, MIXED)),
+            "isa on boxed values"   => () -> (v = Any[]; push!(v, length(MIXED)); push!(v, "s" * "t"); push!(v, 2.5 * length(MIXED)); push!(v, Pt(1, 2.0)); push!(v, Other("o")); sum(x -> x isa Int ? 1 : x isa String ? 10 : x isa Float64 ? 100 : x isa Pt ? 1000 : x isa Other ? 10_000 : 100_000, v)),
+            "isa Union" => @opaque(() -> (v = Union{Int, String, Nothing}[1, "a", nothing, 2]; sum(x -> x isa Int ? 1 : x isa String ? 10 : 100, v))),
+            "global const Ref" => @opaque(() -> (GLOBAL_REF[] += 1)),
+        ])
 end
 
 # whether a module has a name is answered when compiling where it can be (a program can't declare one)
@@ -53,7 +53,7 @@ deprecated_new(n) = n + 100
 end
 
 # Fields of values that may be `nothing`: `node.next.value` where `next::Union{Node,Nothing}`, read and written (an error where it is `nothing`, which stops the program as it does Julia)
-mutable struct LNode; v::Int; next::Union{LNode,Nothing}; end
+mutable struct LNode; v::Int; next::Union{LNode, Nothing}; end
 @noinline make_lnode(a) = LNode(a, LNode(2, LNode(3, nothing)))
 @noinline lnode_get(n::LNode) = n.next.next.v
 @noinline lnode_set!(n::LNode) = (n.next.v = 50; n.next.next.v += 1; n.v + n.next.v + n.next.next.v)
@@ -97,7 +97,7 @@ gl_string = "hello"
 gl_retyped = 1
 gl_vec::Vector{Int} = [1, 2, 3]
 gl_vec_replace::Vector{Int} = [1, 2, 3]
-gl_dict::Dict{String,Int} = Dict("a" => 1)
+gl_dict::Dict{String, Int} = Dict("a" => 1)
 gl_point::GlPoint = GlPoint(1, 2.5)
 gl_many::Vector{Int} = [0]
 gl_shared = 10
@@ -208,7 +208,7 @@ end
 struct UnA; x::Float64; end
 struct UnB; x::Float64; y::Float64; end
 struct UnC end
-union_of_structs(n) = Union{UnA,UnB,UnC}[i % 3 == 0 ? UnC() : isodd(i) ? UnA(i) : UnB(i, i) for i in 1:n]
+union_of_structs(n) = Union{UnA, UnB, UnC}[i % 3 == 0 ? UnC() : isodd(i) ? UnA(i) : UnB(i, i) for i in 1:n]
 union_code(x) = x isa UnA ? 1 : x isa UnB ? 2 : x === nothing ? 4 : x isa Int ? 5 : x isa Float64 ? 6 : x === missing ? 7 : 3
 codes(v) = (s = 0; for x in v; s = (10s + union_code(x)) % 1_000_000_007; end; s)
 function union_copies()
@@ -220,13 +220,17 @@ function union_copies()
     for x in v
         push!(p, x)
     end
-    pushfirst!(p, UnC()); insert!(p, 5, UnA(0.0)); deleteat!(p, 2); popfirst!(p); resize!(p, 8)
+    pushfirst!(p, UnC())
+    insert!(p, 5, UnA(0.0))
+    deleteat!(p, 2)
+    popfirst!(p)
+    resize!(p, 8)
     copyto!(p, 3, p, 1, 5) # (of one part of a memory to another that overlaps it)
     println(codes(p), " ", codes(reverse(v)), " ", codes(append!(copy(v), p)))
-    numbers = Union{Int,Float64,Nothing}[i % 3 == 0 ? nothing : isodd(i) ? i : i + 0.5 for i in 1:opaque(10)]
-    gaps = Union{Float64,Missing}[isodd(i) ? i : missing for i in 1:opaque(10)]
+    numbers = Union{Int, Float64, Nothing}[i % 3 == 0 ? nothing : isodd(i) ? i : i + 0.5 for i in 1:opaque(10)]
+    gaps = Union{Float64, Missing}[isodd(i) ? i : missing for i in 1:opaque(10)]
     println(codes(copy(numbers)), " ", codes(numbers[2:7]), " ", codes(copy(gaps)), " ", sum(skipmissing(copy(gaps))))
-    d = Dict{Int,Union{Int,Float64}}()
+    d = Dict{Int, Union{Int, Float64}}()
     for i in 1:opaque(100)
         d[i] = isodd(i) ? i : i + 0.5
     end
@@ -246,10 +250,10 @@ struct SubB <: SubKind; x::Vector{Float64}; end
 struct SubC <: SubKind; x::Vector{Float64}; end
 struct SubD <: SubKind; x::Vector{Float64}; end
 struct SubE <: SubKind; x::Vector{Float64}; end
-const SubAll = Union{SubA,SubB,SubC,SubD,SubE}
+const SubAll = Union{SubA, SubB, SubC, SubD, SubE}
 Base.eltype(x::SubKind) = typeof(x)
 sub_make(n) = SubAll[(i % 5 == 1 ? SubA([1.0]) : i % 5 == 2 ? SubB([2.0]) : i % 5 == 3 ? SubC([3.0]) : i % 5 == 4 ? SubD([4.0]) : SubE([5.0])) for i in 1:n]
-sub_anneal(x::Union{SubA,SubB}, y) = x.x[1] + y
+sub_anneal(x::Union{SubA, SubB}, y) = x.x[1] + y
 function sub_marked(update, data, ::Type{C}) where {C}
     @. update = eltype(data) <: C
     total = 0.0
@@ -260,7 +264,7 @@ function sub_marked(update, data, ::Type{C}) where {C}
     end
     return total
 end
-sub_case() = (n = 10 + opaque(0); sub_marked(falses(n), sub_make(n), SubA) + 100 * sub_marked(falses(n), sub_make(n), Union{SubA,SubB}))
+sub_case() = (n = 10 + opaque(0); sub_marked(falses(n), sub_make(n), SubA) + 100 * sub_marked(falses(n), sub_make(n), Union{SubA, SubB}))
 
 @testset "A call that has no method beside a `<:` of types" begin
     check_cases([sub_case])
@@ -268,10 +272,10 @@ end
 
 # `hash` of types that are known when compiling is Julia's, of a `UnionAll` and a `Union` too, whether or not the
 # compiler evaluates it
-struct Hashed{T<:AbstractFloat,V<:AbstractVector{T}}; x::T; v::V; end
+struct Hashed{T<:AbstractFloat, V<:AbstractVector{T}}; x::T; v::V; end
 function type_hashes()
     h = UInt(opaque(7))
-    println(hash(Hashed, h), " ", hash(Hashed{Float64}, h), " ", hash(Vector, h), " ", hash(Union{Int,Hashed}, h), " ", hash(Int, h))
+    println(hash(Hashed, h), " ", hash(Hashed{Float64}, h), " ", hash(Vector, h), " ", hash(Union{Int, Hashed}, h), " ", hash(Int, h))
     println(hash(Hashed) == hash(Hashed, UInt(opaque(0)) + Base.HASH_SEED), " ", hash((Hashed, 1.5, opaque(2)), h))
     return hash((:Hashed, opaque(1)), h) % 1000
 end

@@ -51,7 +51,7 @@ looking_at(p::Parser, s::AbstractString) = startswith(SubString(p.pattern, p.pos
 
 ## Sets of code points, asked of PCRE2
 
-const ORACLES = Dict{Tuple{String,UInt32},Vector{UnitRange{UInt32}}}()
+const ORACLES = Dict{Tuple{String, UInt32}, Vector{UnitRange{UInt32}}}()
 
 # Whether a code point is valid text (not a surrogate)
 valid_point(cp) = cp < 0xd800 || cp > 0xdfff
@@ -95,10 +95,10 @@ function options_with(p::Parser)
 end
 
 # The characters that are the same letter in another case (a letter of each case: the characters that have the same lowercase of their uppercase)
-const ORBITS = Ref{Dict{UInt32,Vector{UInt32}}}()
+const ORBITS = Ref{Dict{UInt32, Vector{UInt32}}}()
 function case_orbit(cp::UInt32)
     if !isassigned(ORBITS)
-        d = Dict{UInt32,Vector{UInt32}}()
+        d = Dict{UInt32, Vector{UInt32}}()
         for c in UInt32(0):UInt32(0x10ffff)
             valid_point(c) || continue
             key = UInt32(lowercase(uppercase(Char(c))))
@@ -186,11 +186,14 @@ function parse_quantifiers(p::Parser, atom::Node)
         skip_extended!(p)
         c = peek(p)
         lo, hi = if c == '*'
-            advance!(p); (0, -1)
+            advance!(p)
+            (0, -1)
         elseif c == '+'
-            advance!(p); (1, -1)
+            advance!(p)
+            (1, -1)
         elseif c == '?'
-            advance!(p); (0, 1)
+            advance!(p)
+            (0, 1)
         elseif c == '{'
             bounds = parse_braces!(p)
             bounds === nothing && return atom
@@ -248,7 +251,8 @@ function read_class!(p::Parser)
         c = peek(p)
         c === nothing && throw(ArgumentError("missing terminating ] for character class in the pattern $(repr(p.pattern))"))
         if c == '\\'
-            advance!(p); peek(p) === nothing || advance!(p)
+            advance!(p)
+            peek(p) === nothing || advance!(p)
         elseif c == '[' && (looking_at(p, "[:") || looking_at(p, "[.") || looking_at(p, "[="))
             close = findnext(string(p.pattern[nextind(p.pattern, p.pos)], ']'), p.pattern, p.pos)
             close === nothing ? advance!(p) : (p.pos = last(close) + 1)
@@ -532,8 +536,8 @@ function StaticRuntime.build_regex_program(pattern::String, options::UInt32)
 end
 
 contains_anchor(node::Anchor) = true
-contains_anchor(node::Union{Cat,Alt}) = any(contains_anchor, node.items)
-contains_anchor(node::Union{Rep,Group}) = contains_anchor(node.item)
+contains_anchor(node::Union{Cat, Alt}) = any(contains_anchor, node.items)
+contains_anchor(node::Union{Rep, Group}) = contains_anchor(node.item)
 contains_anchor(node::Chars) = false
 
 # the code of an action: `s3` is 3 (the group starts), `e3` is -3 (it ends)
@@ -548,7 +552,7 @@ function make_program(pattern, options, p::Parser, machine, anchor_start, anchor
     trans = zeros(Int32, n * 256)
     actions = zeros(Int32, n * 256)
     lists = Vector{Vector{Int32}}()
-    list_ids = Dict{Vector{Int32},Int32}()
+    list_ids = Dict{Vector{Int32}, Int32}()
     list_id(codes::Vector{Int32}) = isempty(codes) ? Int32(0) : get!(list_ids, codes) do
         push!(lists, codes)
         Int32(length(lists))

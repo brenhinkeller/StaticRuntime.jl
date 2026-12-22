@@ -52,7 +52,7 @@ function target_for(triple::AbstractString)
         if llc === nothing
             fetchable = arch == "x86_64" && rosetta() && !fetch_allowed(big = true)
             return (nothing, "no code generator for $arch: it needs an `llc` of LLVM $(llvm_version().major) that has it (`STATIC_RUNTIME_CROSS_LLC`)" *
-                             (fetchable ? ", and the one that Rosetta runs is a 2 GB download, which is fetched by a run of the cross-compilation tests outside CI (`GROUP=Cross`, or `All`), or with `STATIC_RUNTIME_CROSS_FETCH=all`" : ""))
+                    (fetchable ? ", and the one that Rosetta runs is a 2 GB download, which is fetched by a run of the cross-compilation tests outside CI (`GROUP=Cross`, or `All`), or with `STATIC_RUNTIME_CROSS_FETCH=all`" : ""))
         end
     end
     sysroot = nothing

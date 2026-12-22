@@ -7,7 +7,7 @@ suse(x::Float64) = round(Int, x)
 suse(x::SMeters) = round(Int, 100 * x.m)
 suse(x::String) = length(x)
 suse(x::Vector{Int}) = 100 + length(x)
-suse(x::Tuple{Int,Float64}) = 200 + x[1]
+suse(x::Tuple{Int, Float64}) = 200 + x[1]
 struct SBox; v::Any; end
 sget(b::SBox) = b.v
 @noinline sput!(v::Vector{Any}, @nospecialize(x)) = (push!(v, x); nothing)
@@ -20,7 +20,7 @@ slot_cases() = [
     "a field"       => () -> (a = SBox(opaque(2)); b = SBox(SMeters(0.5)); suse(sget(a)) + suse(sget(b))),
     "pushed"        => () -> (v = Any[]; sput!(v, opaque(1)); sput!(v, SMeters(1.5)); s = 0; for x in v; s += suse(x); end; s),
     "types"         => () -> (v = Any[Int, Float64, String]; s = 0; for T in v; s += T === Int ? 1 : T === Float64 ? 20 : 300; end; s + opaque(0)),
-    "a Dict"        => () -> (d = Dict{Symbol,Any}(:a => opaque(1), :b => SMeters(2.0), :c => "xyz"); s = 0; for (k, x) in d; s += suse(x); end; s),
+    "a Dict"        => () -> (d = Dict{Symbol, Any}(:a => opaque(1), :b => SMeters(2.0), :c => "xyz"); s = 0; for (k, x) in d; s += suse(x); end; s),
     "swapped"       => () -> (v = Any[opaque(1), 2]; v[2] = SMeters(0.25); s = 0; for x in v; s += suse(x); end; s),
 ]
 
@@ -150,10 +150,10 @@ tv_cases() = [
     "a type that has four methods" => () -> (v = Type[Int, Float64, String, Char][tv_index(4)]; println(tv_kind4(v)); 0),
     "hash of a type"             => () -> (v = Type[Int, Float64][tv_index(1)]; println(hash(v) == hash(Int)); 0),
     "a set of types"             => () -> (s = Set{Type}(); push!(s, tv_pick(tv_index(1))); push!(s, Float64); push!(s, tv_pick(tv_index(1))); println(length(s), " ", Int in s, " ", String in s); 0),
-    "a dict of types"            => () -> (d = Dict{Type,Int}(); d[tv_pick(tv_index(1))] = 1; d[Float64] = 2; d[tv_pick(tv_index(2))] = 3; println(get(d, Int, 0), " ", get(d, Float64, 0), " ", length(d)); 0),
-    "a tuple of types"           => () -> (v = Tuple{Type,Type}[]; push!(v, (tv_pick(tv_index(1)), Float64)); println(v[1][1] === Int, " ", v[1][2], " ", length(v)); 0),
-    "a set of tuples of types"   => () -> (s = Set{Tuple{Type,Type}}(); push!(s, (tv_pick(tv_index(1)), Float64)); push!(s, (Int, Float64)); push!(s, (String, Float64)); println(length(s)); 0),
-    "a type made of types"       => () -> (v = Type[Int, Float64][tv_index(1)]; println(Vector{v} === Vector{Int}, " ", Tuple{v,String} === Tuple{Int,String}, " ", eltype(Vector{v}) === Int); 0),
+    "a dict of types"            => () -> (d = Dict{Type, Int}(); d[tv_pick(tv_index(1))] = 1; d[Float64] = 2; d[tv_pick(tv_index(2))] = 3; println(get(d, Int, 0), " ", get(d, Float64, 0), " ", length(d)); 0),
+    "a tuple of types"           => () -> (v = Tuple{Type, Type}[]; push!(v, (tv_pick(tv_index(1)), Float64)); println(v[1][1] === Int, " ", v[1][2], " ", length(v)); 0),
+    "a set of tuples of types"   => () -> (s = Set{Tuple{Type, Type}}(); push!(s, (tv_pick(tv_index(1)), Float64)); push!(s, (Int, Float64)); push!(s, (String, Float64)); println(length(s)); 0),
+    "a type made of types"       => () -> (v = Type[Int, Float64][tv_index(1)]; println(Vector{v} === Vector{Int}, " ", Tuple{v, String} === Tuple{Int, String}, " ", eltype(Vector{v}) === Int); 0),
     "a type that is made"        => () -> (v = Type[TVCircle, TVSquare][tv_index(2)]; println(v <: TVShape, " ", v() isa TVShape, " ", v === TVSquare); 0),
 ]
 @testset "Types as values" begin
@@ -168,7 +168,7 @@ end
 mutable struct OTCell
     val::Any
 end
-struct OTPair{A,B,C}
+struct OTPair{A, B, C}
     a::A
     b::B
     out::C
@@ -221,7 +221,7 @@ mutable struct ObNode
     value::Any
     dirty::Bool
 end
-struct ObEdge{F,I<:Tuple}
+struct ObEdge{F, I<:Tuple}
     f::F
     inputs::I
 end
@@ -250,7 +250,7 @@ OB_RING1.next = OB_RING2
 ob_walk(n::ObRing, depth::Int, limit::Int) = depth >= limit ? 0 : n.val + ob_walk(n.next, depth + 1, limit)
 ob_add(n::ObRing, a::Int, b::Int) = n.val + a + b
 ob_strlen(n::ObRing, v::Vector{T}) where {T} = Int(ccall(:strlen, Csize_t, (Ptr{T},), v)) + n.val
-ob_param(n::ObRing, y::Union{S,Nothing}) where {S} = S
+ob_param(n::ObRing, y::Union{S, Nothing}) where {S} = S
 @testset "Calls for objects that are not made code of their own" begin
     check_cases([
         "a number that changes over a cycle" => () -> ob_walk(OB_RING1, 0, opaque(7)),

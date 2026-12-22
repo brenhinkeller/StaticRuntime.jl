@@ -83,7 +83,10 @@ function box_dependents(code, slot::Int)
         changed = false
         for (pc, st) in enumerate(code)
             call = st isa Expr && st.head === :(=) && length(st.args) == 2 ? st.args[2] : st
-            call isa Expr || (call isa Core.SSAValue && refs(call) && !(pc in ssa) && (push!(ssa, pc); changed = true); continue)
+            if !(call isa Expr)
+                call isa Core.SSAValue && refs(call) && !(pc in ssa) && (push!(ssa, pc); changed = true)
+                continue
+            end
             tainted = false
             if call.head === :call && length(call.args) >= 3 && call.args[3] isa QuoteNode && call.args[3].value === :contents &&
                called_function(code, call.args[1]) === Core.getfield && slot_read(code, call.args[2]) == slot
@@ -115,7 +118,7 @@ end
 # inferred, before it is optimized: the statements are those of the lowered code, with their types.)
 function learn_boxes!(bx::BoxState, src::Core.CodeInfo, mi::Core.MethodInstance)
     code = src.code
-    created = Dict{Int,Int}()   # slot => number of the box
+    created = Dict{Int, Int}()   # slot => number of the box
     ambiguous = Set{Int}()
     n = 0
     for st in code
@@ -125,11 +128,11 @@ function learn_boxes!(bx::BoxState, src::Core.CodeInfo, mi::Core.MethodInstance)
         haskey(created, b[1]) ? push!(ambiguous, b[1]) : (created[b[1]] = n)
     end
     isempty(created) && return
-    types = Dict{Int,Vector{Any}}(s => Any[] for s in keys(created))
-    free = Dict{Int,Vector{Any}}(s => Any[] for s in keys(created)) # (those that are not made from what is read from the box)
+    types = Dict{Int, Vector{Any}}(s => Any[] for s in keys(created))
+    free = Dict{Int, Vector{Any}}(s => Any[] for s in keys(created)) # (those that are not made from what is read from the box)
     unsafe = Set{Int}(ambiguous)
-    closures = Dict{Int,Vector{Any}}(s => Any[] for s in keys(created))
-    dependents = Dict{Int,Tuple{Set{Int},Set{Int}}}(s => box_dependents(code, s) for s in keys(created))
+    closures = Dict{Int, Vector{Any}}(s => Any[] for s in keys(created))
+    dependents = Dict{Int, Tuple{Set{Int}, Set{Int}}}(s => box_dependents(code, s) for s in keys(created))
     independent(box, x) = !((x isa Core.SSAValue && x.id in dependents[box][1]) || (x isa Core.SlotNumber && x.id in dependents[box][2]))
     for (pc, st) in enumerate(code)
         b = box_creation(code, st)
@@ -174,7 +177,10 @@ function learn_boxes!(bx::BoxState, src::Core.CodeInfo, mi::Core.MethodInstance)
         slot in unsafe && continue
         key = (mi.specTypes, k)
         key in bx.gave_up && continue
-        any(c -> !(c[1] isa Type) || closure_assigns_box(c[1], world, Set{Any}()), closures[slot]) && (push!(bx.gave_up, key); continue)
+        if any(c -> !(c[1] isa Type) || closure_assigns_box(c[1], world, Set{Any}()), closures[slot])
+            push!(bx.gave_up, key)
+            continue
+        end
         used = get(bx.types, key, nothing)
         stored = Any[t for t in types[slot] if t !== Union{}]
         if used === nothing
@@ -210,7 +216,7 @@ end
 # the number of the box that a slot is, among those that the code makes (`slot = Core.Box()`): for the code of a method
 function box_slots(bx::BoxState, src::Core.CodeInfo, mi::Core.MethodInstance)
     get!(bx.slot_numbers, (mi.specTypes, length(src.code))) do
-        d = Dict{Int,Int}()
+        d = Dict{Int, Int}()
         n = 0
         for st in src.code
             b = box_creation(src.code, st)

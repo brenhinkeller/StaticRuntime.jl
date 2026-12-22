@@ -7,14 +7,14 @@ module EmbedFuzz
     using Random
 
     struct Leaf{T}; a::T; b::String; end
-    struct Branch{A,B}; left::A; right::B; tag::Symbol; end
+    struct Branch{A, B}; left::A; right::B; tag::Symbol; end
     mutable struct Cell{T}; value::T; name::String; end
-    struct WithOptional; x::Union{Nothing,Int}; y::Union{Nothing,Vector{Float64}}; end
+    struct WithOptional; x::Union{Nothing, Int}; y::Union{Nothing, Vector{Float64}}; end
 
     # the value of what is in it (the same in the binary as in Julia: only integers are added, and what is added is the same in any order)
     digest(x::Bool) = Int(x) + 1
-    digest(x::Union{Int8,Int16,Int32,Int64,UInt8,UInt16,UInt32,UInt64}) = Int(x % Int32) + 3
-    digest(x::Union{Float32,Float64}) = round(Int, 1000 * x) + 5
+    digest(x::Union{Int8, Int16, Int32, Int64, UInt8, UInt16, UInt32, UInt64}) = Int(x % Int32) + 3
+    digest(x::Union{Float32, Float64}) = round(Int, 1000 * x) + 5
     digest(x::Char) = Int(UInt32(x)) + 7
     function digest(x::AbstractString)
         s = 11
@@ -36,7 +36,7 @@ module EmbedFuzz
     digest(x::Set) = sum(digest, x; init = 43)
     digest(x::Ref) = digest(x[]) + 47
     digest(x::BitArray) = sum(Int, x; init = 53) + length(x)
-    digest(x::Union{Leaf,Branch,Cell,WithOptional}) = digest_fields(x)
+    digest(x::Union{Leaf, Branch, Cell, WithOptional}) = digest_fields(x)
     @generated function digest_fields(x::T) where {T}
         terms = [:(digest(getfield(x, $i))) for i in 1:fieldcount(T)]
         return :(59 + 7 * $(fieldcount(T)) + $(Expr(:call, :+, 0, terms...)))
@@ -46,13 +46,13 @@ module EmbedFuzz
     grow!(x) = x
     grow!(x::Vector{Int}) = (push!(x, 7); x)
     grow!(x::Vector{Float64}) = (push!(x, 0.5); x)
-    grow!(x::Dict{String,Int}) = (x["zz"] = 5; x)
+    grow!(x::Dict{String, Int}) = (x["zz"] = 5; x)
     grow!(x::Set{Int}) = (push!(x, 99); x)
     grow!(x::Cell{Int}) = (x.value += 1; x)
     grow!(x::Tuple) = (grow_each!(x...); x)
     grow_each!() = nothing
     grow_each!(y, ys...) = (grow!(y); grow_each!(ys...))
-    @generated function grow!(x::Union{Leaf,Branch})
+    @generated function grow!(x::Union{Leaf, Branch})
         return Expr(:block, [:(grow!(getfield(x, $i))) for i in 1:fieldcount(x)]..., :(x))
     end
     grow!(x::Cell) = (grow!(x.value); x)
@@ -80,7 +80,7 @@ module EmbedFuzz
         T == 11 && return rand(rng, -9:9) => value(rng, depth - 1)
         T == 12 && return Ref(value(rng, depth - 1))
         T == 13 && return BitVector(rand(rng, Bool, n))
-        T == 15 && return Union{Nothing,Int}[rand(rng, Bool) ? nothing : rand(rng, 1:9) for _ in 1:n]
+        T == 15 && return Union{Nothing, Int}[rand(rng, Bool) ? nothing : rand(rng, 1:9) for _ in 1:n]
         T == 16 && return [(rand(rng, 1:9), randstring(rng, 2)) for _ in 1:n]
         T == 17 && return [randstring(rng, 2) for _ in 1:rand(rng, 1:3), _ in 1:rand(rng, 1:3)]
         T == 18 && return Dict(randstring(rng, 2) => [rand(rng, 1:9) for _ in 1:rand(rng, 0:3)] for _ in 1:n)

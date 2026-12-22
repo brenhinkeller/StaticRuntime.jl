@@ -4,7 +4,7 @@
 
 # all `inttoptr (i64 N to ptr)` constants used by instructions of `mod`, by address
 function inttoptr_constants(mod::LLVM.Module)
-    consts = Dict{UInt,Vector{LLVM.Value}}()
+    consts = Dict{UInt, Vector{LLVM.Value}}()
     seen = Set{Ptr{Cvoid}}() # (constants are shared by all their uses)
     for fn in LLVM.functions(mod), bb in LLVM.blocks(fn), inst in LLVM.instructions(bb), op in LLVM.operands(inst)
         for node in inttoptr_nodes(op)
@@ -39,7 +39,7 @@ function walk_for_regexes!(found::Vector{Regex}, seen::Set{UInt}, budget::Base.R
     end
     (depth > 8 || budget[] <= 0) && return
     T = typeof(x)
-    (isbitstype(T) || x isa Union{AbstractString,Symbol,Module,Function,Type,Task,Ptr,Core.TypeName}) && return
+    (isbitstype(T) || x isa Union{AbstractString, Symbol, Module, Function, Type, Task, Ptr, Core.TypeName}) && return
     ismutable(x) && (id = UInt(pointer_from_objref(x)); id in seen && return; push!(seen, id))
     budget[] -= 1
     if x isa AbstractArray
@@ -56,7 +56,7 @@ function walk_for_regexes!(found::Vector{Regex}, seen::Set{UInt}, budget::Base.R
         for k in Iterators.take(x, 10_000)
             walk_for_regexes!(found, seen, budget, k, depth + 1)
         end
-    elseif isstructtype(T) && !(parentmodule(T) in (Core, Base)) || x isa Union{Tuple,NamedTuple,Pair,Base.RefValue}
+    elseif isstructtype(T) && !(parentmodule(T) in (Core, Base)) || x isa Union{Tuple, NamedTuple, Pair, Base.RefValue}
         for i in 1:fieldcount(T)
             isdefined(x, i) && walk_for_regexes!(found, seen, budget, getfield(x, i), depth + 1)
         end
@@ -92,7 +92,7 @@ end
 # function with a variable number of them (`printf("%ld", n)`); what is compared (`icmp`) or stored, as the type tags
 # are, is not.
 const ARITHMETIC_OPCODES = (LLVM.API.LLVMAdd, LLVM.API.LLVMSub, LLVM.API.LLVMMul, LLVM.API.LLVMUDiv, LLVM.API.LLVMSDiv, LLVM.API.LLVMURem,
-                                LLVM.API.LLVMSRem, LLVM.API.LLVMShl, LLVM.API.LLVMLShr, LLVM.API.LLVMAShr, LLVM.API.LLVMAnd, LLVM.API.LLVMOr, LLVM.API.LLVMXor,)
+                            LLVM.API.LLVMSRem, LLVM.API.LLVMShl, LLVM.API.LLVMLShr, LLVM.API.LLVMAShr, LLVM.API.LLVMAnd, LLVM.API.LLVMOr, LLVM.API.LLVMXor,)
 
 function integer_operand_is_data(inst::LLVM.Instruction, i::Int)
     opcode = LLVM.API.LLVMGetInstructionOpcode(inst)
@@ -114,12 +114,12 @@ end
 function address_argument_objects(n::UInt)
     return [(base, delta) for (base, delta) in find_objects(n) if
             (object_type(base) === String && delta >= 8) || (object_type(base) === Symbol && delta >= 24) ||
-             (object_type(base) <: Core.GenericMemory && delta >= 16)]
+                (object_type(base) <: Core.GenericMemory && delta >= 16)]
 end
 
 function embed_address_arguments!(e::ObjectEmbedder)
     mod = e.mod
-    found = Dict{UInt,Vector{Tuple{LLVM.Instruction,Int}}}()
+    found = Dict{UInt, Vector{Tuple{LLVM.Instruction, Int}}}()
     for fn in LLVM.functions(mod), bb in LLVM.blocks(fn), inst in LLVM.instructions(bb)
         inst isa LLVM.CallInst || continue
         ops = LLVM.operands(inst)
@@ -130,7 +130,7 @@ function embed_address_arguments!(e::ObjectEmbedder)
             n >= 0x10000 || continue
             integer_operand_is_data(inst, i) && continue
             isempty(address_argument_objects(n)) && continue
-            push!(get!(Vector{Tuple{LLVM.Instruction,Int}}, found, n), (inst, i))
+            push!(get!(Vector{Tuple{LLVM.Instruction, Int}}, found, n), (inst, i))
         end
     end
     changed = false
@@ -176,7 +176,7 @@ end
 # The constants that are the numbers (`i64`) of the addresses of type objects: code compares and stores the
 # type tags of objects (which are those), as numbers. As (operand number, instruction) of a pair.
 function type_number_constants(mod::LLVM.Module)
-    consts = Dict{UInt,Vector{Tuple{LLVM.Instruction,Int}}}()
+    consts = Dict{UInt, Vector{Tuple{LLVM.Instruction, Int}}}()
     for fn in LLVM.functions(mod), bb in LLVM.blocks(fn), inst in LLVM.instructions(bb)
         inst isa LLVM.SwitchInst && continue # (a case of a switch must be an integer)
         for (i, op) in enumerate(LLVM.operands(inst))
@@ -186,7 +186,7 @@ function type_number_constants(mod::LLVM.Module)
             n = op
             (n >= (64 << 4) && n % 16 == 0) || continue
             object_type(n) in TYPE_OBJECT_KINDS || continue # the address of a type object
-            push!(get!(Vector{Tuple{LLVM.Instruction,Int}}, consts, n), (inst, i))
+            push!(get!(Vector{Tuple{LLVM.Instruction, Int}}, consts, n), (inst, i))
         end
     end
     return consts
@@ -202,7 +202,7 @@ function fold_small_typeof_loads!(e::ObjectEmbedder)
     haskey(globals, "jl_small_typeof") && LLVM.isdeclaration(globals["jl_small_typeof"]) || return false
     g = globals["jl_small_typeof"]
     n = (64 << 4) ÷ sizeof(Ptr)
-    loads = Tuple{LLVM.Instruction,Int}[] # each load, and the index of the entry that it loads
+    loads = Tuple{LLVM.Instruction, Int}[] # each load, and the index of the entry that it loads
     function add!(inst, offset)
         offset % sizeof(Ptr) == 0 && 0 <= offset ÷ sizeof(Ptr) < n || return false
         push!(loads, (inst, offset ÷ sizeof(Ptr)))
@@ -332,7 +332,7 @@ function lower_switch!(sw::LLVM.SwitchInst)
         push!(blocks, LLVM.BasicBlock(LLVM.after(blocks[end]), "typecase$i"))
     end
     # where each of the blocks that jumps to a block comes from (once for each jump)
-    edges = Dict{Ptr{Cvoid},Vector{LLVM.BasicBlock}}()
+    edges = Dict{Ptr{Cvoid}, Vector{LLVM.BasicBlock}}()
     addedge!(to, from) = push!(get!(Vector{LLVM.BasicBlock}, edges, Ptr{Cvoid}(to.ref)), from)
     for i in 1:n
         addedge!(destinations[i], blocks[i])
@@ -347,7 +347,7 @@ function lower_switch!(sw::LLVM.SwitchInst)
         for (i, (value, destination)) in enumerate(zip(values, destinations))
             LLVM.position!(builder, LLVM.at_end(blocks[i]))
             test = LLVM.icmp!(builder, LLVM.API.LLVMIntEQ, condition, LLVM.ConstantInt(LLVM.Int64Type(), reinterpret(UInt64, value)))
-            LLVM.br!(builder, test, destination, i < n ? blocks[i+1] : default)
+            LLVM.br!(builder, test, destination, i < n ? blocks[i + 1] : default)
         end
         n == 0 && (LLVM.position!(builder, LLVM.at_end(bb)); LLVM.br!(builder, default))
         for successor in unique(vcat(destinations, [default]))
@@ -476,7 +476,7 @@ end
 # fields at their addresses: what a look finds there may be a number in the data that looks like the tag of a type, as the
 # count that is before the vectors of a struct of tables is)
 function known_object_ranges(objects)
-    ranges = Tuple{UInt,Int}[]
+    ranges = Tuple{UInt, Int}[]
     for x in objects
         T = typeof(x)
         T isa DataType || continue
@@ -492,7 +492,7 @@ end
 function embed_constants!(e::ObjectEmbedder; known_objects::AbstractVector = Any[])
     # (the types of the tags, checked once each while the constants are embedded: see `ProcessCache.tag_types`)
     previous = process_cache().tag_types
-    process_cache().tag_types = Dict{UInt,Any}()
+    process_cache().tag_types = Dict{UInt, Any}()
     try
         return embed_constants_with_tags!(e; known_objects)
     finally
@@ -652,7 +652,7 @@ end
 # The symbols of the binary: (name, its global, the address in this process), sorted by name (by the bytes, the shorter
 # first, as `compare_symbol_name` in `symbols.jl` does)
 function embedded_symbol_globals(mod::LLVM.Module)
-    found = Tuple{Vector{UInt8},LLVM.GlobalVariable,UInt}[]
+    found = Tuple{Vector{UInt8}, LLVM.GlobalVariable, UInt}[]
     for g in LLVM.globals(mod)
         name = LLVM.name(g)
         startswith(name, "static_object_") || continue

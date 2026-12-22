@@ -109,7 +109,7 @@ function placeholder_type_constants!(mod::LLVM.Module)
     end
     # the types that are pointers, in the code and in the initializers of the globals that it loads them from (which
     # LLVM folds into the code: a type is a `private constant` global that holds its address)
-    nodes = Dict{UInt,Vector{LLVM.Value}}()
+    nodes = Dict{UInt, Vector{LLVM.Value}}()
     for (addr, ops) in Runtime.inttoptr_constants(mod)
         append!(get!(Vector{LLVM.Value}, nodes, addr), ops)
     end

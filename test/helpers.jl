@@ -6,7 +6,7 @@ using StaticRuntime
 
 # `include` of a file of the tests that is timed (`TEST_TIMING=1` prints the times at the end of `runtests.jl`; `TEST_PROGRESS=1` says to the error output which file is being run, which is what shows where a run
 # that has no output yet is: the standard output is not flushed when it is a file)
-const FILE_TIMES = Pair{String,Float64}[]
+const FILE_TIMES = Pair{String, Float64}[]
 function include_timed(path::AbstractString)
     isempty(get(ENV, "TEST_PROGRESS", "")) || (println(stderr, "TEST_PROGRESS ", path); flush(stderr))
     t0 = time()
@@ -165,13 +165,13 @@ function check_cases(cases; broken = (), folded_ok = (), batch::Bool = true, chu
         return nothing
     end
     isbroken = [name in broken for (name, _) in named]
-    statuses = Vector{Tuple{Symbol,String}}(undef, length(named))
-    inputs = Vector{Union{Missing,Bool}}(missing, length(named)) # (with `TEST_FOLDED`: whether the program of each computes something when it runs, from the module that it was compiled in)
+    statuses = Vector{Tuple{Symbol, String}}(undef, length(named))
+    inputs = Vector{Union{Missing, Bool}}(missing, length(named)) # (with `TEST_FOLDED`: whether the program of each computes something when it runs, from the module that it was compiled in)
     todo = [i for i in eachindex(named) if !isbroken[i]]
     for group in Iterators.partition(todo, batch ? chunk : 1)
         fs = Function[named[i][2] for i in group]
         if check_folded()
-            found = Vector{Union{Missing,Bool}}(missing, length(fs))
+            found = Vector{Union{Missing, Bool}}(missing, length(fs))
             statuses[group] = StaticRuntime.static_status_batch(fs; inputs = found, kwargs...)
             inputs[group] = found
         else
@@ -183,7 +183,7 @@ function check_cases(cases; broken = (), folded_ok = (), batch::Bool = true, chu
             if isbroken[i]
                 # (compiled as the cases that are not broken are, with the check of what the program computes when it runs (`TEST_FOLDED`), which compiles it apart from the process that compiles it:
                 # a program that works only where the objects that it refers to are in the process that made it is not one that works)
-                found = Vector{Union{Missing,Bool}}(missing, 1)
+                found = Vector{Union{Missing, Bool}}(missing, 1)
                 @test_broken StaticRuntime.static_status_batch(Function[f]; (check_folded() ? (; inputs = found) : (;))..., kwargs...)[1][1] == :ok
             else
                 status, detail = statuses[i]

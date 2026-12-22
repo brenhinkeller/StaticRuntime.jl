@@ -12,13 +12,13 @@
 # the flags of `open`, as the system has them
 @inline spawn_o_creat() = spawn_o_creat(program_system())
 @inline spawn_o_creat(::MacOS) = 0x200
-@inline spawn_o_creat(::Union{Linux,WebAssembly}) = 0x40
+@inline spawn_o_creat(::Union{Linux, WebAssembly}) = 0x40
 @inline spawn_o_trunc() = spawn_o_trunc(program_system())
 @inline spawn_o_trunc(::MacOS) = 0x400
-@inline spawn_o_trunc(::Union{Linux,WebAssembly}) = 0x200
+@inline spawn_o_trunc(::Union{Linux, WebAssembly}) = 0x200
 @inline spawn_o_append() = spawn_o_append(program_system())
 @inline spawn_o_append(::MacOS) = 0x8
-@inline spawn_o_append(::Union{Linux,WebAssembly}) = 0x400
+@inline spawn_o_append(::Union{Linux, WebAssembly}) = 0x400
 const SPAWN_O_RDONLY, SPAWN_O_WRONLY = 0x0, 0x1
 
 # (`posix_spawn_file_actions_t` is a pointer on macOS and 80 bytes on glibc: a buffer that is larger than both)
@@ -396,7 +396,7 @@ function cmd_words!(args::Vector{String}, parsed::Tuple)
 end
 
 cmd_gen_static(parsed::Tuple) = Base.Cmd(cmd_words!(String[], parsed))
-function cmd_gen_static(parsed::Tuple{Tuple{Base.Cmd},Vararg{Tuple}})
+function cmd_gen_static(parsed::Tuple{Tuple{Base.Cmd}, Vararg{Tuple}})
     cmd = parsed[1][1]
     args = copy(cmd.exec)
     cmd_words!(args, Base.tail(parsed))
@@ -404,4 +404,4 @@ function cmd_gen_static(parsed::Tuple{Tuple{Base.Cmd},Vararg{Tuple}})
 end
 
 @override Base.cmd_gen(parsed::Tuple) = cmd_gen_static(parsed)
-@override Base.cmd_gen(parsed::Tuple{Vararg{Tuple{Vararg{Union{String,SubString{String}}}}}}) = cmd_gen_static(parsed)
+@override Base.cmd_gen(parsed::Tuple{Vararg{Tuple{Vararg{Union{String, SubString{String}}}}}}) = cmd_gen_static(parsed)

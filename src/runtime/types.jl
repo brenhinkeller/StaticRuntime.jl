@@ -4,7 +4,7 @@
 
 # The types (`kinds` of objects) that are in the binary, as `(address, object)` sorted by address, of those that `keep` takes
 function embedded_types(e; kinds = (DataType,), keep = Returns(true))
-    found = Tuple{UInt,Any}[]
+    found = Tuple{UInt, Any}[]
     for (addr, g) in e.globals
         g === nothing && continue
         object_type(addr) in kinds || continue
@@ -25,10 +25,12 @@ function private_strings!(mod::LLVM.Module, prefix::AbstractString, texts)
     i8 = LLVM.Int8Type()
     names = LLVM.Constant[]
     for (k, text) in enumerate(texts)
-        bytes = Vector{UInt8}(codeunits(text)); push!(bytes, 0x00)
+        bytes = Vector{UInt8}(codeunits(text))
+        push!(bytes, 0x00)
         g = LLVM.GlobalVariable(mod, LLVM.ArrayType(i8, length(bytes)), string(prefix, k))
         LLVM.initializer!(g, LLVM.ConstantDataArray(i8, bytes))
-        LLVM.constant!(g, true); LLVM.linkage!(g, LLVM.API.LLVMPrivateLinkage)
+        LLVM.constant!(g, true)
+        LLVM.linkage!(g, LLVM.API.LLVMPrivateLinkage)
         push!(names, g)
     end
     return names
@@ -89,7 +91,7 @@ function null_methoderror_arguments!(mod::LLVM.Module)
         frame = LLVM.operands(call)[2]
         name = nothing # of the function that had no method, which is the first of the arguments
         callee_is_type = false # (a call of a type: a constructor)
-        argument_types = Dict{Int,String}() # of the arguments that are constants (types, mostly: the type that `convert` was asked for), by place
+        argument_types = Dict{Int, String}() # of the arguments that are constants (types, mostly: the type that `convert` was asked for), by place
         slots = 0 # the number of places of the frame that are written, which are the function and its arguments
         for user in argument_stores(call, frame)
             value = LLVM.operands(user)[1]
@@ -147,7 +149,7 @@ end
 # Where the call `call` is, as text for the message of an error that stops the program: the function and the lines of Julia code (the call, and what it is inlined into, from the debug information, which is there until
 # the program is accepted: see `strip` in `link_runtime!`), and a way that the function is reached from the entry point (the shortest chain of calls in the program: there can be other ways, and the program does not
 # keep what called what when it runs, so this is the one that the code has, not the one that it took). `callers` is `callers_of(mod)`, made once for the module
-function located_at(call::LLVM.CallInst, callers::Dict{String,Vector{String}})
+function located_at(call::LLVM.CallInst, callers::Dict{String, Vector{String}})
     frames = debug_frames(call)
     at = isempty(frames) ? "" : string(", at ", join(first(frames, 3), ", inlined into "))
     text = string(" (in ", function_of(call), at, ")")
@@ -226,7 +228,7 @@ function define_exception_names!(e)
     existing = haskey(gs, "static_exception_count") ? gs["static_exception_count"] : nothing
     existing !== nothing && !LLVM.isdeclaration(existing) && return # (defined already)
     existing !== nothing || any(n -> haskey(fns, n), ("ijl_throw", "ijl_rethrow", "ijl_rethrow_other")) || return
-    found = Tuple{UInt,String,Bool}[]
+    found = Tuple{UInt, String, Bool}[]
     for (addr, T) in embedded_types(e; keep = T -> T isa DataType && T <: Exception)
         text = type_text(T)
         text === nothing && continue
@@ -238,7 +240,8 @@ function define_exception_names!(e)
     names = private_strings!(mod, "static_exception_text_", (text for (_, text, _) in found))
     m = max(n, 1) # (an array of no elements is not one that a global has)
     count_g = exception_table!(mod, i64, "static_exception_count")
-    LLVM.initializer!(count_g, LLVM.ConstantInt(Int64(n))); LLVM.constant!(count_g, true)
+    LLVM.initializer!(count_g, LLVM.ConstantInt(Int64(n)))
+    LLVM.constant!(count_g, true)
     types_g = exception_table!(mod, LLVM.ArrayType(ptrT, m), "static_exception_types")
     LLVM.initializer!(types_g, LLVM.ConstantArray(ptrT, LLVM.Constant[[embed_ref!(e, addr) for (addr, _, _) in found]; fill(LLVM.null(ptrT), m - n)]))
     LLVM.constant!(types_g, true)
@@ -386,7 +389,7 @@ function define_subtype!(e, queries::Vector{UInt}) # (e::ObjectEmbedder, which i
                 result = result === nothing ? same : LLVM.or!(builder, result, same)
             end
             LLVM.ret!(builder, result === nothing ? LLVM.ConstantInt(Int32(0)) :
-                                                   LLVM.zext!(builder, result, LLVM.Int32Type()))
+                                                    LLVM.zext!(builder, result, LLVM.Int32Type()))
         end
         LLVM.position!(builder, LLVM.at_end(unknown))
         abort_message!(builder, mod, "isa with a type that is not known when compiling is not supported in standalone binaries")
@@ -465,10 +468,12 @@ function define_subtype_table!(e)
     types_t = LLVM.ArrayType(ptrT, n)
     types_g = LLVM.GlobalVariable(mod, types_t, "static_subtype_types")
     LLVM.initializer!(types_g, LLVM.ConstantArray(ptrT, LLVM.Constant[embed_ref!(e, addr) for (addr, _) in found]))
-    LLVM.constant!(types_g, true); LLVM.linkage!(types_g, LLVM.API.LLVMPrivateLinkage)
+    LLVM.constant!(types_g, true)
+    LLVM.linkage!(types_g, LLVM.API.LLVMPrivateLinkage)
     bits_g = LLVM.GlobalVariable(mod, LLVM.ArrayType(LLVM.Int8Type(), length(bits)), "static_subtype_bits")
     LLVM.initializer!(bits_g, LLVM.ConstantDataArray(LLVM.Int8Type(), bits))
-    LLVM.constant!(bits_g, true); LLVM.linkage!(bits_g, LLVM.API.LLVMPrivateLinkage)
+    LLVM.constant!(bits_g, true)
+    LLVM.linkage!(bits_g, LLVM.API.LLVMPrivateLinkage)
     LLVM.linkage!(fn, LLVM.API.LLVMLinkOnceODRLinkage)
     a, b = LLVM.parameters(fn)
     N = LLVM.ConstantInt(Int64(n))
@@ -504,7 +509,7 @@ function define_subtype_table!(e)
         LLVM.position!(builder, LLVM.at_end(lookup))
         k = LLVM.add!(builder, LLVM.mul!(builder, ib, N), ia)
         byte = LLVM.load!(builder, LLVM.Int8Type(), LLVM.gep!(builder, LLVM.ArrayType(LLVM.Int8Type(), length(bits)), bits_g,
-                                                           [LLVM.ConstantInt(Int64(0)), LLVM.lshr!(builder, k, LLVM.ConstantInt(Int64(3)))]))
+                                                              [LLVM.ConstantInt(Int64(0)), LLVM.lshr!(builder, k, LLVM.ConstantInt(Int64(3)))]))
         shift = LLVM.trunc!(builder, LLVM.and!(builder, k, LLVM.ConstantInt(Int64(7))), LLVM.Int8Type())
         bit = LLVM.and!(builder, LLVM.lshr!(builder, byte, shift), LLVM.ConstantInt(Int8(1)))
         LLVM.ret!(builder, LLVM.zext!(builder, bit, i32))
@@ -531,10 +536,12 @@ function define_type_lookup!(e, name::String, addresses::Vector{UInt}, values::V
     types_t, values_t = LLVM.ArrayType(ptrT, n), LLVM.ArrayType(value_t, n)
     types_g = LLVM.GlobalVariable(mod, types_t, name * "_types")
     LLVM.initializer!(types_g, LLVM.ConstantArray(ptrT, LLVM.Constant[embed_ref!(e, addr) for addr in addresses]))
-    LLVM.constant!(types_g, true); LLVM.linkage!(types_g, LLVM.API.LLVMPrivateLinkage)
+    LLVM.constant!(types_g, true)
+    LLVM.linkage!(types_g, LLVM.API.LLVMPrivateLinkage)
     values_g = LLVM.GlobalVariable(mod, values_t, name * "_values")
     LLVM.initializer!(values_g, LLVM.ConstantArray(value_t, values))
-    LLVM.constant!(values_g, true); LLVM.linkage!(values_g, LLVM.API.LLVMPrivateLinkage)
+    LLVM.constant!(values_g, true)
+    LLVM.linkage!(values_g, LLVM.API.LLVMPrivateLinkage)
     LLVM.linkage!(fn, LLVM.API.LLVMLinkOnceODRLinkage)
     N = LLVM.ConstantInt(Int64(n))
     # (the call is declared by `@symbolcall`, with the argument and the result as pointers or as integers)
@@ -570,7 +577,7 @@ end
 # that is a constant)
 function define_type_name_table!(e)
     asks_for(e.mod, "static_type_name") || return
-    found = Tuple{UInt,String}[]
+    found = Tuple{UInt, String}[]
     for (addr, T) in embedded_types(e)
         text = type_text(T)
         text === nothing || push!(found, (addr, text))

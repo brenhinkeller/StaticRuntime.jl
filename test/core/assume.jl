@@ -3,14 +3,14 @@
 
 struct AInfo; x::Int; end
 struct ABag; v::Any; end
-@noinline ainfo(d::Dict{Symbol,Any}, k::Symbol) = d[k]
-@noinline aliar(d::Dict{Symbol,Any}, k::Symbol) = d[k]
+@noinline ainfo(d::Dict{Symbol, Any}, k::Symbol) = d[k]
+@noinline aliar(d::Dict{Symbol, Any}, k::Symbol) = d[k]
 @noinline abag(x::Int) = ABag(AInfo(x))
 @noinline abag_liar(x::Int) = ABag(Base.inferencebarrier(x + 0.5))
 
 # (a package states these where it is initialized: `__init__`)
-StaticRuntime.@assume ainfo(::Dict{Symbol,Any}, ::Symbol)::AInfo
-StaticRuntime.@assume aliar(::Dict{Symbol,Any}, ::Symbol)::AInfo
+StaticRuntime.@assume ainfo(::Dict{Symbol, Any}, ::Symbol)::AInfo
+StaticRuntime.@assume aliar(::Dict{Symbol, Any}, ::Symbol)::AInfo
 StaticRuntime.@assume_field ABag.v::AInfo
 
 # a field that holds what the objects that are made when compiling hold (`@assume_field_embedded`): a function that stores a value of a type that is not known in the field (a `@nospecialize` parameter) does not count
@@ -23,7 +23,7 @@ StaticRuntime.@assume_field_embedded EBox.v
 
 @testset "Types that are @assumed" begin
     @testset "the type of a call" begin
-        check_cases(["a call of a method that gives Any" => () -> (d = Dict{Symbol,Any}(:a => AInfo(opaque(3))); ainfo(d, :a).x + opaque(0))]; batch = false)
+        check_cases(["a call of a method that gives Any" => () -> (d = Dict{Symbol, Any}(:a => AInfo(opaque(3))); ainfo(d, :a).x + opaque(0))]; batch = false)
     end
     @testset "the type of a field" begin
         check_cases(["a field of the type Any" => () -> (abag(opaque(4)).v.x)]; batch = false)
@@ -42,7 +42,7 @@ StaticRuntime.@assume_field_embedded EBox.v
 end
 
 # what is stated is checked: a program in which the call, or the field, has another type stops with a type error, and does not go on as if it had the type
-@eval assume_wrong_call(argc::Int, argv::Ptr{Ptr{UInt8}}) = (d = Dict{Symbol,Any}(:a => opaque(5) + 0.5); println(aliar(d, :a).x); 0)
+@eval assume_wrong_call(argc::Int, argv::Ptr{Ptr{UInt8}}) = (d = Dict{Symbol, Any}(:a => opaque(5) + 0.5); println(aliar(d, :a).x); 0)
 @eval assume_wrong_field(argc::Int, argv::Ptr{Ptr{UInt8}}) = (println(abag_liar(opaque(1)).v.x); 0)
 @eval assume_wrong_embedded(argc::Int, argv::Ptr{Ptr{UInt8}}) = (eset!(EB, Base.inferencebarrier(opaque(1) + 0.5)); println(eget(EB.v)); 0)
 @testset "What is @assumed is checked" begin

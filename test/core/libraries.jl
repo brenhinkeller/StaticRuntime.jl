@@ -50,7 +50,7 @@ using Libdl
             "strcpy, strlen"   => @opaque(() -> (buf = zeros(UInt8, 16); ccall(:strcpy, Ptr{UInt8}, (Ptr{UInt8}, Cstring), buf, "hello"); Int(ccall(:strlen, Csize_t, (Ptr{UInt8},), buf)))),
             "atoi"             => @opaque(() -> Int(ccall(:atoi, Cint, (Cstring,), "42"))),
             "libm, more"       => @opaque(() -> Int(ccall(:ilogb, Cint, (Cdouble,), 8.0)) + Int(ccall(:lrint, Clong, (Cdouble,), 2.6)) + Int(ccall(:fdim, Cdouble, (Cdouble, Cdouble), 5.0, 2.0)) +
-                                           Int(ccall(:scalbn, Cdouble, (Cdouble, Cint), 1.5, 3)) + Int(ccall(:nextafter, Cdouble, (Cdouble, Cdouble), 1.0, 2.0) > 1.0)),
+                                          Int(ccall(:scalbn, Cdouble, (Cdouble, Cint), 1.5, 3)) + Int(ccall(:nextafter, Cdouble, (Cdouble, Cdouble), 1.0, 2.0) > 1.0)),
             "libm, Float32"    => @opaque(() -> Int(round(100 * ccall(:erff, Cfloat, (Cfloat,), 0.5f0))) + Int(ccall(:fmaf, Cfloat, (Cfloat, Cfloat, Cfloat), 2f0, 3f0, 1f0))),
             "difftime, clock"  => @opaque(() -> Int(ccall(:difftime, Cdouble, (Clong, Clong), 10, 4)) + Int(ccall(:clock, Clong, ()) >= 0)),
             "strndup"          => @opaque(() -> (p = ccall(:strndup, Ptr{UInt8}, (Cstring, Csize_t), "hello", 3); n = Int(ccall(:strlen, Csize_t, (Ptr{UInt8},), p)); ccall(:free, Cvoid, (Ptr{UInt8},), p); n)),

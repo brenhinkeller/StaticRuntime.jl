@@ -4,7 +4,7 @@
 using Enzyme
 
 en_f(x) = x^3 + sin(x)
-en_rosen(x::Vector{Float64}) = sum(100 * (x[i+1] - x[i]^2)^2 + (1 - x[i])^2 for i in 1:length(x)-1)
+en_rosen(x::Vector{Float64}) = sum(100 * (x[i + 1] - x[i]^2)^2 + (1 - x[i])^2 for i in 1:length(x)-1)
 struct EnParams; a::Float64; b::Float64; end
 en_energy(p::EnParams, x) = p.a * x^2 + p.b * exp(-x)
 function en_loop(x, n)

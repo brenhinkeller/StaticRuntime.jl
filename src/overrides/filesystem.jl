@@ -11,18 +11,18 @@
 # `errno`, as libc has it (a function that gives where it is: its name is not the same on the systems)
 @inline errno_pointer() = errno_pointer(program_system())
 @inline errno_pointer(::MacOS) = ccall(:__error, Ptr{Cint}, ())
-@inline errno_pointer(::Union{Linux,WebAssembly}) = ccall(:__errno_location, Ptr{Cint}, ())
+@inline errno_pointer(::Union{Linux, WebAssembly}) = ccall(:__errno_location, Ptr{Cint}, ())
 @inline errno_pointer(::Windows) = windows_errno_pointer()
 
 # the numbers of `errno` that the code looks at: the same on the three systems for the first ones, and not for the others
 const E_NOENT, E_ACCES, E_EXIST, E_XDEV, E_NOTDIR, E_ISDIR, E_INVAL = 2, 13, 17, 18, 20, 21, 22
 @inline errno_enotempty() = errno_enotempty(program_system())
 @inline errno_enotempty(::MacOS) = 66
-@inline errno_enotempty(::Union{Linux,WebAssembly}) = 39
+@inline errno_enotempty(::Union{Linux, WebAssembly}) = 39
 @inline errno_enotempty(::Windows) = 41
 @inline errno_eloop() = errno_eloop(program_system())
 @inline errno_eloop(::MacOS) = 62
-@inline errno_eloop(::Union{Linux,WebAssembly}) = 40
+@inline errno_eloop(::Union{Linux, WebAssembly}) = 40
 @inline errno_eloop(::Windows) = 114
 @override Base.Libc.errno() = unsafe_load(errno_pointer())
 @override Base.Libc.errno(e::Integer) = (unsafe_store!(errno_pointer(), Cint(e)); nothing)
@@ -141,7 +141,7 @@ end
 # the names in a directory, sorted (not "." and ".."): `d_name` is at 21 on macOS, and at 19 on Linux
 @inline dirent_name_offset() = dirent_name_offset(program_system())
 @inline dirent_name_offset(::MacOS) = 21
-@inline dirent_name_offset(::Union{Linux,WebAssembly}) = 19
+@inline dirent_name_offset(::Union{Linux, WebAssembly}) = 19
 # (macOS on x86-64 has the functions that make the entries with 64-bit inode numbers, which the offset above is of, under other names, as it has `stat`)
 @eval opendir_inode64(dir) = ccall($(QuoteNode(Symbol("opendir\$INODE64"))), Ptr{Cvoid}, (Cstring,), dir)
 @eval readdir_inode64(handle) = ccall($(QuoteNode(Symbol("readdir\$INODE64"))), Ptr{UInt8}, (Ptr{Cvoid},), handle)
@@ -414,7 +414,7 @@ end
             text, i = found
             m = findnext('=', text, nextind(text, firstindex(text)))
             m === nothing && continue
-            return (Pair{String,String}(uppercase(text[1:prevind(text, m)]), text[nextind(text, m):end]), i)
+            return (Pair{String, String}(uppercase(text[1:prevind(text, m)]), text[nextind(text, m):end]), i)
         end
     end
     # (a module for WebAssembly asks the host for the entries, one at a time)
@@ -427,7 +427,7 @@ end
         i += 1
         m = findfirst('=', text)
         m === nothing && continue
-        return (Pair{String,String}(text[1:prevind(text, m)], text[nextind(text, m):end]), i)
+        return (Pair{String, String}(text[1:prevind(text, m)], text[nextind(text, m):end]), i)
     end
 end
 

@@ -4,19 +4,19 @@
 # the global `stderr` has the abstract type `IO`: a program says `STDERR`
 @testset "`print`, `println` and `sprint`" begin
     check_cases([
-    # printing
-    "println Vector Float64" => () -> (println([1.5, 2.0]); 1),
-    "string mixed"          => () -> length(string("a", 1, 'b', 2.5)),
-    "sprint"                => () -> length(sprint(print, 12345)),
-    "STDOUT"                => () -> (println(STDOUT, "explicit ", 1, ' ', 2.5); print(STDOUT, "x", 'y'); println(STDOUT); 1),
-    "STDERR"                => () -> (println(STDERR, "to stderr"); print(STDERR, 1, 2, 3); println(STDERR); 1),
-    "STDOUT show"  => @opaque(() -> (show(STDOUT, 12); show(STDOUT, "str"); show(STDOUT, 'c'); println(STDOUT); 1)),
-    "STDOUT flush" => @opaque(() -> (print(STDOUT, "a"); flush(STDOUT); print(STDERR, "b"); flush(STDERR); println(STDOUT); 1)),
-    "print String vararg"   => () -> (print("a", "b", "c", "d"); println(); println("x", 1, 2, 3, "y"); 1),
-    "println nothing"       => () -> (println(); println(nothing); println(missing); 1),
-    "println Symbol/Float32" => () -> (println(:sym, ' ', 1.5f0, ' ', 0x1f, ' ', -3); 1),
-    "big output"            => () -> (for i in 1:2000; print(i, ' '); end; println(); 1),
-    ])
+            # printing
+            "println Vector Float64" => () -> (println([1.5, 2.0]); 1),
+            "string mixed"          => () -> length(string("a", 1, 'b', 2.5)),
+            "sprint"                => () -> length(sprint(print, 12345)),
+            "STDOUT"                => () -> (println(STDOUT, "explicit ", 1, ' ', 2.5); print(STDOUT, "x", 'y'); println(STDOUT); 1),
+            "STDERR"                => () -> (println(STDERR, "to stderr"); print(STDERR, 1, 2, 3); println(STDERR); 1),
+            "STDOUT show"  => @opaque(() -> (show(STDOUT, 12); show(STDOUT, "str"); show(STDOUT, 'c'); println(STDOUT); 1)),
+            "STDOUT flush" => @opaque(() -> (print(STDOUT, "a"); flush(STDOUT); print(STDERR, "b"); flush(STDERR); println(STDOUT); 1)),
+            "print String vararg"   => () -> (print("a", "b", "c", "d"); println(); println("x", 1, 2, 3, "y"); 1),
+            "println nothing"       => () -> (println(); println(nothing); println(missing); 1),
+            "println Symbol/Float32" => () -> (println(:sym, ' ', 1.5f0, ' ', 0x1f, ' ', -3); 1),
+            "big output"            => () -> (for i in 1:2000; print(i, ' '); end; println(); 1),
+        ])
 end
 
 @testset "Functions, `Colon()`, summaries and types written to a buffer" begin
@@ -63,7 +63,7 @@ end
 
 struct ShowPt; x::Int; y::Float64; end
 struct ShowBox{T}; v::T; end
-StaticRuntime.add_dispatch_candidates!(ShowPt, Tuple{Int,Float64})
+StaticRuntime.add_dispatch_candidates!(ShowPt, Tuple{Int, Float64})
 
 @testset "Basic `show` and `repr`" begin
     S = StaticRuntime
@@ -87,7 +87,7 @@ StaticRuntime.add_dispatch_candidates!(ShowPt, Tuple{Int,Float64})
         "Vector of tuples" => () -> (println([(1, 2.5), (3, 4.5)]); 1),
         "tuples"           => () -> (println((1,)); println(()); println((1, "a", (2.5, 'c'))); 1),
         "Pair"             => () -> (println(1 => 2); println("a" => [1]); 1),
-        "types"            => () -> (println(Int); println(Vector{Float64}); println(Pair{Int,String}); println(Union{Int,Nothing}); 1),
+        "types"            => () -> (println(Int); println(Vector{Float64}); println(Pair{Int, String}); println(Union{Int, Nothing}); 1),
         "struct"           => () -> (println(ShowPt(1, 2.0)); 1),
         "struct in Any"    => () -> (println(Any[ShowPt(1, 2.0), (3, 4.5)]); 1),
         "parametric"       => () -> (println(1 => ShowBox(2)); 1),
@@ -95,8 +95,8 @@ StaticRuntime.add_dispatch_candidates!(ShowPt, Tuple{Int,Float64})
         "Dict String"      => () -> (println(Dict("a" => 1, "b" => 2)); 1),
         "Dict Symbol"      => () -> (println(Dict(:a => 1.5)); 1),
         "Dict of vectors"  => () -> (println(Dict(1 => [1, 2])); 1),
-        "empty Dict"       => () -> (println(Dict{Int,Int}()); println(Dict{String,Any}()); 1),
-        "Dict with Any"    => () -> (d = Dict{Int,Any}(); d[1] = "a"; d[2] = 2.5; println(d); 1),
+        "empty Dict"       => () -> (println(Dict{Int, Int}()); println(Dict{String, Any}()); 1),
+        "Dict with Any"    => () -> (d = Dict{Int, Any}(); d[1] = "a"; d[2] = 2.5; println(d); 1),
         "Set Int"          => () -> (println(Set([1, 2, 3])); 1),
         "Set String"       => () -> (println(Set(["a", "b"])); 1),
         "Set Float32"      => () -> (println(Set(Float32[1.5])); 1),
@@ -114,9 +114,9 @@ end
     @test S.host_string(show, Int) == "Int64"
     @test S.host_string(show, Vector{Float64}) == "Vector{Float64}"
     @test S.host_string(show, ShowPt) == "ShowPt"       # no `Main.`, as when Julia shows it to a stream
-    @test S.host_string(print, Pair{Int,ShowPt}) == "Pair{Int64, ShowPt}"
+    @test S.host_string(print, Pair{Int, ShowPt}) == "Pair{Int64, ShowPt}"
     # `typeinfo_prefix` (the prefix that Base makes from the context): for each of the types of containers
-    for x in ([1], Int[], Float64[], Any[1], Any[], String[], [(1, 2)], Union{Int,Nothing}[1], [ShowPt(1, 2.0)], [UInt8(1)])
+    for x in ([1], Int[], Float64[], Any[1], Any[], String[], [(1, 2)], Union{Int, Nothing}[1], [ShowPt(1, 2.0)], [UInt8(1)])
         expected = Base.typeinfo_prefix(IOContext(IOBuffer()), x)
         got = S.typeinfo_prefix_static(Any, x)
         @test got == expected
@@ -143,8 +143,8 @@ Base.show(io::IO, p::ArrPoint) = print(io, "P(", p.x, ",", p.y, ")")
         "char"            => () -> (println(['a' 'b'; 'c' 'd']); 0),
         "symbol"          => () -> (println([:a :b; :c :d]); 0),
         "any"             => () -> (println(Any[1 "a"; 2.5 :s]); 0),
-        "union"           => () -> (println(Union{Nothing,Int}[1 nothing; 3 4]); 0),
-        "complex"         => () -> (println([1+2im 3-1im; 0im 1im]); 0),
+        "union"           => () -> (println(Union{Nothing, Int}[1 nothing; 3 4]); 0),
+        "complex"         => () -> (println([1 + 2im 3 - 1im; 0im 1im]); 0),
         "rational"        => () -> (println([1//2 3//4; 1//1 2//3]); 0),
         "shapes"          => () -> (println(reshape([7], 1, 1)); println([1 2 3]); println(reshape([1, 2, 3], 3, 1)); 0),
         "empty"           => () -> (println(zeros(0, 3)); println(Matrix{Int}(undef, 0, 0)); 0),
@@ -179,10 +179,10 @@ pl_nl() = print(STDOUT, "\n")
     check_cases([
         "matrix int"            => () -> pl_text([1 2; 3 4]),
         "matrix float"          => () -> pl_text([1.5 2.0; 3.0 4.25]),
-        "matrix compact floats" => () -> pl_text([0.1+0.2 1/3; 2/3 1.0]),  # (a matrix is shown with `:compact`: `0.3`)
+        "matrix compact floats" => () -> pl_text([0.1 + 0.2 1/3; 2/3 1.0]),  # (a matrix is shown with `:compact`: `0.3`)
         "matrix any"            => () -> pl_text(Any[1 "a"; 2.5 :s]),
-        "matrix complex"        => () -> pl_text([1+2im 3-1im; 0im 1im]),
-        "matrix complex float"  => () -> pl_text([1.0e-5+2.5e10im 3.0-1.0e-3im; 1.5+2.5im 0.0im]),
+        "matrix complex"        => () -> pl_text([1 + 2im 3 - 1im; 0im 1im]),
+        "matrix complex float"  => () -> pl_text([1.0e-5 + 2.5e10im 3.0 - 1.0e-3im; 1.5 + 2.5im 0.0im]),
         "matrix wide"           => () -> pl_text([1 1000000; -5 12345]),
         "matrix exponents"      => () -> pl_text([-1.5e-10 2.0; 1e20 -0.25]),
         "column"                => () -> pl_text(reshape([1.5, 22.25, 3.0], 3, 1)),
@@ -201,18 +201,18 @@ pl_nl() = print(STDOUT, "\n")
         "chars"                 => () -> (pl_text('a'); pl_text('é'); pl_text('1'); pl_text(' '); pl_text('日'); pl_text('\n'); 0),
         "sprint any"            => () -> (x = Base.inferencebarrier(1)::Any; println(sprint(show, x)); y = Base.inferencebarrier("s")::Any; println(sprint(show, y)); 0),
         "ctx compact"           => () -> (show(IOContext(STDOUT, :compact => true), 0.1 + 0.2); pl_nl(); show(IOContext(STDOUT, :compact => true), [0.1 + 0.2, 1/3]); pl_nl();
-              show(IOContext(STDOUT, :compact => true), [0.1+0.2 1/3; 2/3 1.0]); pl_nl(); show(IOContext(STDOUT, :compact => true), 0.1 + 0.2im); pl_nl(); 0),
+                                          show(IOContext(STDOUT, :compact => true), [0.1 + 0.2 1/3; 2/3 1.0]); pl_nl(); show(IOContext(STDOUT, :compact => true), 0.1 + 0.2im); pl_nl(); 0),
         "ctx limit vector"      => () -> (show(IOContext(STDOUT, :limit => true), collect(1:30)); pl_nl(); show(IOContext(STDOUT, :limit => true), collect(1:5)); pl_nl();
-              show(IOContext(STDOUT, :limit => true), ["abc$i" for i in 1:30]); pl_nl(); 0),
+                                          show(IOContext(STDOUT, :limit => true), ["abc$i" for i in 1:30]); pl_nl(); 0),
         "ctx limit matrix"      => () -> (show(IOContext(STDOUT, :limit => true), reshape(1:100, 10, 10)); pl_nl(); show(IOContext(STDOUT, :limit => true), reshape(1:1000, 10, 10, 10)); pl_nl(); 0),
         "ctx limit others"      => () -> (show(IOContext(STDOUT, :limit => true), Dict(i => i for i in 1:5)); pl_nl(); show(IOContext(STDOUT, :limit => true), Set(1:5)); pl_nl();
-              show(IOContext(STDOUT, :limit => true), 1:100); pl_nl(); show(IOContext(STDOUT, :limit => true), "a"^50); pl_nl(); 0),
+                                          show(IOContext(STDOUT, :limit => true), 1:100); pl_nl(); show(IOContext(STDOUT, :limit => true), "a"^50); pl_nl(); 0),
         "ctx two"               => () -> (show(IOContext(STDOUT, :compact => true, :limit => true), collect(0.1:0.1:3.0)); pl_nl(); 0),
         "ctx plain limit"       => () -> (show(IOContext(STDOUT, :limit => true, :displaysize => (24, 80)), PL_TP, reshape(1:100, 10, 10)); pl_nl();
-              show(IOContext(STDOUT, :limit => true, :displaysize => (10, 80)), PL_TP, collect(1:100)); pl_nl();
-              show(IOContext(STDOUT, :limit => true, :displaysize => (24, 60)), PL_TP, reshape(collect(1.5:1.0:60.5), 3, 20)); pl_nl(); 0),
+                                          show(IOContext(STDOUT, :limit => true, :displaysize => (10, 80)), PL_TP, collect(1:100)); pl_nl();
+                                          show(IOContext(STDOUT, :limit => true, :displaysize => (24, 60)), PL_TP, reshape(collect(1.5:1.0:60.5), 3, 20)); pl_nl(); 0),
         "ctx query"             => () -> (io = IOContext(STDOUT, :limit => true, :compact => false); (get(io, :limit, false) ? 1 : 0) + (get(io, :compact, true) ? 10 : 0) +
-              (haskey(io, :limit) ? 100 : 0) + (haskey(io, :color) ? 1000 : 0) + (io[:limit] ? 10000 : 0)),
+                                          (haskey(io, :limit) ? 100 : 0) + (haskey(io, :color) ? 1000 : 0) + (io[:limit] ? 10000 : 0)),
         "ctx nested"            => () -> (io = IOContext(IOContext(STDOUT, :compact => true), :limit => true, :compact => false); (get(io, :limit, false) ? 1 : 0) + (get(io, :compact, true) ? 10 : 0)),
         "ctx displaysize"       => () -> (io = IOContext(STDOUT, :displaysize => (30, 100)); d = displaysize(io); d[1] + d[2]),
     ]; folded_ok = ("ctx query", "ctx nested", "ctx displaysize"))
@@ -230,11 +230,11 @@ end
 
 # `display(x)` of Julia writes to the terminal that Julia was started with, which a test can't capture: the output of the program is compared with the `text/plain` text instead
 pl_display_values() = (display([1 2; 3 4]); display([1, 2, 3]); display(3); display("a"); display(1.5); display(:s); display(nothing); display(Dict(:a => 1)); display(1:3); 0)
-pl_display_floats() = (display([1.5 2.0; 3.0 0.1+0.2]); display(Any[1, "a", 2.5]); display(reshape(1:8, 2, 2, 2)); 0)
+pl_display_floats() = (display([1.5 2.0; 3.0 0.1 + 0.2]); display(Any[1, "a", 2.5]); display(reshape(1:8, 2, 2, 2)); 0)
 @testset "Display" begin
     expected = join(sprint(show, PL_TP, x) * "\n" for x in Any[[1 2; 3 4], [1, 2, 3], 3, "a", 1.5, :s, nothing, Dict(:a => 1), 1:3]) * "0\n"
     @test compiled_stdout(pl_display_values) == expected
-    expected = join(sprint(show, PL_TP, x) * "\n" for x in Any[[1.5 2.0; 3.0 0.1+0.2], Any[1, "a", 2.5], reshape(1:8, 2, 2, 2)]) * "0\n"
+    expected = join(sprint(show, PL_TP, x) * "\n" for x in Any[[1.5 2.0; 3.0 0.1 + 0.2], Any[1, "a", 2.5], reshape(1:8, 2, 2, 2)]) * "0\n"
     @test compiled_stdout(pl_display_floats) == expected
 end
 

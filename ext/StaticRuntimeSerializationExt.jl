@@ -473,7 +473,7 @@ function read_param_hash(s::Serializer, b::Int32, ::Val{All})::UInt64 where {All
 end
 
 # the types that the program has, with the hash of the name and module of each (what has parameters follows it in the stream)
-function type_keys!(out::Dict{UInt64,Bool}, @nospecialize(T), seen::Set{Any})
+function type_keys!(out::Dict{UInt64, Bool}, @nospecialize(T), seen::Set{Any})
     T in seen && return
     push!(seen, T)
     if T isa DataType
@@ -496,7 +496,7 @@ function type_keys!(out::Dict{UInt64,Bool}, @nospecialize(T), seen::Set{Any})
 end
 
 @generated function has_params(::Val{All}, key::UInt64) where {All}
-    keys = Dict{UInt64,Bool}()
+    keys = Dict{UInt64, Bool}()
     seen = Set{Any}()
     for T in Base.uniontypes(All)
         T isa DataType && type_keys!(keys, T, seen)
@@ -557,7 +557,7 @@ function read_noted_value(::Val{All}, s::Serializer) where {All}
     return read_tagged(s, next_tag(s), Val{Any}(), Val{All}())
 end
 
-@generated function read_tagged(s::Serializer, b::Int32, ::Val{Tgt}, ::Val{All}) where {Tgt,All}
+@generated function read_tagged(s::Serializer, b::Int32, ::Val{Tgt}, ::Val{All}) where {Tgt, All}
     members = members_of(All, Tgt)
     RT = Union{members...}
     ret(x) = :(return ($x)::$RT)
@@ -721,27 +721,27 @@ end
 end
 
 # an array of the type: `slot` is the number of its back reference, `dims` its sizes
-@generated function read_array(s::Serializer, ::Val{A}, ::Val{All}, slot::Int, dims::Vararg{Int}) where {A,All}
+@generated function read_array(s::Serializer, ::Val{A}, ::Val{All}, slot::Int, dims::Vararg{Int}) where {A, All}
     E, N = A.parameters
     ndims = length(dims) # (the ones that were read: the type has `N`)
     dd = [:(dims[$i]) for i in 1:N]
     if isbitstype(E) && E !== Bool
         return quote
-            a = Array{$E,$N}(undef, $(dd...))
+            a = Array{$E, $N}(undef, $(dd...))
             Serialization._setbackref!(s, slot, a)
             read!(s.io, a)
             return a
         end
     elseif E === Bool
         return quote
-            a = Array{Bool,$N}(undef, $(dd...))
+            a = Array{Bool, $N}(undef, $(dd...))
             Serialization._setbackref!(s, slot, a)
             length(a) > 0 && read_bool_array!(s, a)
             return a
         end
     end
     return quote
-        a = Array{$E,$N}(undef, $(dd...))
+        a = Array{$E, $N}(undef, $(dd...))
         Serialization._setbackref!(s, slot, a)
         for i in eachindex(a)
             b = next_tag(s)
@@ -754,7 +754,7 @@ end
 
 # an object of an immutable struct: its fields one after the other (the last ones may be undefined, which the type of a struct
 # allows only for its tail)
-@generated function read_struct(s::Serializer, ::Val{S}, ::Val{All}) where {S,All}
+@generated function read_struct(s::Serializer, ::Val{S}, ::Val{All}) where {S, All}
     nf = fieldcount(S)
     nf == 0 && return Expr(:new, S)
     names = [Symbol("f", i) for i in 1:nf]
@@ -772,7 +772,7 @@ end
 end
 
 # an object of a mutable struct: made before its fields are read, so that they can refer to it
-@generated function read_mutable(s::Serializer, ::Val{S}, ::Val{All}) where {S,All}
+@generated function read_mutable(s::Serializer, ::Val{S}, ::Val{All}) where {S, All}
     nf = fieldcount(S)
     consts = any(i -> Base.isconst(S, i), 1:nf)
     body = Expr(:block)
@@ -807,7 +807,7 @@ end
     return body
 end
 
-@generated function read_dict(s::Serializer, ::Val{D}, ::Val{All}) where {D,All}
+@generated function read_dict(s::Serializer, ::Val{D}, ::Val{All}) where {D, All}
     K, V = D.parameters
     return quote
         n = Int(read(s.io, Int32)::Int32)

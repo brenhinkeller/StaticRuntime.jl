@@ -57,7 +57,7 @@ Base.convert(::Type{Obs{T}}, x::Obs{T}) where {T} = x
 Base.convert(::Type{Obs{T}}, x) where {T} = Obs{T}(convert(T, x))
 struct S3o; a::Obs{Float32}; b::Obs{Float32}; c::Obs{Int32}; end
 function make_s3o(; radius = nothing, bias = nothing, blur = nothing)
-    d = Dict{Symbol,Any}(:radius => 0.5f0, :bias => 0.025f0, :blur => Int32(2))
+    d = Dict{Symbol, Any}(:radius => 0.5f0, :bias => 0.025f0, :blur => Int32(2))
     r = isnothing(radius) ? d[:radius] : radius
     b = isnothing(bias) ? d[:bias] : bias
     c = isnothing(blur) ? d[:blur] : blur
@@ -95,7 +95,7 @@ use_union(x::Int) = x
 use_union(x::Float64) = round(Int, x)
 use_union(x::String) = length(x)
 
-const PROGRAMS = Dict{String,Function}(
+const PROGRAMS = Dict{String, Function}(
     "listed_shapes"    => () -> (s = 0.0; for sh in shapes(opaque(1)); s += area(sh); end; round(Int, s)),
     "two_args_listed"  => () -> (v = animals(opaque(1)); s = 0; for a in v, b in v; s += meet(a, b); end; s),
     "three_args_listed" => () -> (v = animals(opaque(1)); s = 0; for a in v, b in v, c in v; s += meet3(a, b, c); end; s),
@@ -110,7 +110,7 @@ const PROGRAMS = Dict{String,Function}(
     "any_arith"        => () -> (v = Any[opaque(1), 2.5, 3]; s = 0; for x in v; s += x; end; round(Int, s)),
     "any_two_args"     => () -> (v = Any[opaque(1), 2.5, 3, 4.0f0]; s = 0.0; for x in v, y in v; s += x * y; end; round(Int, s)),
     "any_field"        => () -> (b = Box1(opaque(5)); describe(b.v) + describe(Box1("abc").v) + describe(Box1(2.5).v)),
-    "vector_any_dicts" => () -> (d = Dict{String,Any}("a" => opaque(1), "b" => "xyz", "c" => 2.5); s = 0; for (k, v) in d; s += describe(v); end; s),
+    "vector_any_dicts" => () -> (d = Dict{String, Any}("a" => opaque(1), "b" => "xyz", "c" => 2.5); s = 0; for (k, v) in d; s += describe(v); end; s),
     "sort_any"         => () -> (v = Any[opaque(3), 1, 2.5, 0]; sort!(v); round(Int, sum(v))),
     "show_mixed"       => () -> (println(Any[opaque(1), "a", (2, 3.5), [1, 2], :x]); 1),
     "closures_vector"  => () -> (fs = Function[x -> x + 1, x -> 2x, sin]; s = 0.0; for f in fs; s += f(opaque(1) * 1.0); end; round(Int, 10 * s)),
@@ -162,7 +162,7 @@ function main_cli(args)
         StaticRuntime.slots_report() # (of the last compilation)
     elseif cmd == "all"
         script = @__FILE__
-        results = Dict{String,String}[]
+        results = Dict{String, String}[]
         lines = String[]
         for name in ORDER
             out = read(ignorestatus(`$(Base.julia_cmd()) --project=$(dirname(dirname(script))) $script run $name`), String)

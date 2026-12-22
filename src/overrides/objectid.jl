@@ -54,10 +54,20 @@ end
     for i in 0:nblocks-1
         k1 = u64(16i)
         k2 = u64(16i + 8)
-        k1 *= c1; k1 = rotl64(k1, 31); k1 *= c2; h1 ⊻= k1
-        h1 = rotl64(h1, 27); h1 += h2; h1 = h1 * 5 + 0x52dce729
-        k2 *= c2; k2 = rotl64(k2, 33); k2 *= c1; h2 ⊻= k2
-        h2 = rotl64(h2, 31); h2 += h1; h2 = h2 * 5 + 0x38495ab5
+        k1 *= c1
+        k1 = rotl64(k1, 31)
+        k1 *= c2
+        h1 ⊻= k1
+        h1 = rotl64(h1, 27)
+        h1 += h2
+        h1 = h1 * 5 + 0x52dce729
+        k2 *= c2
+        k2 = rotl64(k2, 33)
+        k2 *= c1
+        h2 ⊻= k2
+        h2 = rotl64(h2, 31)
+        h2 += h1
+        h2 = h2 * 5 + 0x38495ab5
     end
     tail = 16 * nblocks
     rest = len & 15
@@ -70,14 +80,21 @@ end
         k2 ⊻= UInt64(u8(tail + 8 + j)) << (8j)
     end
     if rest > 8
-        k2 *= c2; k2 = rotl64(k2, 33); k2 *= c1; h2 ⊻= k2
+        k2 *= c2
+        k2 = rotl64(k2, 33)
+        k2 *= c1
+        h2 ⊻= k2
     end
     if rest > 0
-        k1 *= c1; k1 = rotl64(k1, 31); k1 *= c2; h1 ⊻= k1
+        k1 *= c1
+        k1 = rotl64(k1, 31)
+        k1 *= c2
+        h1 ⊻= k1
     end
     h1 ⊻= len % UInt64; h2 ⊻= len % UInt64
     h1 += h2; h2 += h1
-    h1 = fmix64(h1); h2 = fmix64(h2)
+    h1 = fmix64(h1)
+    h2 = fmix64(h2)
     h1 += h2; h2 += h1
     return h2
 end
@@ -91,7 +108,7 @@ end
 end
 
 # of the bytes of an `isbits` value (a tuple of its bytes, which indexing needs: no memory)
-@inline function memhash_bits(t::NTuple{N,UInt8}, seed::UInt32) where {N}
+@inline function memhash_bits(t::NTuple{N, UInt8}, seed::UInt32) where {N}
     u8(i) = @inbounds t[i + 1]
     u64(i) = reduce(|, (UInt64(u8(i + j)) << (8j) for j in 0:7))
     return murmur(u64, u8, N, seed)
@@ -106,7 +123,7 @@ end
     sz == 2 && return UInt64(int32hash(UInt32(reinterpret(UInt16, x))))
     sz == 4 && return UInt64(int32hash(reinterpret(UInt32, x)))
     sz == 8 && return int64hash(reinterpret(UInt64, x))
-    return memhash_bits(reinterpret(NTuple{sz,UInt8}, x), 0xcafe8881)
+    return memhash_bits(reinterpret(NTuple{sz, UInt8}, x), 0xcafe8881)
 end
 
 # whether the contents of a type are all in its bytes, and compared as they are: no padding, no references, and no

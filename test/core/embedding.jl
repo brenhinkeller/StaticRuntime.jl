@@ -111,7 +111,7 @@ end
 lib_words(n::Int) = (words = [string("w", i) for i in 1:n]; length(join(words)))
 lib_checked(x::Float64) = x < 0 ? throw(ArgumentError("negative")) : sqrt(x)
 lib_caught(x::Float64) = try lib_checked(x) catch; -1.0 end
-const LIB_SEEN = Dict{Int,String}()
+const LIB_SEEN = Dict{Int, String}()
 lib_remember(k::Int) = (for i in 1:2000; join(string.(1:20)); end; LIB_SEEN[k] = string(k)^3; sum(length, values(LIB_SEEN); init = 0))
 lib_ignores(a::Int, b::Float64, c::Int) = c
 lib_nothing(p::Ptr{Int}) = (unsafe_store!(p, 7); nothing)
@@ -227,7 +227,7 @@ end
     Runtime = StaticRuntime.Runtime
     embedded = Any[]
     main = StaticRuntime.make_main(() -> (println(42); 1))
-    mod = static_llvm_module(main, Tuple{Int,Ptr{Ptr{UInt8}}}; llvm_postprocess = mod -> begin
+    mod = static_llvm_module(main, Tuple{Int, Ptr{Ptr{UInt8}}}; llvm_postprocess = mod -> begin
         Runtime.link_runtime!(mod; strict = true, allow = (), gc = false)
         for g in LLVM.globals(mod)
             m = match(r"^static_object_([0-9a-f]+)$", LLVM.name(g))
@@ -247,11 +247,46 @@ end
 # A constant that is an immutable struct of many fields (392 bytes in one real case): its fields
 # beyond 256 bytes were looked for as objects of their own, and not found
 struct ManyFields
-    a1::Vector{Int}; a2::Vector{Int}; a3::Vector{Int}; a4::Vector{Int}; a5::Vector{Int}; a6::Vector{Int}; a7::Vector{Int}; a8::Vector{Int}
-    b1::Vector{Int}; b2::Vector{Int}; b3::Vector{Int}; b4::Vector{Int}; b5::Vector{Int}; b6::Vector{Int}; b7::Vector{Int}; b8::Vector{Int}
-    c1::Vector{Int}; c2::Vector{Int}; c3::Vector{Int}; c4::Vector{Int}; c5::Vector{Int}; c6::Vector{Int}; c7::Vector{Int}; c8::Vector{Int}
-    d1::Vector{Int}; d2::Vector{Int}; d3::Vector{Int}; d4::Vector{Int}; d5::Vector{Int}; d6::Vector{Int}; d7::Vector{Int}; d8::Vector{Int}
-    e1::Vector{Int}; e2::Vector{Int}; e3::Vector{Int}; e4::Vector{Int}; e5::Vector{Int}; e6::Vector{Int}; e7::Vector{Int}; e8::Vector{Int}
+    a1::Vector{Int}
+    a2::Vector{Int}
+    a3::Vector{Int}
+    a4::Vector{Int}
+    a5::Vector{Int}
+    a6::Vector{Int}
+    a7::Vector{Int}
+    a8::Vector{Int}
+    b1::Vector{Int}
+    b2::Vector{Int}
+    b3::Vector{Int}
+    b4::Vector{Int}
+    b5::Vector{Int}
+    b6::Vector{Int}
+    b7::Vector{Int}
+    b8::Vector{Int}
+    c1::Vector{Int}
+    c2::Vector{Int}
+    c3::Vector{Int}
+    c4::Vector{Int}
+    c5::Vector{Int}
+    c6::Vector{Int}
+    c7::Vector{Int}
+    c8::Vector{Int}
+    d1::Vector{Int}
+    d2::Vector{Int}
+    d3::Vector{Int}
+    d4::Vector{Int}
+    d5::Vector{Int}
+    d6::Vector{Int}
+    d7::Vector{Int}
+    d8::Vector{Int}
+    e1::Vector{Int}
+    e2::Vector{Int}
+    e3::Vector{Int}
+    e4::Vector{Int}
+    e5::Vector{Int}
+    e6::Vector{Int}
+    e7::Vector{Int}
+    e8::Vector{Int}
     name::String
 end
 const MANY = ManyFields((([i] for i in 1:40)..., "many")...)
@@ -283,8 +318,8 @@ interior_sum(i::Int) = Int(INTERIOR.first[i]) * 100 + Int(INTERIOR.second[i]) * 
 end
 
 # Constants that are vectors of unions of types without references (a byte for the type of each element), and one that was shifted, so that its reference is an element number
-const UNION_VEC = Union{Int,Nothing}[1, nothing, 2, 3]
-const UNION_VEC_SHIFTED = (v = Union{Int8,Float32,Nothing}[Int8(1), 2.5f0, nothing, Int8(4)]; popfirst!(v); v)
+const UNION_VEC = Union{Int, Nothing}[1, nothing, 2, 3]
+const UNION_VEC_SHIFTED = (v = Union{Int8, Float32, Nothing}[Int8(1), 2.5f0, nothing, Int8(4)]; popfirst!(v); v)
 @testset "Vectors of unions" begin
     check_cases([
         "const Vector{Union{Int,Nothing}}" => () -> sum(x -> x === nothing ? 0 : x, UNION_VEC),

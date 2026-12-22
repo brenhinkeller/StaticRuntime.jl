@@ -36,12 +36,12 @@ end
 # The programs of the patterns that a program has, by the pattern and the options of the `Regex`, and the list that an address of a program is the number in: an object of the program (see `per_program`). It has those
 # that the compilation was given (`regexes`) when it is made, and the compiling adds those of the `Regex`es that are constants of the program.
 struct RegexTable
-    index::Dict{Tuple{String,UInt32},Int}
+    index::Dict{Tuple{String, UInt32}, Int}
     programs::Vector{RegexProgram}
 end
 regex_table() = per_program(RegexTable)
 
-function add_regex!(table::RegexTable, key::Tuple{String,UInt32}, program)
+function add_regex!(table::RegexTable, key::Tuple{String, UInt32}, program)
     haskey(table.index, key) && return nothing
     push!(table.programs, program)
     table.index[key] = length(table.programs)
@@ -49,7 +49,7 @@ function add_regex!(table::RegexTable, key::Tuple{String,UInt32}, program)
 end
 
 function new_program_object(::Type{RegexTable}, c)
-    table = RegexTable(Dict{Tuple{String,UInt32},Int}(), RegexProgram[])
+    table = RegexTable(Dict{Tuple{String, UInt32}, Int}(), RegexProgram[])
     for key in sort(c.settings.regexes) # (the patterns that the compilation was given, in order: the program is the same however they were given)
         add_regex!(table, key, build_regex_program(key...)::RegexProgram)
     end
@@ -58,12 +58,12 @@ end
 
 # The patterns that the `regexes` keyword gave, as `(pattern, options)`, each once
 function regex_keys_of(regexes)
-    regexes isa Union{AbstractString,Regex} && (regexes = (regexes,))
-    found = Tuple{String,UInt32}[]
+    regexes isa Union{AbstractString, Regex} && (regexes = (regexes,))
+    found = Tuple{String, UInt32}[]
     for r in regexes
         key = r isa Regex ? (String(r.pattern), UInt32(r.compile_options)) :
               r isa AbstractString ? (String(r), UInt32(Base.DEFAULT_COMPILER_OPTS)) :
-              r isa Tuple{<:AbstractString,<:Integer} ? (String(r[1]), UInt32(r[2])) :
+              r isa Tuple{<:AbstractString, <:Integer} ? (String(r[1]), UInt32(r[2])) :
               throw(ArgumentError("`regexes` are patterns (strings), `Regex`es, or `(pattern, options)`, and `$(repr(r))` is none of them"))
         key in found || push!(found, key)
     end
@@ -108,7 +108,7 @@ replaced_pcre_ovec_length(match_data::Ptr{Cvoid}) = 2 * Int(unsafe_load(Ptr{Csiz
 replaced_pcre_ovec_ptr(match_data::Ptr{Cvoid}) = Ptr{Csize_t}(match_data) + 8
 
 function replaced_pcre_capture_names(re::Ptr{Cvoid})
-    names = Dict{Int,String}()
+    names = Dict{Int, String}()
     program = regex_program(re)
     for k in 1:program.ngroups
         isempty(program.names[k]) || (names[k] = program.names[k])

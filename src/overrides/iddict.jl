@@ -36,7 +36,7 @@ function eq_insert!(ht::Memory{Any}, key, val)
         k = 2i + 1
         if !isassigned(ht, k) || ht[k] === EQ_DELETED
             ht[k] = key
-            ht[k+1] = val
+            ht[k + 1] = val
             return nothing
         end
         i = (i + 1) & (slots - 1)
@@ -48,7 +48,7 @@ function eq_rehash(ht::Memory{Any}, slots::Int)
     new = Memory{Any}(undef, 2 * slots)
     for k in 1:2:length(ht)
         (isassigned(ht, k) && ht[k] !== EQ_DELETED) || continue
-        eq_insert!(new, ht[k], ht[k+1])
+        eq_insert!(new, ht[k], ht[k + 1])
     end
     return new
 end
@@ -61,12 +61,12 @@ eq_slots(n::Int) = max(16, 1 << (8 * sizeof(Int) - leading_zeros(max(n, 1) - 1))
     return d
 end
 
-@override function Base.setindex!(d::IdDict{K,V}, val, key) where {K,V}
+@override function Base.setindex!(d::IdDict{K, V}, val, key) where {K, V}
     key isa K || throw(Base.KeyTypeError(K, key))
     val isa V || (val = convert(V, val)::V)
     k = eq_find(d.ht, key)
     if k != 0
-        d.ht[k+1] = val
+        d.ht[k + 1] = val
         return d
     end
     slots = length(d.ht) >> 1
@@ -79,45 +79,45 @@ end
     return d
 end
 
-@override function Base.get(d::IdDict{K,V}, key, default) where {K,V}
+@override function Base.get(d::IdDict{K, V}, key, default) where {K, V}
     k = eq_find(d.ht, key)
-    return k == 0 ? default : d.ht[k+1]::V
+    return k == 0 ? default : d.ht[k + 1]::V
 end
 
-@override function Base.getindex(d::IdDict{K,V}, key) where {K,V}
+@override function Base.getindex(d::IdDict{K, V}, key) where {K, V}
     k = eq_find(d.ht, key)
     k == 0 && throw(KeyError(key))
-    return d.ht[k+1]::V
+    return d.ht[k + 1]::V
 end
 
-@override function Base.get(default::Base.Callable, d::IdDict{K,V}, key) where {K,V}
+@override function Base.get(default::Base.Callable, d::IdDict{K, V}, key) where {K, V}
     k = eq_find(d.ht, key)
-    return k == 0 ? default() : d.ht[k+1]::V
+    return k == 0 ? default() : d.ht[k + 1]::V
 end
 
-@override function Base.get!(d::IdDict{K,V}, key, default) where {K,V}
+@override function Base.get!(d::IdDict{K, V}, key, default) where {K, V}
     k = eq_find(d.ht, key)
-    k != 0 && return d.ht[k+1]::V
+    k != 0 && return d.ht[k + 1]::V
     val = isa(default, V) ? default : convert(V, default)::V
     setindex!(d, val, key)
     return val
 end
 
-@override function Base.get!(default::Base.Callable, d::IdDict{K,V}, key) where {K,V}
+@override function Base.get!(default::Base.Callable, d::IdDict{K, V}, key) where {K, V}
     k = eq_find(d.ht, key)
-    k != 0 && return d.ht[k+1]::V
+    k != 0 && return d.ht[k + 1]::V
     val = default()
     isa(val, V) || (val = convert(V, val)::V)
     setindex!(d, val, key)
     return val
 end
 
-@override function Base.pop!(d::IdDict{K,V}, key, default) where {K,V}
+@override function Base.pop!(d::IdDict{K, V}, key, default) where {K, V}
     k = eq_find(d.ht, key)
     k == 0 && return default
-    val = d.ht[k+1]::V
+    val = d.ht[k + 1]::V
     d.ht[k] = EQ_DELETED
-    d.ht[k+1] = nothing
+    d.ht[k + 1] = nothing
     d.count -= 1
     d.ndel += 1
     return val

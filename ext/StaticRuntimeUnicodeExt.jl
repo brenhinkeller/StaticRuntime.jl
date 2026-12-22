@@ -6,7 +6,7 @@ using StaticRuntime: StaticRuntime, @override
 using Unicode: Unicode
 
 # the decomposition of the code point, written to `dest` after `offset`, as many of it as fit, and how many it is (the caller makes `dest` larger if it is more than it has room for, and asks again)
-@override function Unicode._decompose_char!(codepoint::Union{Integer,Char}, dest::Vector{UInt32}, offset::Integer, options::Integer)
+@override function Unicode._decompose_char!(codepoint::Union{Integer, Char}, dest::Vector{UInt32}, offset::Integer, options::Integer)
     made = UInt32[]
     normalizer = StaticRuntime.NORMALIZER
     StaticRuntime.decompose_codepoint!(normalizer, made, UInt32(codepoint), Int(options)) || error(normalizer.unassigned)

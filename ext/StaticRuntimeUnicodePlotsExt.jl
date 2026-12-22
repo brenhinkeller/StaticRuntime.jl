@@ -21,7 +21,7 @@ end
 
 @inline function kw_pairs(names::Tuple, values::Tuple)
     nt = NamedTuple{names}(values)
-    return Base.Pairs{Symbol,eltype(nt),Nothing,typeof(nt)}(nt, nothing)
+    return Base.Pairs{Symbol, eltype(nt), Nothing, typeof(nt)}(nt, nothing)
 end
 
 @generated function split_named(data::NT) where {NT<:NamedTuple}
@@ -31,7 +31,7 @@ end
     return Expr(:tuple, kw_pairs_expr(NT, plot), kw_pairs_expr(NT, other))
 end
 
-@override UnicodePlots.split_plot_kw(kw::Base.Pairs{Symbol,V,I,<:NamedTuple}) where {V,I} = split_named(getfield(kw, :data))
+@override UnicodePlots.split_plot_kw(kw::Base.Pairs{Symbol, V, I, <:NamedTuple}) where {V, I} = split_named(getfield(kw, :data))
 
 # `filter(f, kw)` of the keywords of a call (`callable(hist; info, filter(p -> p.first ≢ :nbins, kw)...)`) is the
 # `filter` of a dictionary, a `Dict` made when the program runs, and what is splatted into the keywords of another call
@@ -54,7 +54,7 @@ end
     return block
 end
 
-@override Base.@constprop :aggressive @inline function Base.filter(f, kw::Base.Pairs{Symbol,V,I,<:NamedTuple}) where {V,I}
+@override Base.@constprop :aggressive @inline function Base.filter(f, kw::Base.Pairs{Symbol, V, I, <:NamedTuple}) where {V, I}
     return filter_named(f, getfield(kw, :data))
 end
 
@@ -93,24 +93,24 @@ end
 # another type are printed as that type, which `Float64`s are not, so those are left to the package (and are refused
 # when compiling).
 @override function UnicodePlots.heatmap(
-        A::AbstractMatrix{T};
-        xlim = UnicodePlots.KEYWORDS.xlim,
-        ylim = UnicodePlots.KEYWORDS.ylim,
-        zlim = UnicodePlots.KEYWORDS.zlim,
-        yoffset::Number = 0.0,
-        xoffset::Number = 0.0,
-        out_stream::Union{Nothing, IO} = nothing,
-        height::Union{Nothing, Integer} = nothing,
-        width::Union{Nothing, Integer} = nothing,
-        margin::Integer = UnicodePlots.KEYWORDS.margin,
-        padding::Integer = UnicodePlots.KEYWORDS.padding,
-        colormap = UnicodePlots.KEYWORDS.colormap,
-        yfact::Union{Nothing, Number} = nothing,
-        xfact::Union{Nothing, Number} = nothing,
-        fix_ar::Bool = UnicodePlots.KEYWORDS.fix_ar,
-        labels::Bool = UnicodePlots.KEYWORDS.labels,
-        array::Bool = false,
-        kw...,
+    A::AbstractMatrix{T};
+    xlim = UnicodePlots.KEYWORDS.xlim,
+    ylim = UnicodePlots.KEYWORDS.ylim,
+    zlim = UnicodePlots.KEYWORDS.zlim,
+    yoffset::Number = 0.0,
+    xoffset::Number = 0.0,
+    out_stream::Union{Nothing, IO} = nothing,
+    height::Union{Nothing, Integer} = nothing,
+    width::Union{Nothing, Integer} = nothing,
+    margin::Integer = UnicodePlots.KEYWORDS.margin,
+    padding::Integer = UnicodePlots.KEYWORDS.padding,
+    colormap = UnicodePlots.KEYWORDS.colormap,
+    yfact::Union{Nothing, Number} = nothing,
+    xfact::Union{Nothing, Number} = nothing,
+    fix_ar::Bool = UnicodePlots.KEYWORDS.fix_ar,
+    labels::Bool = UnicodePlots.KEYWORDS.labels,
+    array::Bool = false,
+    kw...,
     ) where {T <: Float64}
     pkw, okw = UnicodePlots.split_plot_kw(kw)
     UnicodePlots.warn_on_lost_kw(okw)
@@ -254,15 +254,15 @@ end
 end
 
 @override function UnicodePlots.polarplot!(
-        plot::UnicodePlots.Plot{<:UnicodePlots.Canvas},
-        θ::AbstractVector,
-        r::AbstractVector{Float64};
-        rlim = (0, 0),
-        degrees = true,
-        num_rad_lab = 3,
-        ang_rad_lab = π / 4,
-        scatter = false,
-        kw...,
+    plot::UnicodePlots.Plot{<:UnicodePlots.Canvas},
+    θ::AbstractVector,
+    r::AbstractVector{Float64};
+    rlim = (0, 0),
+    degrees = true,
+    num_rad_lab = 3,
+    ang_rad_lab = π / 4,
+    scatter = false,
+    kw...,
     )
     mr::Float64, Mr::Float64 = UnicodePlots.is_auto(rlim) ? extrema(r) : rlim
 
@@ -302,13 +302,13 @@ end
 # points are of a type for each). The type of the limits of the colors is one of two (`(0, 0)` as integers, or the
 # extrema of the heights), so they are `Float64`s. The rest is the package's.
 @override function UnicodePlots.surfaceplot(
-        x::AbstractVector,
-        y::AbstractVector,
-        A::Union{Function, AbstractMatrix};
-        zscale::Symbol = :identity,
-        canvas::Type = UnicodePlots.KEYWORDS.canvas,
-        colormap = UnicodePlots.KEYWORDS.colormap,
-        kw...,
+    x::AbstractVector,
+    y::AbstractVector,
+    A::Union{Function, AbstractMatrix};
+    zscale::Symbol = :identity,
+    canvas::Type = UnicodePlots.KEYWORDS.canvas,
+    colormap = UnicodePlots.KEYWORDS.colormap,
+    kw...,
     )
     zscale ≡ :identity || error("only the `:identity` `zscale` of a surface plot is supported in a compiled program")
     pkw, okw = UnicodePlots.split_plot_kw(kw)
@@ -334,16 +334,16 @@ end
 end
 
 @override function UnicodePlots.surfaceplot!(
-        plot::UnicodePlots.Plot{<:UnicodePlots.Canvas},
-        X::AbstractMatrix,
-        Y::AbstractMatrix,
-        Z::AbstractMatrix{Float64},
-        H::Union{AbstractMatrix{Float64}, Nothing} = nothing;
-        color::UnicodePlots.UserColorType = nothing,
-        colormap = UnicodePlots.KEYWORDS.colormap,
-        lines::Bool = false,
-        zlim = UnicodePlots.KEYWORDS.zlim,
-        kw...,
+    plot::UnicodePlots.Plot{<:UnicodePlots.Canvas},
+    X::AbstractMatrix,
+    Y::AbstractMatrix,
+    Z::AbstractMatrix{Float64},
+    H::Union{AbstractMatrix{Float64}, Nothing} = nothing;
+    color::UnicodePlots.UserColorType = nothing,
+    colormap = UnicodePlots.KEYWORDS.colormap,
+    lines::Bool = false,
+    zlim = UnicodePlots.KEYWORDS.zlim,
+    kw...,
     )
     lines && error("the mesh lines of a surface plot (`lines = true`) are not supported in a compiled program")
     H = something(H, Z)
@@ -379,7 +379,7 @@ end
 # The limits of an axis are `Float64`s, or the integers that were given (`lims` as `(0, 0)` when the plot is not given
 # any): a value of one of two types, which is the type of the origin of the canvas, of the keywords that the canvas is
 # made with, and so of a call that the compiler can only make when the program runs. They are all `Float64` here.
-@override function UnicodePlots.extend_limits(vec::AbstractVector, lims, scale::Union{Symbol,Function})
+@override function UnicodePlots.extend_limits(vec::AbstractVector, lims, scale::Union{Symbol, Function})
     scale = UnicodePlots.scale_callback(scale)
     mi, ma = UnicodePlots.as_float(extrema(lims))
     if iszero(mi) && iszero(ma)

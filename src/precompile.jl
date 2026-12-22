@@ -25,12 +25,29 @@ describe(x::String) = length(x)
 describe(x::Float64) = round(Int, x)
 describe(x::Symbol) = length(string(x))
 hello(argc::Int, argv::Ptr{Ptr{UInt8}}) = (println("hello ", sum(1:10)); 0)
-collection(argc::Int, argv::Ptr{Ptr{UInt8}}) = (v = Int[]; for i in 1:5; push!(v, i * i); end; println(v, " ", length(string(v))); 0)
+function collection(argc::Int, argv::Ptr{Ptr{UInt8}})
+    v = Int[]
+    for i in 1:5; push!(v, i * i); end
+    println(v, " ", length(string(v)))
+    0
+end
 # (the programs that dispatch on values of the type `Any`, and show them, take more passes than the others: what they
 # infer is kept by the keys of the passes that find them)
-showing(argc::Int, argv::Ptr{Ptr{UInt8}}) = (println(Any[1, "a", 2.5, :s, nothing, 'c']); println(Dict(:a => 1, :b => 2.5)); 0)
-dictionary(argc::Int, argv::Ptr{Ptr{UInt8}}) = (d = Dict{Symbol,Any}(:a => 1, :b => "x"); for (k, v) in d; println(k, " ", describe(v)); end; 0)
-text(argc::Int, argv::Ptr{Ptr{UInt8}}) = (s = join(string.(1:5), ","); println(uppercase(s), " ", parse(Int, "42"), " ", split("a b c")); 0)
+function showing(argc::Int, argv::Ptr{Ptr{UInt8}})
+    println(Any[1, "a", 2.5, :s, nothing, 'c'])
+    println(Dict(:a => 1, :b => 2.5))
+    0
+end
+function dictionary(argc::Int, argv::Ptr{Ptr{UInt8}})
+    d = Dict{Symbol, Any}(:a => 1, :b => "x")
+    for (k, v) in d; println(k, " ", describe(v)); end
+    0
+end
+function text(argc::Int, argv::Ptr{Ptr{UInt8}})
+    s = join(string.(1:5), ",")
+    println(uppercase(s), " ", parse(Int, "42"), " ", split("a b c"))
+    0
+end
 end
 
 @setup_workload begin

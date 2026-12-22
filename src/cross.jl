@@ -10,7 +10,7 @@
 # (the host's architecture, and WebAssembly), and else by the `llc` of an LLVM of the same version that has it (`STATIC_RUNTIME_CROSS_LLC`).
 # The linker is a toolchain of StaticCompiler: the `lld` that Julia has for Linux and WebAssembly, and the system's `clang` as the driver for macOS.
 #
-# The target is a triple (`target = "x86_64-apple-macosx11.0.0"`), or a `CrossTarget` made by `cross_target`, 
+# The target is a triple (`target = "x86_64-apple-macosx11.0.0"`), or a `CrossTarget` made by `cross_target`,
 # which also says how the code is made and linked: it has StaticCompiler's `StaticTarget`, with a `Retarget`
 # (the triple, the CPU and the features of the target, and the `llc` where Julia's LLVM has not its code generator) and the toolchain that links it.
 # A target that is the architecture and the system of the host is the host's (`HostTarget`).
@@ -229,7 +229,7 @@ link_failed(::Target, err) = nothing
 
 # A program for another target than the host's, as IR or as an object, not linked (`output = :llvmir` or `:object`): the code is made as for an executable, with the entry point's `main`, and written next to it as
 # `filenamebase.<triple>.ll` or `.o`
-function make_object(f::Function, types, path::String, filenamebase::String; target::Target, output::Symbol, small::Bool = false, optimize::Bool = false, demangle = true, also_expose = Tuple{Function,Tuple{DataType}}[], llvm_postprocess=nothing, kwargs...)
+function make_object(f::Function, types, path::String, filenamebase::String; target::Target, output::Symbol, small::Bool = false, optimize::Bool = false, demangle = true, also_expose = Tuple{Function, Tuple{DataType}}[], llvm_postprocess=nothing, kwargs...)
     funcs = vcat([(f, types)], also_expose)
     StaticCompiler.check_signature(f, types; target = target.static, kwargs...)
     main_wrapper = first(StaticCompiler.compiled_names(funcs; demangle, target = target.static)) # (the name of the function, as `demangle` says)
@@ -321,7 +321,10 @@ end
 startup_prologue(::Target) = nothing
 
 # The hooks for a shared library: what the module is given when it is complete (`llvm_finalize`), and not what a program starts with (`main_prologue`: a library has no `main`)
-library_hooks(target::Target) = (hooks = target_hooks(target); haskey(hooks, :llvm_finalize) ? (; llvm_finalize = hooks.llvm_finalize) : (;))
+function library_hooks(target::Target)
+    hooks = target_hooks(target)
+    haskey(hooks, :llvm_finalize) ? (; llvm_finalize = hooks.llvm_finalize) : (;)
+end
 
 
 # a function or a global variable of the module
@@ -344,7 +347,7 @@ end
 
 # What the C libraries of the systems call the same, and what a system does not have, are methods of the system (`renames`, `unavailable`: in the section of each, with the other things that are only for it); a system
 # that has neither has the defaults.
-renames(::System) = Pair{String,String}[]
+renames(::System) = Pair{String, String}[]
 unavailable(::System) = String[]
 
 # the host's own system and architecture, and what a package that chose by the host's system when it was compiled has chosen: flags of `mmap` are Julia's
@@ -356,7 +359,11 @@ function rename_system_symbols!(mod::LLVM.Module, system::System)
     end
     wrong = unavailable(system)
     # (a declaration that nothing calls is no use of the function: the module can have those of code that was not kept, and they are not linked)
-    used(w) = (v = named_value(mod, w); v !== nothing && (!(v isa LLVM.Function) || LLVM.isdeclaration(v)) && !isempty(collect(LLVM.uses(v)))) # (what the program defines itself is not one that the system has to: see `WINDOWS_LOADER_IR`)
+    # (what the program defines itself is not one that the system has to: see `WINDOWS_LOADER_IR`)
+    function used(w)
+        v = named_value(mod, w)
+        v !== nothing && (!(v isa LLVM.Function) || LLVM.isdeclaration(v)) && !isempty(collect(LLVM.uses(v)))
+    end
     found = String[w for w in wrong if used(w)]
     system_symbol(system) == system_symbol(host_system()) || append!(found, String[w for w in host_flags() if used(w)]) # (what the host's packages chose for the host's system is right for the host's system)
     isempty(found) || throw(ArgumentError(string("the program uses ", join(("`$w`" for w in found), ", "), ", which a program for ", system_symbol(system), " does not have, or has other arguments for (the code of the host's system, chosen when a package was compiled)")))
@@ -462,7 +469,7 @@ is_cosmopolitan(::Any) = false
 # The targets that `compile_executable` makes the executable of, one file for them all, or `nothing` if the target is not for cosmopolitan: `:cosmopolitan`, one target of it, or a vector of them
 resolve_cosmopolitan(target::Symbol) = target === :cosmopolitan ? cosmopolitan_targets() : nothing
 resolve_cosmopolitan(target::Target) = is_cosmopolitan(target) ? [target] : nothing
-function resolve_cosmopolitan(targets::Union{AbstractVector,Tuple})
+function resolve_cosmopolitan(targets::Union{AbstractVector, Tuple})
     all(is_cosmopolitan, targets) && !isempty(targets) && return collect(targets)
     throw(ArgumentError("several targets are given for the executable of cosmopolitan, which is one file for the architectures of all of them: they are made by `cosmopolitan_targets()` or `cosmopolitan_target(arch)`"))
 end
@@ -470,7 +477,7 @@ resolve_cosmopolitan(target) = nothing
 
 # (a vector of targets, and `:cosmopolitan`, are what `compile_executable` is given for the executable of cosmopolitan, and are looked at there: for anything else they are refused. See also `check_options`, which says which function it is)
 const COSMOPOLITAN_ONLY = "a cosmopolitan target is for `compile_executable`, which makes the program of each architecture and merges them into one file: a library, or the code of a program, is not made for it"
-resolve_target(::Union{AbstractVector,Tuple}) = throw(ArgumentError(COSMOPOLITAN_ONLY))
+resolve_target(::Union{AbstractVector, Tuple}) = throw(ArgumentError(COSMOPOLITAN_ONLY))
 function resolve_target(target::Symbol)
     target === :cosmopolitan && throw(ArgumentError(COSMOPOLITAN_ONLY))
     throw(ArgumentError("`target` is a triple, a `cross_target`, `cosmopolitan_targets()` or a `StaticTarget`, not `$(repr(target))`"))
@@ -478,7 +485,10 @@ end
 
 # What the code of cosmopolitan may not do is in `StaticCompiler.cosmopolitan_static_target` (on AArch64 the registers `x18` and `x28` are not used by the program) and `StaticCompiler.cosmopolitan_finalize` (on x86-64
 # there is no red zone, which is an attribute of each function: the hook is the module's when it is complete)
-after_renaming!(mod, target::Target{<:Linux{:cosmo}}; prepare) = (StaticCompiler.cosmopolitan_finalize(target.static.toolchain, String(target.arch))(mod); nothing)
+function after_renaming!(mod, target::Target{<:Linux{:cosmo}}; prepare)
+    StaticCompiler.cosmopolitan_finalize(target.static.toolchain, String(target.arch))(mod)
+    nothing
+end
 
 # What `small = true` is for cosmopolitan: no symbol table in the executable (`-s` of `cosmocc`, which `apelink` does: the linker's own `-s` leaves `fixupobj` with no symbols, and fails), and the tiny libraries (`-mtiny`: about half the size)
 # unless a mode of the libraries was chosen. It is the toolchain's, which all the targets share
@@ -504,16 +514,16 @@ end
 # other layouts, `errno` is a function of another name). The code of this package for files, directories, the environment and the clock does not call them for Windows (`overrides/windows.jl` has the wide functions of the C
 # library and those of Windows, in their place), so this is what is left of them if one is called, and a program that calls one is refused when it is made, with the name, as it would be a wrong call at run time otherwise: links and `mmap` (processes and libraries loaded when the program runs have their own code for Windows), and anything that is called by a name that is in it.
 unavailable(::Windows) = [macos_only(); linux_only(); ["open", "fopen", "fdopen", "stat", "lstat", "access", "mkdir", "rmdir", "chmod", "ftruncate", "symlink", "readlink", "realpath", "mkstemp", "mkdtemp", "opendir", "readdir", "closedir", "pipe", "waitpid",
-                    "posix_spawn", "posix_spawnp", "posix_spawn_file_actions_init", "posix_spawn_file_actions_destroy", "posix_spawn_file_actions_addopen", "posix_spawn_file_actions_addclose",
-                    "posix_spawn_file_actions_adddup2", "posix_spawn_file_actions_addchdir_np", "mmap", "dlopen", "dlsym", "dlclose", "dlerror", "dladdr", "sysconf", "getpagesize", "getrlimit", "nanosleep",
-                    "clock_gettime", "getentropy", "setenv", "unsetenv", "strerror_r", "getcwd", "chdir", "gethostname", "pthread_self", "utimes",
-                                                             "sleep", "getppid", "getuid", "geteuid", "getgid", "strcasecmp", "strncasecmp",
-                    # (not of the C standard: the CRT of Windows has none of these, or has the `_` names of them)
-                    "strtok_r", "strndup", "strlcpy", "strlcat", "stpcpy", "stpncpy", "strsep", "putenv", "rand_r", "random", "srandom", "drand48", "erand48", "srand48", "lrand48",
-                    "arc4random", "arc4random_uniform", "posix_memalign", "aligned_alloc", "isascii", "toascii", "timegm", "strptime", "tzset", "asctime_r", "ctime_r", "clock_getres",
-                    "clock_settime", "getline", "getdelim", "fileno", "dup", "dup2", "isatty", "fsync", "fdatasync", "truncate", "link", "pread", "pwrite", "fcntl", "ioctl", "pipe2",
-                    "umask", "rewinddir", "chown", "fchmod", "fstat", "fchdir", "getlogin", "getpgrp", "setsid", "alarm", "pause", "getrusage", "setrlimit", "uname", "nice", "sched_yield",
-                    "nl_langinfo", "sigaction", "sigemptyset", "sigfillset", "sigaddset", "sigprocmask"]]
+                                                       "posix_spawn", "posix_spawnp", "posix_spawn_file_actions_init", "posix_spawn_file_actions_destroy", "posix_spawn_file_actions_addopen", "posix_spawn_file_actions_addclose",
+                                                       "posix_spawn_file_actions_adddup2", "posix_spawn_file_actions_addchdir_np", "mmap", "dlopen", "dlsym", "dlclose", "dlerror", "dladdr", "sysconf", "getpagesize", "getrlimit", "nanosleep",
+                                                       "clock_gettime", "getentropy", "setenv", "unsetenv", "strerror_r", "getcwd", "chdir", "gethostname", "pthread_self", "utimes",
+                                                       "sleep", "getppid", "getuid", "geteuid", "getgid", "strcasecmp", "strncasecmp",
+                                                       # (not of the C standard: the CRT of Windows has none of these, or has the `_` names of them)
+                                                       "strtok_r", "strndup", "strlcpy", "strlcat", "stpcpy", "stpncpy", "strsep", "putenv", "rand_r", "random", "srandom", "drand48", "erand48", "srand48", "lrand48",
+                                                       "arc4random", "arc4random_uniform", "posix_memalign", "aligned_alloc", "isascii", "toascii", "timegm", "strptime", "tzset", "asctime_r", "ctime_r", "clock_getres",
+                                                       "clock_settime", "getline", "getdelim", "fileno", "dup", "dup2", "isatty", "fsync", "fdatasync", "truncate", "link", "pread", "pwrite", "fcntl", "ioctl", "pipe2",
+                                                       "umask", "rewinddir", "chown", "fchmod", "fstat", "fchdir", "getlogin", "getpgrp", "setsid", "alarm", "pause", "getrusage", "setrlimit", "uname", "nice", "sched_yield",
+                                                       "nl_langinfo", "sigaction", "sigemptyset", "sigfillset", "sigaddset", "sigprocmask"]]
 
 function cross_toolchain(::Windows, triple, cc, cflags, sysroot)
     occursin("msvc", triple) && return NoLinker("a program for $triple (the runtime of MSVC) can not be linked: programs for Windows are linked with the libraries of MinGW-w64, for `x86_64-w64-mingw32`")
@@ -591,7 +601,7 @@ windows_libc_ir() = Dict(
         }
         """,
 )
-extra_libc_definitions(::Windows) = Dict{String,String}()
+extra_libc_definitions(::Windows) = Dict{String, String}()
 extra_libc_definitions(::Windows{:ucrt}) = Dict(
     # (the collector saves the registers of the caller in a buffer, to find the pointers that are in them: `_setjmp` is what it calls, which the UCRT does not export (a program for MinGW-w64's UCRT does not link with it). The
     # callee-saved registers of Windows x64, and the stack pointer: all that the collector looks at. `rcx` is the buffer, which is not one that the caller keeps in a register of its own. Returns 0, once, as `setjmp` does the first time.)
@@ -677,7 +687,7 @@ end
 function windows_sjlj!(mod::LLVM.Module, arch::Symbol = :x86_64)
     arch === :x86_64 || throw(ArgumentError("the exceptions of a program for Windows are made for x86-64 (the register of the frame is `rbp`): not for $arch yet"))
     ptr, i32 = LLVM.PointerType(), LLVM.IntType(32)
-    intrinsics = Dict{String,LLVM.Function}()
+    intrinsics = Dict{String, LLVM.Function}()
     intrinsic(name, ret, args) = get!(() -> (haskey(LLVM.functions(mod), name) ? LLVM.functions(mod)[name] : LLVM.Function(mod, name, LLVM.FunctionType(ret, args))), intrinsics, name)
     for name in ("sigsetjmp", "__sigsetjmp", "siglongjmp", "__siglongjmp", "setjmp", "_setjmp_program", "longjmp")
         haskey(LLVM.functions(mod), name) || continue

@@ -79,7 +79,7 @@ end
 # an `Array` whose number of dimensions is not known) is code of 400 statements that Julia's optimizer took more than
 # ten seconds over, for each of the two folds. The loop is made into the same code for a tuple whose length is known.
 # (Not for the empty tuple, whose type has no `T`: Base's, `prod(()) = 1`.)
-@consistent_override function Base.prod(t::Tuple{T,Vararg{T}}) where {T<:Base.BitInteger}
+@consistent_override function Base.prod(t::Tuple{T, Vararg{T}}) where {T<:Base.BitInteger}
     p = t[1]
     for i in 2:length(t)
         p *= t[i]
@@ -147,7 +147,7 @@ end
 # `Vector{Any}` of the program was given up for it, and every read from one was a type that is not known. The types are
 # known when compiling, so the answer is found then, as Julia does it. (A call with a type that is not known, `DataType`,
 # is not covered by this: it is Base's.)
-@override @generated Base.typejoin(::Type{A}, ::Type{B}) where {A,B} = QuoteNode(Base.typejoin(A, B))
+@override @generated Base.typejoin(::Type{A}, ::Type{B}) where {A, B} = QuoteNode(Base.typejoin(A, B))
 
 # A field of `x::Union{Node,Nothing}` (`node.next.value`, `node.next.value = 1`) is an error where `x` is `nothing`.
 # `setproperty!` has one method for all types, which finds the type of the field with `fieldtype(typeof(x), f)`: that is
@@ -163,13 +163,13 @@ end
 # of a `Memory` of that data (`jl_ptr_to_genericmemory`, in the runtime), as Julia's own is made of one in
 # `jl_ptr_to_array`, which is not in the binary. The data is never freed with the array (`own = true` is not supported:
 # the library that allocated it has the function that frees it).
-@override function Base.unsafe_wrap(::Union{Type{Array},Type{Array{T}},Type{Array{T,N}}}, p::Ptr{T}, dims::NTuple{N,Int}; own::Bool = false) where {T,N}
+@override function Base.unsafe_wrap(::Union{Type{Array}, Type{Array{T}}, Type{Array{T, N}}}, p::Ptr{T}, dims::NTuple{N, Int}; own::Bool = false) where {T, N}
     own && error("unsafe_wrap with `own = true` is not supported in compiled programs: free the data with the function of the library that allocated it")
     mem = Base.unsafe_wrap(Memory{T}, p, prod(dims))
     return Base.wrap(Array, mem, dims)
 end
 
-@override function Base.unsafe_wrap(::Union{Type{Array},Type{Array{T}},Type{Array{T,1}}}, p::Ptr{T}, d::Integer; own::Bool = false) where {T}
+@override function Base.unsafe_wrap(::Union{Type{Array}, Type{Array{T}}, Type{Array{T, 1}}}, p::Ptr{T}, d::Integer; own::Bool = false) where {T}
     own && error("unsafe_wrap with `own = true` is not supported in compiled programs: free the data with the function of the library that allocated it")
     mem = Base.unsafe_wrap(Memory{T}, p, d)
     return Base.wrap(Array, mem, (Int(d),))
@@ -202,7 +202,7 @@ end
 
 @generated function static_dict_pairs(ps::P) where {P<:Tuple}
     n = isconcretetype(P) ? fieldcount(P) : -1
-    n == 0 && return :(Dict{Any,Any}())
+    n == 0 && return :(Dict{Any, Any}())
     types = n > 0 ? Any[fieldtype(P, i) for i in 1:n] : Any[]
     # (pairs whose types of key and value are not concrete have the types of what they hold only when the program runs:
     # Base's way)
@@ -214,7 +214,7 @@ end
     if all(T -> T === types[1], types)
         # `Dict{K,V}(ps)`: one table of the size that is for `n` pairs
         K, V = keytypes[1], valuetypes[1]
-        push!(statements, :(d1 = Dict{$K,$V}()), :(sizehint!(d1, $n)))
+        push!(statements, :(d1 = Dict{$K, $V}()), :(sizehint!(d1, $n)))
         for i in 1:n
             push!(statements, :(d1[ps[$i].first] = ps[$i].second))
         end
@@ -223,14 +223,14 @@ end
     # `grow_to!`: a `Dict` of the types of the first pair, which is widened when a pair does not fit
     current = 1
     K, V = keytypes[1], valuetypes[1]
-    push!(statements, :(d1 = Dict{$K,$V}()), :(d1[ps[1].first] = ps[1].second))
+    push!(statements, :(d1 = Dict{$K, $V}()), :(d1[ps[1].first] = ps[1].second))
     for i in 2:n
         dest, next = Symbol(:d, current), Symbol(:d, current + 1)
         if keytypes[i] <: K && valuetypes[i] <: V
             push!(statements, :($dest[ps[$i].first] = ps[$i].second))
         else
             K, V = Base.promote_typejoin(K, keytypes[i]), Base.promote_typejoin(V, valuetypes[i])
-            push!(statements, :($next = Dict{$K,$V}()), :(merge!($next, $dest)), :($next[ps[$i].first] = ps[$i].second))
+            push!(statements, :($next = Dict{$K, $V}()), :(merge!($next, $dest)), :($next[ps[$i].first] = ps[$i].second))
             current += 1
         end
     end
@@ -322,8 +322,8 @@ end
         return ntuple(i -> t[i + first(r) - 1], length(r))
     elseif first(r) == 1
         last(r) == length(t)   && return t
-        last(r) == length(t)-1 && return Base.front(t)
-        last(r) == length(t)-2 && return Base.front(Base.front(t))
+        last(r) == length(t) - 1 && return Base.front(t)
+        last(r) == length(t) - 2 && return Base.front(Base.front(t))
     elseif last(r) == length(t)
         first(r) == 2 && return Base.tail(t)
         first(r) == 3 && return Base.tail(Base.tail(t))
@@ -335,7 +335,7 @@ end
 # arguments that it is given by taking the tuple of them apart (`Base._split_tuple`), and that is a good deal of code for what is a lookup that has a default (0.4 s, for a program that reads one, even
 # when the slices of the tuple are as above). The value that is looked up, or the default when there is none, is what it is.
 @override function Base.ScopedValues.get(val::Base.ScopedValues.AbstractScopedValue{T}) where {T}
-    scope = Core.current_scope()::Union{Base.ScopedValues.Scope,Nothing}
+    scope = Core.current_scope()::Union{Base.ScopedValues.Scope, Nothing}
     if scope === nothing
         Base.ScopedValues.hasdefault(val) || return nothing
         return Some{T}(Base.ScopedValues.getdefault(val))

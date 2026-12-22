@@ -863,9 +863,9 @@ const LIBC_DATA = ("environ",)
 
 # Functions of libjulia that are the C library's (SuiteSparse is given them as its allocators): they are those, here
 const LIBJULIA_ALIASES = Base.ImmutableDict("jl_malloc" => "malloc", "ijl_malloc" => "malloc", "jl_calloc" => "calloc", "ijl_calloc" => "calloc",
-                              "jl_realloc" => "realloc", "ijl_realloc" => "realloc", "jl_free" => "free", "ijl_free" => "free",
-                              # (libjulia's `strtod` and `strtof` that do not depend on the locale: a program does not set one, so it is the C locale, which these are the same in)
-                              "jl_strtod_c" => "strtod", "ijl_strtod_c" => "strtod", "jl_strtof_c" => "strtof", "ijl_strtof_c" => "strtof")
+                                            "jl_realloc" => "realloc", "ijl_realloc" => "realloc", "jl_free" => "free", "ijl_free" => "free",
+                                            # (libjulia's `strtod` and `strtof` that do not depend on the locale: a program does not set one, so it is the C locale, which these are the same in)
+                                            "jl_strtod_c" => "strtod", "ijl_strtod_c" => "strtod", "jl_strtof_c" => "strtof", "ijl_strtof_c" => "strtof")
 
 # whether the lookup `call` of the function `name` is of a bare name (no library), that the linker is to resolve
 function link_by_name(call::LLVM.CallInst, name, system::System)

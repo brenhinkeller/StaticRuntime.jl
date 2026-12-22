@@ -7,22 +7,22 @@
 
 @testset "Exceptions" begin
     check_cases([
-    "try/catch"             => () -> (try; thrower(opaque(1)); catch; 7; end),
-    "try no throw"          => () -> (try; thrower(opaque(0)); catch; 7; end),
-    "try/finally"           => () -> (r = Ref(opaque(0)); try; r[] += 1; finally; r[] += 10; end; r[]),
-    "catch and finally"     => () -> (r = Ref(0); try; try; thrower(opaque(1)); finally; r[] += 10; end; catch; r[] += 1; end; r[]),
-    "rethrow"               => () -> (try; try; thrower(opaque(1)); catch; rethrow(); end; catch; 5; end),
-    "nested try"            => () -> (try; try; thrower(opaque(1)); catch; thrower(opaque(2)); end; catch; 9; end),
-    "throw through frames"  => () -> (try; deep(opaque(5)); catch; -1; end),
-    "catch in loop"         => () -> (s = 0; for i in 1:5; try; thrower(opaque(i % 2)); catch; s += i; end; end; s),
-    "catch typed 3 types"   => () -> (s = 0; for i in 1:3; s += try; thrower3(opaque(i)); 0; catch e; e isa ArgumentError ? 1 : e isa DomainError ? 10 : e isa BoundsError ? 100 : 1000; end; end; s),
-    "catch typed"           => () -> (try; thrower2(opaque(2)); catch e; e isa DomainError ? 2 : 1; end),
-    "BoundsError caught"    => () -> (try; [1, 2, 3][opaque(5)::Int]; catch; 3; end),
-    "InexactError caught"   => () -> (try; Int8(opaque(300)::Int); catch; 4; end),
-    "DivideError caught"    => () -> (try; div(1, opaque(0)::Int); catch; 5; end),
-    "error() caught"        => () -> (try; opaque(1) > 0 && error("x"); 0; catch; 7; end),
-    "throw caught"          => () -> (try; opaque(1) > 0 && throw(ArgumentError("x")); 2; catch e; e isa ArgumentError ? 1 : 0; end),
-    ])
+            "try/catch"             => () -> (try; thrower(opaque(1)); catch; 7; end),
+            "try no throw"          => () -> (try; thrower(opaque(0)); catch; 7; end),
+            "try/finally"           => () -> (r = Ref(opaque(0)); try; r[] += 1; finally; r[] += 10; end; r[]),
+            "catch and finally"     => () -> (r = Ref(0); try; try; thrower(opaque(1)); finally; r[] += 10; end; catch; r[] += 1; end; r[]),
+            "rethrow"               => () -> (try; try; thrower(opaque(1)); catch; rethrow(); end; catch; 5; end),
+            "nested try"            => () -> (try; try; thrower(opaque(1)); catch; thrower(opaque(2)); end; catch; 9; end),
+            "throw through frames"  => () -> (try; deep(opaque(5)); catch; -1; end),
+            "catch in loop"         => () -> (s = 0; for i in 1:5; try; thrower(opaque(i % 2)); catch; s += i; end; end; s),
+            "catch typed 3 types"   => () -> (s = 0; for i in 1:3; s += try; thrower3(opaque(i)); 0; catch e; e isa ArgumentError ? 1 : e isa DomainError ? 10 : e isa BoundsError ? 100 : 1000; end; end; s),
+            "catch typed"           => () -> (try; thrower2(opaque(2)); catch e; e isa DomainError ? 2 : 1; end),
+            "BoundsError caught"    => () -> (try; [1, 2, 3][opaque(5)::Int]; catch; 3; end),
+            "InexactError caught"   => () -> (try; Int8(opaque(300)::Int); catch; 4; end),
+            "DivideError caught"    => () -> (try; div(1, opaque(0)::Int); catch; 5; end),
+            "error() caught"        => () -> (try; opaque(1) > 0 && error("x"); 0; catch; 7; end),
+            "throw caught"          => () -> (try; opaque(1) > 0 && throw(ArgumentError("x")); 2; catch e; e isa ArgumentError ? 1 : 0; end),
+        ])
 end
 
 # no handler: the program reports the exception and exits with a failure status, rather than crashing
@@ -140,8 +140,10 @@ end
 
 # `showerror` of a `BoundsError` and a `DomainError` (which Julia writes the hints that are registered for after)
 function showerror_made()
-    showerror(STDOUT, BoundsError([1, 2], opaque(3))); println(STDOUT)
-    showerror(STDOUT, DomainError(opaque(-1.0), "negative")); println(STDOUT)
+    showerror(STDOUT, BoundsError([1, 2], opaque(3)))
+    println(STDOUT)
+    showerror(STDOUT, DomainError(opaque(-1.0), "negative"))
+    println(STDOUT)
     return 0
 end
 

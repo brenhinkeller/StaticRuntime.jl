@@ -15,7 +15,7 @@
 # (a type whose objects are known one by one: a struct that is not a bits type, as those are values that the code makes
 # by other means than `new`, `reinterpret` say, and a singleton is a constant to inference already)
 tracked_object_type(@nospecialize(S)) = S isa DataType && isconcretetype(S) && isstructtype(S) && !isbitstype(S) && !(S <: Core.GenericMemory) && !(S <: Array) &&
-                                         !(S <: Core.MethodInstance) && !(S <: Core.CodeInstance) && !(S <: Method) && !(S <: Core.TypeName) && !(S <: Module) && !(S <: Task)
+                                        !(S <: Core.MethodInstance) && !(S <: Core.CodeInstance) && !(S <: Method) && !(S <: Core.TypeName) && !(S <: Module) && !(S <: Task)
 
 # (kept with the method while its facts are recorded, and found again when they are replayed, as the stores in the slots
 # are: a pass that takes a method from the cache does not look at its code again)
@@ -66,7 +66,9 @@ function update_objects!(c::Compilation)
         for k in o.unknown; println(stderr, "   unknown: ", describe(k)); end
     end
     o.use_written = copy(o.written)
-    o.use_stores = copy(o.stores); o.use_unattributed = copy(o.unattributed); o.use_unknown = copy(o.unknown)
+    o.use_stores = copy(o.stores)
+    o.use_unattributed = copy(o.unattributed)
+    o.use_unknown = copy(o.unknown)
     o.ready = true
     return changed
 end
@@ -244,7 +246,7 @@ function apply_object_fact!(c::Compilation, kind::Symbol, a, b, @nospecialize(v)
     # (a store of a method, that is replayed: of the program only if the code of the method is, which is known when all
     # are replayed, see `resolve_object_stores!`)
     if (kind === :objstore || kind === :unattributed) && o.replaying !== nothing
-        push!(get!(Vector{Tuple{Symbol,Any,Any,Any}}, o.direct, o.replaying), (kind, a, b, v))
+        push!(get!(Vector{Tuple{Symbol, Any, Any, Any}}, o.direct, o.replaying), (kind, a, b, v))
         return
     end
     if kind === :objstore
@@ -252,9 +254,9 @@ function apply_object_fact!(c::Compilation, kind::Symbol, a, b, @nospecialize(v)
     elseif kind === :unattributed
         add_object_store!(c, (a, b), v, o.unattributed)
     elseif kind === :recvstore
-        push!(get!(Vector{Tuple{Any,Symbol,Any}}, o.recvstores, a), (b[1], b[2], v))
+        push!(get!(Vector{Tuple{Any, Symbol, Any}}, o.recvstores, a), (b[1], b[2], v))
     elseif kind === :callsite
-        push!(get!(Vector{Tuple{Any,Vector{Any},Vector{Any}}}, o.callsites, a), v)
+        push!(get!(Vector{Tuple{Any, Vector{Any}, Vector{Any}}}, o.callsites, a), v)
     elseif kind === :invoked
         push!(o.invoked, a)
     end
@@ -342,7 +344,10 @@ function note_object_call!(c::Compilation, ir::CC.IRCode, mi, callee::Core.Metho
     return
 end
 
-param_type(mi, n::Int) = (sig = Base.unwrap_unionall(mi.specTypes); sig isa DataType && n <= length(sig.parameters) && !(sig.parameters[n] isa Core.TypeofVararg) ? sig.parameters[n] : Any)
+function param_type(mi, n::Int)
+    sig = Base.unwrap_unionall(mi.specTypes)
+    sig isa DataType && n <= length(sig.parameters) && !(sig.parameters[n] isa Core.TypeofVararg) ? sig.parameters[n] : Any
+end
 
 # The stores in the arguments of methods, in the objects that the calls give them: from each method to its calls, and to
 # theirs where they give it an argument of theirs. A method that is called by a call that is not seen (the code that
@@ -362,7 +367,7 @@ function resolve_object_stores!(c::Compilation, rootmi)
             apply_object_fact!(c, kind, a, b, v)
         end
     end
-    work = Tuple{Any,Int,Any,Symbol,Any}[]
+    work = Tuple{Any, Int, Any, Symbol, Any}[]
     for ((mi, k), list) in o.recvstores, (path, name, v) in list
         push!(work, (mi, k, path, name, v))
     end
@@ -567,9 +572,9 @@ end
 # (whether `getproperty` of a value of the type `T` is Base's, which is `getfield`: `p.out` before it is inlined)
 function default_getproperty(@nospecialize(T))
     (T isa DataType && isconcretetype(T)) || return false
-    m = attempt(() -> which(Base.getproperty, Tuple{T,Symbol}))
+    m = attempt(() -> which(Base.getproperty, Tuple{T, Symbol}))
     m === nothing && return false
-    return m.module === Base && m.sig == Tuple{typeof(Base.getproperty),Any,Symbol}
+    return m.module === Base && m.sig == Tuple{typeof(Base.getproperty), Any, Symbol}
 end
 
 # The object facts of a method, from its code after inlining (`ssa_inlining_pass!`), where inlined code has the objects

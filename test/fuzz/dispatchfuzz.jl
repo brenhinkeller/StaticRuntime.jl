@@ -35,7 +35,7 @@ module DispatchFuzz
     weigh(x::ZBox{ZA}) = weigh(x.v) + 15
     weigh(x::ZBox{Float64}) = weigh(x.v) + 16
     weigh(x::ZSym) = weigh(x.name) + 17
-    weigh(x::Tuple{Int,Float64}) = x[1] + round(Int, x[2]) + 18
+    weigh(x::Tuple{Int, Float64}) = x[1] + round(Int, x[2]) + 18
     weigh(x::Vector{Int}) = sum(x; init = 0) + 19
     weigh(x::ZCell) = weigh(x.v) + 20
     weigh(x::ZPair) = weigh(x.a) + 2weigh(x.b) + 21
@@ -49,7 +49,7 @@ module DispatchFuzz
         end
         return s
     end
-    @noinline function sumd(d::Dict{Symbol,Any})
+    @noinline function sumd(d::Dict{Symbol, Any})
         s = 0
         for (k, x) in d
             s += weigh(x)

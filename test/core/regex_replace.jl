@@ -3,7 +3,7 @@ using Random
 
 # Regexes that the code of a program does not have as constants, but the objects that it refers to do
 struct RxHolder; re::Regex; end
-const RX_BY_NAME = Dict{String,Regex}("o" => r"o+", "x" => r"x")
+const RX_BY_NAME = Dict{String, Regex}("o" => r"o+", "x" => r"x")
 const RX_HOLDER = RxHolder(r"\d+")
 
 # `libraries = :replace`: Regex without PCRE2. The matcher is in Julia and the patterns are automata that are made when the program is compiled (`src/overrides/regex_replace.jl`, `ext/StaticRuntimeAutomaExt.jl`).
@@ -74,7 +74,8 @@ const RX_HOLDER = RxHolder(r"\d+")
     # The match data is exactly the size that it is made of, and nothing is written after it (a word over the end is not seen where `malloc` makes the block larger, as it does on Linux and macOS, and is a corrupted heap on Windows)
     @testset "The matcher stays in its match data" begin
         for (pattern, subject) in (("b+", "aabbb"), ("(\\d+)-(\\d+)", "tel 555-1234 x"), ("(a)(b)?(c)?", "ab"), ("x*", "axxb"), ("(?<k>[a-z]+)=(?<v>\\d+)", "key=42"), ("((a)|(b))+", "abab"), ("z", "a"))
-            re = Regex(pattern); Base.compile(re)
+            re = Regex(pattern)
+            Base.compile(re)
             program = SR.build_regex_program(String(re.pattern), UInt32(re.compile_options))
             pairs = program.ngroups + 1
             canary = typemax(UInt) - 12345

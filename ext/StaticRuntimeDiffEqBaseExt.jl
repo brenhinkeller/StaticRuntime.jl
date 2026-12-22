@@ -14,7 +14,7 @@ using StaticRuntime: @override
 using DiffEqBase: DiffEqBase
 using SciMLBase: SciMLBase
 
-@override DiffEqBase.promote_f(f::F, ::Val{SciMLBase.AutoSpecialize}, u0, p, t, rest::Vararg{Any,N}) where {F,N} =
+@override DiffEqBase.promote_f(f::F, ::Val{SciMLBase.AutoSpecialize}, u0, p, t, rest::Vararg{Any, N}) where {F, N} =
     DiffEqBase.promote_f(f, Val(SciMLBase.FullSpecialize), u0, p, t, rest...)
 
 # (not in the versions of DiffEqBase before the types of the callbacks were erased)

@@ -58,7 +58,7 @@ end
     @test isfile(compile_dynamic(allow = ("ijl_apply_generic",)))
     # (not enough when there are other problems, here references to Julia objects by their address)
     @test_throws UnsupportedCodeError compile_executable(stderr_main, (Int, Ptr{Ptr{UInt8}}), mktempdir(),
-                                                        string(nameof(stderr_main)); allow = ("ijl_apply_generic",))
+                                                         string(nameof(stderr_main)); allow = ("ijl_apply_generic",))
     # code that is supported is not affected
     ok() = 1
     ok_main = StaticRuntime.make_main(ok)
@@ -101,7 +101,7 @@ inference_deep_main() = inference_deep_12(-1)
     main = StaticRuntime.make_main(inference_deep_main)
     err = try; compile_executable(main, (Int, Ptr{Ptr{UInt8}}), mktempdir(), string(nameof(main))); nothing; catch e; e; end
     @test err isa InferenceError
-    @test length(err.path) > 10 && occursin("inference_deep_0", err.path[end-1])
+    @test length(err.path) > 10 && occursin("inference_deep_0", err.path[end - 1])
 end
 
 # A call that was made over the types of the program (for a value that is not known to be one type) says so, when the case that only throws is where the program does not infer: here with the slots
@@ -278,8 +278,8 @@ end
     n, cut, starts = length(text), occursin("more characters", text), startswith(text, "InferenceError: main")
     @test 8000 <= n < 8400 && cut && starts
     sites = [R.DynamicSite("jl_apply_generic", string("signature ", i, repeat("x", 3000)), [string("frame ", j, repeat("y", 500)) for j in 1:6], [string("step ", j, repeat("z", 500)) for j in 1:30]) for i in 1:40]
-    unsupported = R.UnsupportedCodeError(Pair{String,Vector{String}}["call $i" => [repeat("c", 2000) for _ in 1:5] for i in 1:40], Tuple{String,String}[("f$i", repeat("p", 2000)) for i in 1:40], String[repeat("g", 2000) for _ in 1:40],
-                                         Pair{String,Vector{R.DynamicSite}}["call $i" => sites for i in 1:3])
+    unsupported = R.UnsupportedCodeError(Pair{String, Vector{String}}["call $i" => [repeat("c", 2000) for _ in 1:5] for i in 1:40], Tuple{String, String}[("f$i", repeat("p", 2000)) for i in 1:40], String[repeat("g", 2000) for _ in 1:40],
+                                         Pair{String, Vector{R.DynamicSite}}["call $i" => sites for i in 1:3])
     u = shown(unsupported)
     n_u, cut_u = length(u), occursin("more characters", u)
     @test n_u < 8400 && cut_u

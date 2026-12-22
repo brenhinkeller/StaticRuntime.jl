@@ -24,17 +24,21 @@ using Random
             @test isapprox(LA.static_nrm2(n, x, incx), BLAS.nrm2(n, x, incx); rtol = 100 * eps(real(T)))
             @test isapprox(LA.static_asum(n, x, incx), BLAS.asum(n, x, incx); rtol = 100 * eps(real(T)))
             y1, y2 = copy(y), copy(y)
-            LA.static_axpy!(n, T(0.7), x, incx, y1, incy); BLAS.axpy!(n, T(0.7), x, incx, y2, incy)
+            LA.static_axpy!(n, T(0.7), x, incx, y1, incy)
+            BLAS.axpy!(n, T(0.7), x, incx, y2, incy)
             @test near(y1, y2)
             x1, x2 = copy(x), copy(x)
-            LA.static_scal!(n, T(1.5), x1, incx); BLAS.scal!(n, T(1.5), x2, incx)
+            LA.static_scal!(n, T(1.5), x1, incx)
+            BLAS.scal!(n, T(1.5), x2, incx)
             @test near(x1, x2)
         end
         # the norm of what overflows or underflows if it is squared, and a scal by zero does not keep a NaN
         R = real(T)
         @test LA.static_nrm2(T[floatmax(R) / 2, floatmax(R) / 2]) ≈ floatmax(R) / 2 * sqrt(R(2)) rtol = 10 * eps(R)
         @test LA.static_nrm2(T[floatmin(R) * 4, floatmin(R) * 4]) ≈ floatmin(R) * 4 * sqrt(R(2)) rtol = 10 * eps(R)
-        v = T[NaN, 1]; LA.static_scal!(T(0), v); @test all(iszero, v)
+        v = T[NaN, 1]
+        LA.static_scal!(T(0), v)
+        @test all(iszero, v)
     end
 
     @testset "gemv: $T" for T in types
@@ -44,76 +48,94 @@ using Random
             x, y = rand(rng, T, xlen), rand(rng, T, ylen)
             beta == 0 && fill!(y, T(NaN) * 0 + 7) # (not read)
             y1, y2 = copy(y), copy(y)
-            LA.static_gemv!(trans, alpha, A, x, beta, y1); BLAS.gemv!(trans, alpha, A, x, beta, y2)
+            LA.static_gemv!(trans, alpha, A, x, beta, y1)
+            BLAS.gemv!(trans, alpha, A, x, beta, y2)
             @test near(y1, y2)
         end
         # strided: a row of a matrix, and a view of a matrix
         A = rand(rng, T, 20, 20); X = rand(rng, T, 20, 20); Y = rand(rng, T, 20, 20)
         y1, y2 = copy(Y), copy(Y)
-        LA.static_gemv!('N', T(1.5), view(A, 2:11, 3:14), view(X, 4, 1:12), T(0.5), view(y1, 1:10, 5)); BLAS.gemv!('N', T(1.5), view(A, 2:11, 3:14), view(X, 4, 1:12), T(0.5), view(y2, 1:10, 5))
+        LA.static_gemv!('N', T(1.5), view(A, 2:11, 3:14), view(X, 4, 1:12), T(0.5), view(y1, 1:10, 5))
+        BLAS.gemv!('N', T(1.5), view(A, 2:11, 3:14), view(X, 4, 1:12), T(0.5), view(y2, 1:10, 5))
         @test near(y1, y2)
     end
 
     @testset "gemm: $T" for T in types
         for m in (0, 1, 3, 8, 17, 50), n in (1, 6, 7, 40), k in (0, 1, 5, 33, 270), ta in ('N', 'T', 'C'), tb in ('N', 'T', 'C')
             (m * n * k > 40_000) && continue
-            A = rand(rng, T, ta == 'N' ? (m, k) : (k, m)); B = rand(rng, T, tb == 'N' ? (k, n) : (n, k))
+            A = rand(rng, T, ta == 'N' ? (m, k) : (k, m))
+            B = rand(rng, T, tb == 'N' ? (k, n) : (n, k))
             for (alpha, beta) in ((one(T), zero(T)), (T(0.5), T(2)))
                 C = rand(rng, T, m, n)
                 beta == 0 && fill!(C, T(7)) # (not read)
                 C1, C2 = copy(C), copy(C)
-                LA.static_gemm!(ta, tb, alpha, A, B, beta, C1); BLAS.gemm!(ta, tb, alpha, A, B, beta, C2)
+                LA.static_gemm!(ta, tb, alpha, A, B, beta, C1)
+                BLAS.gemm!(ta, tb, alpha, A, B, beta, C2)
                 @test near(C1, C2; tol = 1e4)
             end
         end
         # a product that needs the blocks of the kernel to be more than one in each direction, and a view
         A, B = rand(rng, T, 130, 300), rand(rng, T, 300, 70)
         C1, C2 = zeros(T, 130, 70), zeros(T, 130, 70)
-        LA.static_gemm!('N', 'N', one(T), A, B, zero(T), C1); BLAS.gemm!('N', 'N', one(T), A, B, zero(T), C2)
+        LA.static_gemm!('N', 'N', one(T), A, B, zero(T), C1)
+        BLAS.gemm!('N', 'N', one(T), A, B, zero(T), C2)
         @test near(C1, C2; tol = 1e4)
-        P = rand(rng, T, 40, 40); Q = rand(rng, T, 40, 40); S1 = rand(rng, T, 40, 40); S2 = copy(S1)
-        LA.static_gemm!('N', 'C', T(2), view(P, 3:20, 5:30), view(Q, 1:12, 7:32), T(1), view(S1, 2:19, 4:15)); BLAS.gemm!('N', 'C', T(2), view(P, 3:20, 5:30), view(Q, 1:12, 7:32), T(1), view(S2, 2:19, 4:15))
+        P = rand(rng, T, 40, 40)
+        Q = rand(rng, T, 40, 40)
+        S1 = rand(rng, T, 40, 40)
+        S2 = copy(S1)
+        LA.static_gemm!('N', 'C', T(2), view(P, 3:20, 5:30), view(Q, 1:12, 7:32), T(1), view(S1, 2:19, 4:15))
+        BLAS.gemm!('N', 'C', T(2), view(P, 3:20, 5:30), view(Q, 1:12, 7:32), T(1), view(S2, 2:19, 4:15))
         @test near(S1, S2; tol = 1e4)
     end
 
     @testset "rank-k updates, symmetric and triangular products: $T" for T in types
         for n in (1, 5, 40, 130), k in (1, 7, 60), uplo in ('U', 'L'), trans in ('N', 'T')
-            A = rand(rng, T, trans == 'N' ? (n, k) : (k, n)); C = rand(rng, T, n, n)
+            A = rand(rng, T, trans == 'N' ? (n, k) : (k, n))
+            C = rand(rng, T, n, n)
             C1, C2 = copy(C), copy(C)
-            LA.static_syrk!(uplo, trans, T(0.5), A, T(2), C1); BLAS.syrk!(uplo, trans, T(0.5), A, T(2), C2)
+            LA.static_syrk!(uplo, trans, T(0.5), A, T(2), C1)
+            BLAS.syrk!(uplo, trans, T(0.5), A, T(2), C2)
             @test near(C1, C2; tol = 1e4)
             if T <: Complex
                 R = real(T)
                 C1, C2 = copy(C), copy(C)
                 tc = trans == 'N' ? 'N' : 'C'
                 A = rand(rng, T, tc == 'N' ? (n, k) : (k, n))
-                LA.static_herk!(uplo, tc, R(0.5), A, R(2), C1); BLAS.herk!(uplo, tc, R(0.5), A, R(2), C2)
+                LA.static_herk!(uplo, tc, R(0.5), A, R(2), C1)
+                BLAS.herk!(uplo, tc, R(0.5), A, R(2), C2)
                 @test near(C1, C2; tol = 1e4)
             end
         end
         for side in ('L', 'R'), uplo in ('U', 'L')
             A = rand(rng, T, 12, 12); B = rand(rng, T, 12, 12); C = rand(rng, T, 12, 12)
             C1, C2 = copy(C), copy(C)
-            LA.static_symm!(side, uplo, T(0.5), A, B, T(2), C1); BLAS.symm!(side, uplo, T(0.5), A, B, T(2), C2)
+            LA.static_symm!(side, uplo, T(0.5), A, B, T(2), C1)
+            BLAS.symm!(side, uplo, T(0.5), A, B, T(2), C2)
             @test near(C1, C2; tol = 1e4)
             if T <: Complex
                 C1, C2 = copy(C), copy(C)
-                LA.static_hemm!(side, uplo, T(0.5), A, B, T(2), C1); BLAS.hemm!(side, uplo, T(0.5), A, B, T(2), C2)
+                LA.static_hemm!(side, uplo, T(0.5), A, B, T(2), C1)
+                BLAS.hemm!(side, uplo, T(0.5), A, B, T(2), C2)
                 @test near(C1, C2; tol = 1e4)
             end
             for transa in ('N', 'T', 'C'), diag in ('N', 'U')
                 B1, B2 = copy(B), copy(B)
-                LA.static_trmm!(side, uplo, transa, diag, T(0.5), A, B1); BLAS.trmm!(side, uplo, transa, diag, T(0.5), A, B2)
+                LA.static_trmm!(side, uplo, transa, diag, T(0.5), A, B1)
+                BLAS.trmm!(side, uplo, transa, diag, T(0.5), A, B2)
                 @test near(B1, B2; tol = 1e4)
             end
         end
-        x, y = rand(rng, T, 12), rand(rng, T, 12); A = rand(rng, T, 12, 12)
+        x, y = rand(rng, T, 12), rand(rng, T, 12)
+        A = rand(rng, T, 12, 12)
         y1, y2 = copy(y), copy(y)
-        LA.static_symv!('U', T(0.5), A, x, T(2), y1); BLAS.symv!('U', T(0.5), A, x, T(2), y2)
+        LA.static_symv!('U', T(0.5), A, x, T(2), y1)
+        BLAS.symv!('U', T(0.5), A, x, T(2), y2)
         @test near(y1, y2)
         if !(T <: Complex) # (`ger!` of BLAS is for real numbers: `geru!` and `gerc!` are the complex ones)
             A1, A2 = copy(A), copy(A)
-            LA.static_ger!(T(0.5), x, y, A1); BLAS.ger!(T(0.5), x, y, A2)
+            LA.static_ger!(T(0.5), x, y, A1)
+            BLAS.ger!(T(0.5), x, y, A2)
             @test near(A1, A2)
         end
     end
@@ -124,18 +146,24 @@ using Random
             A = rand(rng, T, n, n) + n * I # (well conditioned)
             B = side == 'L' ? rand(rng, T, n, nrhs) : rand(rng, T, nrhs, n)
             B1, B2 = copy(B), copy(B)
-            LA.static_trsm!(side, uplo, transa, diag, T(0.5), A, B1); BLAS.trsm!(side, uplo, transa, diag, T(0.5), A, B2)
+            LA.static_trsm!(side, uplo, transa, diag, T(0.5), A, B1)
+            BLAS.trsm!(side, uplo, transa, diag, T(0.5), A, B2)
             @test near(B1, B2; tol = 1e4)
         end
         for n in (1, 7, 100), uplo in ('U', 'L'), trans in ('N', 'T', 'C'), diag in ('N', 'U')
-            A = rand(rng, T, n, n) + n * I; x = rand(rng, T, n)
+            A = rand(rng, T, n, n) + n * I
+            x = rand(rng, T, n)
             x1, x2 = copy(x), copy(x)
-            LA.static_trsv!(uplo, trans, diag, A, x1); BLAS.trsv!(uplo, trans, diag, A, x2)
+            LA.static_trsv!(uplo, trans, diag, A, x1)
+            BLAS.trsv!(uplo, trans, diag, A, x2)
             @test near(x1, x2; tol = 1e4)
         end
         # a strided right-hand side
-        A = rand(rng, T, 9, 9) + 9I; Bs = rand(rng, T, 18); b1, b2 = copy(Bs), copy(Bs)
-        LA.static_trsv!('U', 'N', 'N', A, view(b1, 1:2:18)); BLAS.trsv!('U', 'N', 'N', A, view(b2, 1:2:18))
+        A = rand(rng, T, 9, 9) + 9I
+        Bs = rand(rng, T, 18)
+        b1, b2 = copy(Bs), copy(Bs)
+        LA.static_trsv!('U', 'N', 'N', A, view(b1, 1:2:18))
+        BLAS.trsv!('U', 'N', 'N', A, view(b2, 1:2:18))
         @test near(b1, b2; tol = 1e4)
     end
 
@@ -143,35 +171,47 @@ using Random
         for (m, n) in ((1, 1), (2, 2), (5, 3), (3, 5), (9, 9), (40, 40), (64, 100), (100, 64), (130, 130), (257, 257))
             A = rand(rng, T, m, n)
             F1, F2 = copy(A), copy(A)
-            _, ip1, i1 = LA.static_getrf!(F1); _, ip2, i2 = LAPACK.getrf!(F2)
+            _, ip1, i1 = LA.static_getrf!(F1)
+            _, ip2, i2 = LAPACK.getrf!(F2)
             @test i1 == i2 && ip1 == ip2 && near(F1, F2; tol = 1e5)
         end
         # singular
-        S = rand(rng, T, 6, 6); S[:, 3] .= 0
-        _, _, info = LA.static_getrf!(copy(S)); @test info == LAPACK.getrf!(copy(S))[3] == 3
+        S = rand(rng, T, 6, 6)
+        S[:, 3] .= 0
+        _, _, info = LA.static_getrf!(copy(S))
+        @test info == LAPACK.getrf!(copy(S))[3] == 3
         # solving, with the factors
         for n in (1, 4, 50, 150), nrhs in (1, 3), trans in ('N', 'T', 'C')
-            A = rand(rng, T, n, n) + n * I; B = rand(rng, T, n, nrhs)
+            A = rand(rng, T, n, n) + n * I
+            B = rand(rng, T, n, nrhs)
             F, ipiv, _ = LA.static_getrf!(copy(A))
-            X1 = copy(B); LA.static_getrs!(trans, F, ipiv, X1)
+            X1 = copy(B)
+            LA.static_getrs!(trans, F, ipiv, X1)
             @test near(X1, trans == 'N' ? A \ B : trans == 'T' ? transpose(A) \ B : A' \ B; tol = 1e5)
         end
         for n in (1, 3, 40, 150)
-            A = rand(rng, T, n, n) + n * I; F, ipiv, _ = LA.static_getrf!(copy(A)); Ainv = copy(F)
+            A = rand(rng, T, n, n) + n * I
+            F, ipiv, _ = LA.static_getrf!(copy(A))
+            Ainv = copy(F)
             LA.static_getri!(Ainv, ipiv)
             @test near(Ainv * A, Matrix{T}(I, n, n); tol = 1e5)
         end
         for n in (1, 2, 5, 24, 25, 60, 150), uplo in ('U', 'L')
-            B = rand(rng, T, n, n); A = B * B' + n * I
+            B = rand(rng, T, n, n)
+            A = B * B' + n * I
             C1, C2 = copy(A), copy(A)
-            _, i1 = LA.static_potrf!(uplo, C1); _, i2 = LAPACK.potrf!(uplo, C2)
+            _, i1 = LA.static_potrf!(uplo, C1)
+            _, i2 = LAPACK.potrf!(uplo, C2)
             tri(M) = uplo == 'U' ? triu(M) : tril(M)
             @test i1 == i2 == 0 && near(tri(C1), tri(C2); tol = 1e5)
-            rhs = rand(rng, T, n, 2); X = copy(rhs); LA.static_potrs!(uplo, C1, X)
+            rhs = rand(rng, T, n, 2)
+            X = copy(rhs)
+            LA.static_potrs!(uplo, C1, X)
             @test near(A * X, rhs; tol = 1e5)
         end
         # not positive definite
-        N = Matrix{T}(I, 40, 40); N[30, 30] = -1
+        N = Matrix{T}(I, 40, 40)
+        N[30, 30] = -1
         @test LA.static_potrf!('L', copy(N))[2] == LAPACK.potrf!('L', copy(N))[2] == 30
     end
 
@@ -183,33 +223,46 @@ using Random
         for n in (0, 1, 2, 3, 4, 5, 8, 17, 40, 100), uplo in ('U', 'L'), make in (n -> symmetric(rand(rng, T, n, n)), zerodiag, n -> symmetric(rand(rng, T, n, n)) + 3I)
             A = make(n)
             F1, F2 = copy(A), copy(A)
-            _, ip1, i1 = LA.static_sytrf!(uplo, F1); _, ip2, i2 = LAPACK.sytrf!(uplo, F2)
+            _, ip1, i1 = LA.static_sytrf!(uplo, F1)
+            _, ip2, i2 = LAPACK.sytrf!(uplo, F2)
             @test i1 == i2 && ip1 == ip2 && near(tri(F1, uplo), tri(F2, uplo); tol = 1e5)
             (n == 0 || i1 != 0) && continue # (a matrix that is singular, such as the 1 by 1 matrix of a zero diagonal, is solved with below)
             # solving with the factors, and the inverse
             B = rand(rng, T, n, 2)
             X1, X2 = copy(B), copy(B)
-            LA.static_sytrs!(uplo, F1, ip1, X1); LAPACK.sytrs!(uplo, F2, ip2, X2)
+            LA.static_sytrs!(uplo, F1, ip1, X1)
+            LAPACK.sytrs!(uplo, F2, ip2, X2)
             @test near(X1, X2; tol = 1e5) && near(A * X1, B; tol = 1e6)
             v1, v2 = copy(B[:, 1]), copy(B[:, 1])
-            LA.static_sytrs!(uplo, F1, ip1, v1); LAPACK.sytrs!(uplo, F2, ip2, v2)
+            LA.static_sytrs!(uplo, F1, ip1, v1)
+            LAPACK.sytrs!(uplo, F2, ip2, v2)
             @test near(v1, v2; tol = 1e5)
             I1, I2 = copy(F1), copy(F2)
-            LA.static_sytri!(uplo, I1, ip1); LAPACK.sytri!(uplo, I2, ip2)
+            LA.static_sytri!(uplo, I1, ip1)
+            LAPACK.sytri!(uplo, I2, ip2)
             @test near(tri(I1, uplo), tri(I2, uplo); tol = 1e6)
         end
         # the triangle that is not stored is not changed
-        A = symmetric(rand(rng, T, 6, 6)); F = copy(A); LA.static_sytrf!('U', F); @test tril(F, -1) == tril(A, -1)
-        F = copy(A); LA.static_sytrf!('L', F); @test triu(F, 1) == triu(A, 1)
+        A = symmetric(rand(rng, T, 6, 6))
+        F = copy(A)
+        LA.static_sytrf!('U', F)
+        @test tril(F, -1) == tril(A, -1)
+        F = copy(A)
+        LA.static_sytrf!('L', F)
+        @test triu(F, 1) == triu(A, 1)
         # singular: a column of zeros, as `info` says (and a zero block of `D` is not inverted)
-        S = symmetric(rand(rng, T, 6, 6)); S[:, 3] .= 0; S[3, :] .= 0
+        S = symmetric(rand(rng, T, 6, 6))
+        S[:, 3] .= 0
+        S[3, :] .= 0
         for uplo in ('U', 'L')
-            _, ip1, i1 = LA.static_sytrf!(uplo, copy(S)); _, _, i2 = LAPACK.sytrf!(uplo, copy(S))
+            _, ip1, i1 = LA.static_sytrf!(uplo, copy(S))
+            _, _, i2 = LAPACK.sytrf!(uplo, copy(S))
             @test i1 == i2 > 0
             @test_throws LAPACKException LA.static_sytri!(uplo, LA.static_sytrf!(uplo, copy(S))[1], ip1)
         end
         # what `\`, `inv` and `bunchkaufman` of a symmetric matrix that is not positive definite give
-        A = symmetric(rand(rng, T, 12, 12)); b = rand(rng, T, 12)
+        A = symmetric(rand(rng, T, 12, 12))
+        b = rand(rng, T, 12)
         @test near(Symmetric(A) \ b, A \ b; tol = 1e6)
         @test near(inv(Symmetric(A)), inv(A); tol = 1e6)
     end
@@ -230,7 +283,7 @@ using Random
             if n >= 3
                 w2, V2 = LA.static_syevr!('V', 'I', uplo, copy(A), 0.0, 0.0, 2, n - 1, -1.0)
                 @test isapprox(w2, ref[2:n-1]; atol = tol * scale) && size(V2) == (n, n - 2)
-                w3, _ = LA.static_syevr!('N', 'V', uplo, copy(A), R((ref[1] + ref[2]) / 2), R((ref[n-1] + ref[n]) / 2), 0, 0, -1.0)
+                w3, _ = LA.static_syevr!('N', 'V', uplo, copy(A), R((ref[1] + ref[2]) / 2), R((ref[n - 1] + ref[n]) / 2), 0, 0, -1.0)
                 @test length(w3) == n - 2
             end
             F = copy(A)
@@ -382,8 +435,8 @@ using Random
         eltype(V) <: Complex && return V
         C = complex(float.(V))
         for j in findall(x -> imag(x) > 0, w)
-            C[:, j] = complex.(V[:, j], V[:, j+1])
-            C[:, j+1] = conj.(C[:, j])
+            C[:, j] = complex.(V[:, j], V[:, j + 1])
+            C[:, j + 1] = conj.(C[:, j])
         end
         return C
     end
@@ -549,7 +602,7 @@ using Random
                         # (the factor, as far as the rank: what it is of the matrix is checked, not the library's rounding)
                         keep = min(known, r1, r2)
                         L = uplo == 'U' ? triu(A1)' : tril(A1)
-                        @test norm((L*L')[1:keep, 1:keep] - A[p1, p1][1:keep, 1:keep]) <= 1e3 * eps(R) * max(1, norm(A))
+                        @test norm((L * L')[1:keep, 1:keep] - A[p1, p1][1:keep, 1:keep]) <= 1e3 * eps(R) * max(1, norm(A))
                     end
                 end
             end

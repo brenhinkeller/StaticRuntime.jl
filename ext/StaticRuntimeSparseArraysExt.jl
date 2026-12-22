@@ -17,7 +17,7 @@ const Common = Base.RefValue{CHOLMOD.cholmod_common}
 
 # the settings of CHOLMOD for the index type `T`, made when first asked for
 mutable struct CommonCache{T}
-    common::Union{Nothing,Common}
+    common::Union{Nothing, Common}
 end
 CommonCache{T}() where {T} = CommonCache{T}(nothing)
 
@@ -52,7 +52,7 @@ const InitSuiteSparse = typeof(LibSuiteSparse.init_suitesparse.initializer)
     return nothing
 end
 
-@override function CHOLMOD.getcommon(::Type{T}) where {T<:Union{Int32,Int64}}
+@override function CHOLMOD.getcommon(::Type{T}) where {T<:Union{Int32, Int64}}
     LibSuiteSparse.init_suitesparse()
     cache = common_cache(T)
     common = cache.common
@@ -74,7 +74,7 @@ end
 
 # `eltype(A) <: Union{Integer, Complex{<:Integer}}` makes the type that is the `Union` when the program runs (a
 # `Complex{T} where T<:Integer` has a type variable in it)
-Base.@assume_effects :foldable integer_eltype(::Type{T}) where {T} = T <: Union{Integer,Complex{<:Integer}}
+Base.@assume_effects :foldable integer_eltype(::Type{T}) where {T} = T <: Union{Integer, Complex{<:Integer}}
 @override SparseArrays._hermitian_solve(A::SparseArrays.AbstractSparseMatrixCSC) = !integer_eltype(eltype(A)) && ishermitian(A)
 
 # A matrix of numbers written out (`[1.0 2.0; 3.0 4.0]`, which is `hvcat` of the rows and the numbers) is, with SparseArrays loaded, a call

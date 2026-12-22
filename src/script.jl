@@ -46,14 +46,14 @@ mutable struct ScriptLowering
     evaluate::Symbol
     statements::Vector{Any}              # what is left for the program: `(:run, expr)` and `(:init, name, value)`
     definitions::Vector{Any}             # the definitions of functions, macros and types, for what they mention
-    known::Dict{Symbol,Any}              # the variables that were worked out when compiling, and their values
+    known::Dict{Symbol, Any}              # the variables that were worked out when compiling, and their values
     pure_types::Set{Symbol}              # the types that the script defines that have no constructors of their own
     prefix_open::Bool                    # everything that came before can be worked out when compiling
     main_marker::Bool                    # the script has `@main`
     included::Vector{String}             # the files that were included (to stop an include that includes itself)
 end
 
-ScriptLowering(mod::Module, evaluate::Symbol) = ScriptLowering(mod, evaluate, Any[], Any[], Dict{Symbol,Any}(), Set{Symbol}(), true, false, String[])
+ScriptLowering(mod::Module, evaluate::Symbol) = ScriptLowering(mod, evaluate, Any[], Any[], Dict{Symbol, Any}(), Set{Symbol}(), true, false, String[])
 
 # whether `ex` has a call of the macro `name` in it
 function contains_macro(ex, name::Symbol)
@@ -87,7 +87,7 @@ function is_function_head(lhs)
 end
 
 is_definition(ex) = ex isa Expr && (ex.head in (:using, :import, :export, :public, :struct, :abstract, :primitive, :macro, :module, :function, :const, :meta, :latestworld) ||
-                                      (ex.head === :(=) && is_function_head(ex.args[1])))
+                                    (ex.head === :(=) && is_function_head(ex.args[1])))
 
 # the names that a signature gives to the arguments of the function
 function parameter_names!(set::Set{Symbol}, p)
@@ -281,8 +281,8 @@ end
 # whether `ex` is made of literals, the variables that are worked out already, constants and what has no effects of Base
 function script_pure(L::ScriptLowering, ex, bound::Set{Symbol} = Set{Symbol}())
     ex isa LineNumberNode && return true
-    ex isa Union{Number,AbstractString,Char,Nothing,Bool} && return true
-    ex isa QuoteNode && return ex.value isa Union{Symbol,Number,AbstractString,Char,Bool}
+    ex isa Union{Number, AbstractString, Char, Nothing, Bool} && return true
+    ex isa QuoteNode && return ex.value isa Union{Symbol, Number, AbstractString, Char, Bool}
     ex isa Symbol && return ex in bound || haskey(L.known, ex) || script_constant(L.mod, ex) || (ex in SCRIPT_PURE_FUNCTIONS && script_pure_callee(L, ex, bound))
     ex isa Expr || return false
     h = ex.head

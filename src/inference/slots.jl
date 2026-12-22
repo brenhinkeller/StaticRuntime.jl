@@ -148,12 +148,12 @@ function is_caught_exception(c::Compilation, arginfo::CC.ArgInfo, i::Int, @nospe
     fargs = arginfo.fargs
     (fargs === nothing || i > length(fargs)) && return false
     x = fargs[i]
-    x isa Union{Core.SSAValue,Core.SlotNumber} || return false
+    x isa Union{Core.SSAValue, Core.SlotNumber} || return false
     stmts = sv.src.code
     # (the statements that are `the_exception`, and the slots that only it is assigned to, once for each method)
     holders = get!(c.slots.caught_vars, stmts) do
         ssa = Set{Int}()
-        slots = Dict{Int,Bool}()
+        slots = Dict{Int, Bool}()
         for (pc, st) in enumerate(stmts)
             is_the_exception(st) && push!(ssa, pc)
         end
@@ -185,7 +185,7 @@ function universe_extras(c::Compilation, @nospecialize(T))
 end
 
 # the type of an operand of a statement that is not a statement (a constant)
-operand_type_of_constant(@nospecialize(x)) = x isa QuoteNode ? typeof(x.value) : x isa Union{GlobalRef,Core.SSAValue,Core.SlotNumber,Core.Argument,Core.BindingPartition,Expr} ? Any : typeof(x)
+operand_type_of_constant(@nospecialize(x)) = x isa QuoteNode ? typeof(x.value) : x isa Union{GlobalRef, Core.SSAValue, Core.SlotNumber, Core.Argument, Core.BindingPartition, Expr} ? Any : typeof(x)
 
 # the types that the statements of a method have (those of the optimized code of it, or of the code before it was
 # optimized), and its arguments
@@ -247,7 +247,7 @@ tuple_depth(@nospecialize(t)) = t isa DataType && t <: Tuple ? 1 + maximum((p is
 # type object, which is a `DataType`, a `UnionAll` or a `Union` (a type that is not concrete otherwise)
 function stored_type(@nospecialize(T))
     T isa Union && return Union{(stored_type(t) for t in Base.uniontypes(T))...}
-    return !isconcretetype(T) && T <: Type ? Union{DataType,UnionAll,Union} : T
+    return !isconcretetype(T) && T <: Type ? Union{DataType, UnionAll, Union} : T
 end
 
 # What is stored in a slot that does not hold types, as the slot has it. In a field (`TC.c` of the type `Any`) a type that is known is kept as that type (`Core.TypeEgal{X}`, as for a slot of
@@ -269,7 +269,7 @@ degrade_type_values(@nospecialize(U)) = Union{(exact_type_value(m) ? typeof(type
 holds_known_types(s::SlotState, k::SlotKey, @nospecialize(U)) =
     get!(() -> type_value_declared(k[1] === :elem ? k[2] : fieldtype(k[2], k[3])), s.holds_types, k) || (k[1] === :field && mentions_type_value(U))
 
-function note_slot_store!(c::Compilation, key::SlotKey, @nospecialize(T); param::Bool = false, arg::Union{Nothing,Int} = nothing)
+function note_slot_store!(c::Compilation, key::SlotKey, @nospecialize(T); param::Bool = false, arg::Union{Nothing, Int} = nothing)
     s, settings = c.slots, c.settings
     if get!(() -> type_value_declared(key[1] === :elem ? key[2] : fieldtype(key[2], key[3])), s.holds_types, key)
         T = stored_in_type_slot(T)
@@ -291,7 +291,10 @@ function note_slot_store!(c::Compilation, key::SlotKey, @nospecialize(T); param:
         push!(s.facts_sink, (key, T))
         return
     end
-    isempty(settings.blind) || (T = Union{(t for t in Base.uniontypes(T) if !(string(t) in settings.blind))...}; T === Union{} && return)
+    if !isempty(settings.blind)
+        T = Union{(t for t in Base.uniontypes(T) if !(string(t) in settings.blind))...}
+        T === Union{} && return
+    end
     haskey(s.seen, key) || (s.seen[key] = Union{})
     if !closed_type(T)
         push!(s.seen_unknown, key)
@@ -343,7 +346,7 @@ end
 # with types gives reads those, and all the types that all slots store are many. (Types of the type system, which Base
 # keeps in `Vector{Any}`s while it works with types, are not values of programs.)
 const REFLECTION_TYPES = (TypeVar, Core.TypeofVararg, Core.TypeName, Module, Method, Core.MethodInstance, Core.CodeInstance, Core.SimpleVector,
-                              Core.GlobalRef, Core.Binding, Core.BindingPartition,)
+                          Core.GlobalRef, Core.Binding, Core.BindingPartition,)
 function note_stored_type!(c::Compilation, key::SlotKey, @nospecialize(T))
     c.settings.universe || return
     (T isa DataType && isconcretetype(T) && !(T <: Function) && !(T <: Type)) || return
@@ -444,22 +447,29 @@ function learn_statement!(c::Compilation, call::Expr, called, optype; precise::B
     # (`precise` is whether the types of the operands are those that inference had: the types of the statements of the
     # optimized code are not, for a tuple that has types in it, which the facts that were kept from before the optimizer
     # are: see `record_slot_facts!`)
-    store!(key, operand) = (s.store_operand = operand; a = argof(operand); note_slot_store!(c, key, optype(operand); param = a !== nothing || !precise, arg = a))
+    function store!(key, operand)
+        s.store_operand = operand
+        a = argof(operand)
+        note_slot_store!(c, key, optype(operand); param = a !== nothing || !precise, arg = a)
+    end
     # `x.name = v` as a call of `setproperty!` (not inlined, or before inlining): a store of `v` in the field `name`. (The
     # method itself, which sets the field that its argument names, is not looked at: its stores are known from its calls.)
     if (call.head === :call && length(call.args) == 4 && called(call.args[1]) === Base.setproperty!) ||
        (call.head === :invoke && length(call.args) == 5 && called(call.args[2]) === Base.setproperty!)
         o = call.head === :call ? 2 : 3
-        name = const_field_name(call.args[o+1])
+        name = const_field_name(call.args[o + 1])
         S = optype(call.args[o])
         note_written!(c, CC.widenconst(S), name) # (see objects.jl)
         if name === nothing
-            S isa DataType && isconcretetype(S) && isstructtype(S) &&
-                for i in 1:fieldcount(S); needs_slot_type(fieldtype(S, i)) && note_slot_store!(c, (:field, S, fieldname(S, i)), Any); end
+            if S isa DataType && isconcretetype(S) && isstructtype(S)
+                for i in 1:fieldcount(S)
+                    needs_slot_type(fieldtype(S, i)) && note_slot_store!(c, (:field, S, fieldname(S, i)), Any)
+                end
+            end
         else
             key = field_slot_key(S, name)
-            key === nothing || store!(key, call.args[o+2])
-            v = call.args[o+2]
+            key === nothing || store!(key, call.args[o + 2])
+            v = call.args[o + 2]
             note_object_store!(c, CC.widenconst(S), name, lattice(call.args[o]), pathof(call.args[o]), argof(v), optype(v))
         end
         return
@@ -509,11 +519,18 @@ function learn_statement!(c::Compilation, call::Expr, called, optype; precise::B
             T = stored ? optype(operand) : Any
             if name === nothing
                 # (a field that is not known when compiling: any of the fields that hold an unknown type may be it)
-                S isa DataType && isconcretetype(S) && isstructtype(S) &&
-                    for i in 1:fieldcount(S); needs_slot_type(fieldtype(S, i)) && note_slot_store!(c, (:field, S, fieldname(S, i)), Any); end
+                if S isa DataType && isconcretetype(S) && isstructtype(S)
+                    for i in 1:fieldcount(S)
+                        needs_slot_type(fieldtype(S, i)) && note_slot_store!(c, (:field, S, fieldname(S, i)), Any)
+                    end
+                end
             else
                 key = field_slot_key(S, name)
-                key === nothing || (s.store_operand = operand; a = stored ? argof(operand) : nothing; note_slot_store!(c, key, T; param = a !== nothing || !precise, arg = a))
+                if !(key === nothing)
+                    s.store_operand = operand
+                    a = stored ? argof(operand) : nothing
+                    note_slot_store!(c, key, T; param = a !== nothing || !precise, arg = a)
+                end
                 note_object_store!(c, CC.widenconst(S), name, lattice(call.args[2]), pathof(call.args[2]), stored ? argof(operand) : nothing, T)
             end
         elseif f isa Core.IntrinsicFunction && nameof(f) in (:pointerset, :atomic_pointerset, :atomic_pointerswap, :atomic_pointermodify, :atomic_pointerreplace)
@@ -574,7 +591,7 @@ end
 # constants of a call is not cached; what it stores is part of what the method stores for any arguments.)
 struct SlotFactsResult
     key::Int                                  # the key of the cache that this was found for (`inference_key`)
-    facts::Vector{Tuple{SlotKey,Any}}         # the stores as (slot, type), the types that the code makes, and what it refers to that is not known
+    facts::Vector{Tuple{SlotKey, Any}}         # the stores as (slot, type), the types that the code makes, and what it refers to that is not known
     dispatch_used::Bool                       # whether the code of the method made a call over the registered types
 end
 
@@ -588,7 +605,7 @@ end
 function record_slot_facts!(c::Compilation, ir::CC.IRCode, mi::Core.MethodInstance)
     generic_setproperty(mi) && return
     s = c.slots
-    facts = Tuple{SlotKey,Any}[]
+    facts = Tuple{SlotKey, Any}[]
     s.facts_sink = facts
     s.fact_mi = mi
     try
@@ -697,7 +714,7 @@ end
 function resolve_argument_stores!(c::Compilation)
     s = c.slots
     isempty(s.argstores) && return
-    stores = Dict{Any,Set{Any}}(k => copy(v) for (k, v) in s.argstores)
+    stores = Dict{Any, Set{Any}}(k => copy(v) for (k, v) in s.argstores)
     changed = true
     while changed
         changed = false
@@ -771,7 +788,7 @@ scan_leaf(@nospecialize(x)) = x isa Core.GlobalRef || x isa Core.Binding || x is
 # the facts about the slots, and the universe, that are in `x0` and in what it refers to: `(slot, type of what is
 # stored)`, `((:universe, type, nothing), Any)` and `((:truncated, nothing, nothing), Any)`, each once (whether objects
 # of the type `T` hold listeners: asked once for each type in a compilation, and kept with it)
-function holds_listeners(holders::IdDict{Any,Bool}, @nospecialize(T))
+function holds_listeners(holders::IdDict{Any, Bool}, @nospecialize(T))
     h = get(holders, T, nothing)
     h === nothing || return h
     return holders[T] = Base.invokelatest(listener_holder, T)::Bool
@@ -780,8 +797,8 @@ end
 # whether `x` is the compiler's own state, which a program does not have: a `Compilation`, and the registry that it takes a copy of
 compiler_state(@nospecialize(x)) = x isa Compilation || x isa Registry || x isa Registered
 
-function scan_facts(@nospecialize(x0), holders::IdDict{Any,Bool} = IdDict{Any,Bool}())
-    facts = Set{Tuple{SlotKey,Any}}()
+function scan_facts(@nospecialize(x0), holders::IdDict{Any, Bool} = IdDict{Any, Bool}())
+    facts = Set{Tuple{SlotKey, Any}}()
     seen = Base.IdSet{Any}()
     stack = Any[x0]
     budget = SCAN_BUDGET
@@ -877,7 +894,7 @@ end
 
 # (the operands of the statements of a method that are what Julia's own types make up: they are not what slots hold, and are not types of the universe
 # either (that has the types that are not Julia's): looked at only after the common ones that are never constants)
-const PLAIN_CONSTANTS = Union{Bool,Int8,Int16,Int32,Int64,Int128,UInt8,UInt16,UInt32,UInt64,UInt128,Float16,Float32,Float64,Symbol,String,Char,Core.SSAValue,Core.Argument,Expr,Nothing}
+const PLAIN_CONSTANTS = Union{Bool, Int8, Int16, Int32, Int64, Int128, UInt8, UInt16, UInt32, UInt64, UInt128, Float16, Float32, Float64, Symbol, String, Char, Core.SSAValue, Core.Argument, Expr, Nothing}
 
 @inline function note_operand!(c::Compilation, a)
     a isa PLAIN_CONSTANTS && return
@@ -910,7 +927,7 @@ function note_slots_in_constants!(c::Compilation, code)
             for i in eachindex(vals)
                 isassigned(vals, i) && note_operand!(c, vals[i])
             end
-        elseif st isa Union{Core.GotoNode,Core.GotoIfNot,Core.EnterNode,Core.SlotNumber,Core.NewvarNode,LineNumberNode,Core.SSAValue,Core.Argument,Nothing}
+        elseif st isa Union{Core.GotoNode, Core.GotoIfNot, Core.EnterNode, Core.SlotNumber, Core.NewvarNode, LineNumberNode, Core.SSAValue, Core.Argument, Nothing}
             continue
         else
             note_operand!(c, st) # (a statement that is a constant itself: a global, a `QuoteNode`, an object)
@@ -956,7 +973,8 @@ function analyze_slots!(c::Compilation, interp, root)
         @debug "A constant exceeded the scan budget; slots disabled" _id = :static_slots_truncated
         trace_on() && trace("A constant exceeded the scan budget (more than ", SCAN_BUDGET, " objects); slots disabled")
         had_types = !isempty(s.types)
-        empty!(s.types); s.type_slots = false
+        empty!(s.types)
+        s.type_slots = false
         s.mode = :off
         had_types && throw(SlotsChanged())
         return
@@ -964,7 +982,10 @@ function analyze_slots!(c::Compilation, interp, root)
     if !isempty(s.raw_store_types)
         for k in union(collect(keys(s.seen)), collect(keys(s.types)))
             declared = k[1] === :elem ? k[2] : fieldtype(k[2], k[3])
-            declared in s.raw_store_types && (push!(s.seen_unknown, k); haskey(s.unknown_reason, k) || (s.unknown_reason[k] = string("a store through a pointer writes the declared type `", declared, "`")))
+            if declared in s.raw_store_types
+                push!(s.seen_unknown, k)
+                haskey(s.unknown_reason, k) || (s.unknown_reason[k] = string("a store through a pointer writes the declared type `", declared, "`"))
+            end
         end
     end
     s.mode === :observe && return
@@ -999,7 +1020,8 @@ function analyze_slots!(c::Compilation, interp, root)
     s.passes += 1
     if s.passes > SLOT_PASS_LIMIT
         # (it does not settle: the compilation is made as if there were no slots)
-        empty!(s.types); s.type_slots = false
+        empty!(s.types)
+        s.type_slots = false
         s.mode = :off
     end
     throw(SlotsChanged())
@@ -1019,7 +1041,10 @@ function context_text(ctx)
 end
 
 # (for `STATIC_RUNTIME_SLOTS_WHY`: the first reason that a slot was given up is the one that is kept)
-note_open_reason!(s::SlotState, key::SlotKey, text::AbstractString) = (haskey(s.open_reason, key) || (s.open_reason[key] = String(text)); nothing)
+function note_open_reason!(s::SlotState, key::SlotKey, text::AbstractString)
+    haskey(s.open_reason, key) || (s.open_reason[key] = String(text))
+    nothing
+end
 
 # why a slot has something of an unknown type in it in this pass: the reason that was noted, or the first store of a type that is not known
 function unknown_reason_text(s::SlotState, key::SlotKey)
@@ -1033,10 +1058,12 @@ end
 function report_why(c::Compilation)
     s = c.slots
     if !isempty(s.unknown_census)
-        by = Dict{SlotKey,Vector{Int}}() # (slot) => [stores of a type that is not known, of which a parameter of the method]
-        example = Dict{SlotKey,String}()
+        by = Dict{SlotKey, Vector{Int}}() # (slot) => [stores of a type that is not known, of which a parameter of the method]
+        example = Dict{SlotKey, String}()
         for (k, param, ctx) in s.unknown_census
-            e = get!(by, k, [0, 0]); e[1] += 1; e[2] += param
+            e = get!(by, k, [0, 0])
+            e[1] += 1
+            e[2] += param
             haskey(example, k) || (example[k] = ctx)
         end
         println(stderr, "== unknown stores found while looking at the code (all methods): ", length(s.unknown_census), ", of which the value is a parameter of the method: ", count(e -> e[2], s.unknown_census))
@@ -1137,7 +1164,7 @@ end
 
 # What was found, as lines to read: the slot, and the types (or that they are not known). Of the last compilation,
 # unless one is given.
-function slots_report(io::IO = stdout, c::Union{Nothing,Compilation} = LAST_COMPILATION[])
+function slots_report(io::IO = stdout, c::Union{Nothing, Compilation} = LAST_COMPILATION[])
     c === nothing && return
     for (key, T) in sort!(collect(c.slots.seen); by = p -> string(p[1]))
         what = key[1] === :elem ? string("elements of Memory{", key[2], "}") : string(key[2], ".", key[3])

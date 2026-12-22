@@ -45,7 +45,7 @@ end
     function round_of(rng; n = 1500, nroots = 25)
         Heap.configure(typemax(UInt) >> 1, 0) # (it doesn't collect by itself while the graph is made)
         nodes = [make_node(rng, UInt(id), rand(rng) < 0.3 ? Heap.ATOMIC : Heap.NORMAL) for id in 1:n]
-        slots = [Dict{Int,Int}() for _ in 1:n] # (what a slot holds is the last edge stored in it)
+        slots = [Dict{Int, Int}() for _ in 1:n] # (what a slot holds is the last edge stored in it)
         for (i, node) in enumerate(nodes)
             node.atomic && continue
             nw = node.size ÷ 8
@@ -86,7 +86,9 @@ end
             unsafe_store!(Ptr{UInt}(p), 0xBAD0BAD0BAD0BAD0, 1); unsafe_store!(Ptr{UInt}(p), 0xBAD0BAD0BAD0BAD0, 2)
         end
         lost = count(i -> seen[i] && unsafe_load(Ptr{UInt}(nodes[i].ptr), 1) != (0xC0DE000000000000 | nodes[i].id), 1:n)
-        Libc.free(xr); Heap.sset(Heap.S_XROOTS, UInt(0)); Heap.sset(Heap.S_XROOTS_N, UInt(0))
+        Libc.free(xr)
+        Heap.sset(Heap.S_XROOTS, UInt(0))
+        Heap.sset(Heap.S_XROOTS_N, UInt(0))
         return live, expected, lost, count(seen)
     end
     rng = MersenneTwister(2024)
@@ -155,7 +157,7 @@ end
 const HEAP_KEEP = Any[]
 const HEAP_REF = Ref{Any}(nothing)
 const HEAP_SINK = Ref{Vector{Int}}(Int[]) # (where the vectors of `bounded` go: an object that is stored in a global can not be removed by the optimizer, as one that nothing reads can)
-mutable struct HeapNode; v::Int; next::Union{HeapNode,Nothing}; end
+mutable struct HeapNode; v::Int; next::Union{HeapNode, Nothing}; end
 @noinline heap_message(i) = string("e", i)
 
 @testset "Heap: programs with the collector" begin
@@ -166,7 +168,7 @@ mutable struct HeapNode; v::Int; next::Union{HeapNode,Nothing}; end
         @test static_result(many; gc) == many()
         large() = (a = zeros(Int, 300_000); a[1] = 3; a[end] = 4; sum(a) + length(a))
         @test static_result(large; gc) == large()
-        grow() = (v = Int[]; for i in 1:2000; push!(v, i); end; d = Dict{Int,String}(); for i in 1:200; d[i] = string(i); end;
+        grow() = (v = Int[]; for i in 1:2000; push!(v, i); end; d = Dict{Int, String}(); for i in 1:200; d[i] = string(i); end;
                   sum(v) + sum(length, values(d)))
         @test static_result(grow; gc) == grow()
         strings() = (s = ""; for i in 1:60; s = string(s, i); end; length(s) + sum(length(string(i, "x")) for i in 1:200))
@@ -278,7 +280,7 @@ end
             push!(v, i)
             total += sum(v)
             total += length(string(i, "x", 1.5, :sym, 'c'))
-            d = Dict{Int,String}()
+            d = Dict{Int, String}()
             d[i] = string(i)
             d[-i] = "negative"
             total += length(d[i]) + length(d[-i])

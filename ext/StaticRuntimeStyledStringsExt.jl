@@ -110,10 +110,10 @@ end
         aheight = a.height
         bheight = b.height
         abheight = if isnothing(bheight) aheight
-        elseif isnothing(aheight) bheight
-        elseif bheight isa Int bheight
-        elseif aheight isa Int round(Int, aheight * bheight)
-        else aheight * bheight end
+            elseif isnothing(aheight) bheight
+            elseif bheight isa Int bheight
+            elseif aheight isa Int round(Int, aheight * bheight)
+            else aheight * bheight end
         Face(if isnothing(b.font)          a.font          else b.font          end,
              abheight,
              if isnothing(b.weight)        a.weight        else b.weight        end,
@@ -183,10 +183,10 @@ end
 # `==` of the underlines, which can be a tuple of the type `Tuple{<:Union{Nothing,SimpleColor},Symbol}` (not a concrete
 # type: what is compared is looked up when the program runs)
 function same_underline(a, b)
-    if a isa Tuple{Nothing,Symbol}
-        return b isa Tuple{Nothing,Symbol} && a[2] === b[2]
-    elseif a isa Tuple{SimpleColor,Symbol}
-        return b isa Tuple{SimpleColor,Symbol} && a[1] == b[1] && a[2] === b[2]
+    if a isa Tuple{Nothing, Symbol}
+        return b isa Tuple{Nothing, Symbol} && a[2] === b[2]
+    elseif a isa Tuple{SimpleColor, Symbol}
+        return b isa Tuple{SimpleColor, Symbol} && a[1] == b[1] && a[2] === b[2]
     elseif b isa Tuple
         return false
     end

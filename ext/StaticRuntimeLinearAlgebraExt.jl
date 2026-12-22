@@ -521,7 +521,9 @@ function trsv_loop!(uplo::AbstractChar, trans::AbstractChar, diag::AbstractChar,
     return nothing
 end
 function static_trsv!(uplo::AbstractChar, trans::AbstractChar, diag::AbstractChar, A::AbstractMatrix, x::AbstractVector)
-    chkuplo(uplo); chktrans(trans); chkdiag(diag)
+    chkuplo(uplo)
+    chktrans(trans)
+    chkdiag(diag)
     chkstride1(A)
     n = checksquare(A)
     check_size("the length of x", length(x), n)
@@ -556,7 +558,9 @@ static_her!(uplo::AbstractChar, alpha::Real, x::AbstractVector, A::AbstractMatri
 
 # `b = op(A) * b` for the triangle `uplo` of `A` (`trmv!`)
 function static_trmv!(uplo::AbstractChar, trans::AbstractChar, diag::AbstractChar, A::AbstractMatrix, b::AbstractVector)
-    chkuplo(uplo); chktrans(trans); chkdiag(diag)
+    chkuplo(uplo)
+    chktrans(trans)
+    chkdiag(diag)
     n = checksquare(A)
     length(b) == n || throw(DimensionMismatch("A has size ($n,$n), but b has length $(length(b))"))
     T = eltype(b)
@@ -766,7 +770,8 @@ function rank_k_ptr!(uplo::AbstractChar, trans::AbstractChar, hermitian::Bool, a
     return nothing
 end
 function rank_k!(uplo::AbstractChar, trans::AbstractChar, hermitian::Bool, alpha, A::AbstractVecOrMat{T}, beta, C::AbstractMatrix{T}) where {T}
-    chkuplo(uplo); chktrans(trans)
+    chkuplo(uplo)
+    chktrans(trans)
     chkstride1(A, C)
     n = checksquare(C)
     k = size(A, trans == 'N' ? 2 : 1)
@@ -845,7 +850,10 @@ function trsm_right!(uplo::AbstractChar, trans::AbstractChar, diag::AbstractChar
 end
 # the checks of `trsm!` and `trmm!`: `A` is square, of the side of `B` that it multiplies
 function check_triangular(side::AbstractChar, uplo::AbstractChar, trans::AbstractChar, diag::AbstractChar, A::AbstractMatrix, B::AbstractVecOrMat)
-    chkside(side); chkuplo(uplo); chktrans(trans); chkdiag(diag)
+    chkside(side)
+    chkuplo(uplo)
+    chktrans(trans)
+    chkdiag(diag)
     chkstride1(A, B)
     check_size("the order of A", checksquare(A), size(B, side == 'L' ? 1 : 2))
     return nothing
@@ -1183,15 +1191,15 @@ function sytf2!(upper::Bool, A::AbstractMatrix{T}, ipiv::AbstractVector{BlasInt}
                         A[i, kk], A[i, kp] = A[i, kp], A[i, kk]
                     end
                     for j in 1:kp-kk-1
-                        A[kk+j, kk], A[kp, kk+j] = A[kp, kk+j], A[kk+j, kk]
+                        A[kk + j, kk], A[kp, kk + j] = A[kp, kk + j], A[kk + j, kk]
                     end
                 end
                 A[kk, kk], A[kp, kp] = A[kp, kp], A[kk, kk]
                 if kstep == 2
                     if upper
-                        A[k-1, k], A[kp, k] = A[kp, k], A[k-1, k]
+                        A[k - 1, k], A[kp, k] = A[kp, k], A[k - 1, k]
                     else
-                        A[k+1, k], A[kp, k] = A[kp, k], A[k+1, k]
+                        A[k + 1, k], A[kp, k] = A[kp, k], A[k + 1, k]
                     end
                 end
             end
@@ -1221,33 +1229,33 @@ function sytf2!(upper::Bool, A::AbstractMatrix{T}, ipiv::AbstractVector{BlasInt}
                 end
             elseif upper
                 if k > 2
-                    d12 = A[k-1, k]
-                    d22 = A[k-1, k-1] / d12
+                    d12 = A[k - 1, k]
+                    d22 = A[k - 1, k - 1] / d12
                     d11 = A[k, k] / d12
                     d12 = (one(T) / (d11 * d22 - one(T))) / d12
                     for j in k-2:-1:1
-                        wkm1 = d12 * (d11 * A[j, k-1] - A[j, k])
-                        wk = d12 * (d22 * A[j, k] - A[j, k-1])
+                        wkm1 = d12 * (d11 * A[j, k - 1] - A[j, k])
+                        wk = d12 * (d22 * A[j, k] - A[j, k - 1])
                         for i in j:-1:1
-                            A[i, j] -= A[i, k] * wk + A[i, k-1] * wkm1
+                            A[i, j] -= A[i, k] * wk + A[i, k - 1] * wkm1
                         end
                         A[j, k] = wk
-                        A[j, k-1] = wkm1
+                        A[j, k - 1] = wkm1
                     end
                 end
             elseif k < n - 1
-                d21 = A[k+1, k]
-                d11 = A[k+1, k+1] / d21
+                d21 = A[k + 1, k]
+                d11 = A[k + 1, k + 1] / d21
                 d22 = A[k, k] / d21
                 d21 = (one(T) / (d11 * d22 - one(T))) / d21
                 for j in k+2:n
-                    wk = d21 * (d11 * A[j, k] - A[j, k+1])
-                    wkp1 = d21 * (d22 * A[j, k+1] - A[j, k])
+                    wk = d21 * (d11 * A[j, k] - A[j, k + 1])
+                    wkp1 = d21 * (d22 * A[j, k + 1] - A[j, k])
                     for i in j:n
-                        A[i, j] -= A[i, k] * wk + A[i, k+1] * wkp1
+                        A[i, j] -= A[i, k] * wk + A[i, k + 1] * wkp1
                     end
                     A[j, k] = wk
-                    A[j, k+1] = wkp1
+                    A[j, k + 1] = wkp1
                 end
             end
         end
@@ -1308,9 +1316,9 @@ function static_sytrs!(uplo::AbstractChar, A::AbstractMatrix{T}, ipiv::AbstractV
             else
                 swaprows!(k - 1, -Int(ipiv[k]))
                 for c in 1:nrhs, i in 1:k-2
-                    Bm[i, c] -= A[i, k] * Bm[k, c] + A[i, k-1] * Bm[k-1, c]
+                    Bm[i, c] -= A[i, k] * Bm[k, c] + A[i, k - 1] * Bm[k - 1, c]
                 end
-                solve_block!(k - 1, k, A[k-1, k-1], A[k, k], A[k-1, k])
+                solve_block!(k - 1, k, A[k - 1, k - 1], A[k, k], A[k - 1, k])
                 k -= 2
             end
         end
@@ -1328,12 +1336,12 @@ function static_sytrs!(uplo::AbstractChar, A::AbstractMatrix{T}, ipiv::AbstractV
                 k += 1
             else
                 for c in 1:nrhs
-                    t, u = Bm[k, c], Bm[k+1, c]
+                    t, u = Bm[k, c], Bm[k + 1, c]
                     for i in 1:k-1
                         t -= A[i, k] * Bm[i, c]
-                        u -= A[i, k+1] * Bm[i, c]
+                        u -= A[i, k + 1] * Bm[i, c]
                     end
-                    Bm[k, c], Bm[k+1, c] = t, u
+                    Bm[k, c], Bm[k + 1, c] = t, u
                 end
                 swaprows!(k, -Int(ipiv[k]))
                 k += 2
@@ -1354,9 +1362,9 @@ function static_sytrs!(uplo::AbstractChar, A::AbstractMatrix{T}, ipiv::AbstractV
             else
                 swaprows!(k + 1, -Int(ipiv[k]))
                 for c in 1:nrhs, i in k+2:n
-                    Bm[i, c] -= A[i, k] * Bm[k, c] + A[i, k+1] * Bm[k+1, c]
+                    Bm[i, c] -= A[i, k] * Bm[k, c] + A[i, k + 1] * Bm[k + 1, c]
                 end
-                solve_block!(k, k + 1, A[k, k], A[k+1, k+1], A[k+1, k])
+                solve_block!(k, k + 1, A[k, k], A[k + 1, k + 1], A[k + 1, k])
                 k += 2
             end
         end
@@ -1374,12 +1382,12 @@ function static_sytrs!(uplo::AbstractChar, A::AbstractMatrix{T}, ipiv::AbstractV
                 k -= 1
             else
                 for c in 1:nrhs
-                    t, u = Bm[k, c], Bm[k-1, c]
+                    t, u = Bm[k, c], Bm[k - 1, c]
                     for i in k+1:n
                         t -= A[i, k] * Bm[i, c]
-                        u -= A[i, k-1] * Bm[i, c]
+                        u -= A[i, k - 1] * Bm[i, c]
                     end
-                    Bm[k, c], Bm[k-1, c] = t, u
+                    Bm[k, c], Bm[k - 1, c] = t, u
                 end
                 swaprows!(k, -Int(ipiv[k]))
                 k -= 2
@@ -1423,9 +1431,9 @@ function hermitian_matvec!(w::AbstractVector{T}, A::AbstractMatrix{T}, r0::Int, 
     fill!(w, zero(T))
     @inbounds for k in 1:m
         vk = v[k]
-        w[k] += real(A[r0+k-1, r0+k-1]) * vk
+        w[k] += real(A[r0 + k - 1, r0 + k - 1]) * vk
         for j in (uplo == 'L' ? (k+1:m) : (1:k-1))
-            a = A[r0+j-1, r0+k-1]
+            a = A[r0 + j - 1, r0 + k - 1]
             w[j] += a * vk
             w[k] += conj(a) * v[j]
         end
@@ -1440,9 +1448,9 @@ end
 function hermitian_rank2!(A::AbstractMatrix{T}, r0::Int, m::Int, uplo::AbstractChar, v::AbstractVector{T}, w::AbstractVector{T}) where {T}
     @inbounds for k in 1:m
         for j in (uplo == 'L' ? (k:m) : (1:k))
-            A[r0+j-1, r0+k-1] -= v[j] * conj(w[k]) + w[j] * conj(v[k])
+            A[r0 + j - 1, r0 + k - 1] -= v[j] * conj(w[k]) + w[j] * conj(v[k])
         end
-        T <: Complex && (A[r0+k-1, r0+k-1] = real(A[r0+k-1, r0+k-1]))
+        T <: Complex && (A[r0 + k - 1, r0 + k - 1] = real(A[r0 + k - 1, r0 + k - 1]))
     end
 end
 
@@ -1475,15 +1483,15 @@ function static_hetrd!(uplo::AbstractChar, A::AbstractMatrix{T}) where {T<:BlasF
     if uplo == 'L'
         T <: Complex && (A[1, 1] = real(A[1, 1]))
         for i in 1:n-1
-            beta, taui = larfg!(A[i+1, i], i + 1 < n ? view(A, i+2:n, i) : view(A, 1:0, i))
+            beta, taui = larfg!(A[i + 1, i], i + 1 < n ? view(A, i+2:n, i) : view(A, 1:0, i))
             e[i] = real(beta)
             if !iszero(taui)
-                A[i+1, i] = one(T)
+                A[i + 1, i] = one(T)
                 two_sided_reflect!(A, i + 1, n - i, 'L', view(A, i+1:n, i), taui)
             elseif T <: Complex
-                A[i+1, i+1] = real(A[i+1, i+1])
+                A[i + 1, i + 1] = real(A[i + 1, i + 1])
             end
-            A[i+1, i] = convert(T, e[i])
+            A[i + 1, i] = convert(T, e[i])
             d[i] = real(A[i, i])
             tau[i] = taui
         end
@@ -1491,16 +1499,16 @@ function static_hetrd!(uplo::AbstractChar, A::AbstractMatrix{T}) where {T<:BlasF
     else
         T <: Complex && (A[n, n] = real(A[n, n]))
         for i in n-1:-1:1
-            beta, taui = larfg!(A[i, i+1], view(A, 1:i-1, i + 1))
+            beta, taui = larfg!(A[i, i + 1], view(A, 1:i-1, i + 1))
             e[i] = real(beta)
             if !iszero(taui)
-                A[i, i+1] = one(T)
+                A[i, i + 1] = one(T)
                 two_sided_reflect!(A, 1, i, 'U', view(A, 1:i, i + 1), taui)
             elseif T <: Complex
                 A[i, i] = real(A[i, i])
             end
-            A[i, i+1] = convert(T, e[i])
-            d[i+1] = real(A[i+1, i+1])
+            A[i, i + 1] = convert(T, e[i])
+            d[i + 1] = real(A[i + 1, i + 1])
             tau[i] = taui
         end
         d[1] = real(A[1, 1])
@@ -1511,7 +1519,7 @@ end
 # the reflectors of `hetrd!`, as the vectors that they are made of and their factors, in the order that `Q` is the product of them (`Q = H(1) * ... * H(n-1)` for `'L'`, and `Q = H(n-1) * ... * H(1)` for `'U'`)
 function tridiagonal_reflectors(uplo::AbstractChar, A::AbstractMatrix{T}, tau::AbstractVector{T}) where {T}
     n = size(A, 1)
-    out = Tuple{Vector{T},T,UnitRange{Int}}[]
+    out = Tuple{Vector{T}, T, UnitRange{Int}}[]
     if uplo == 'L'
         for i in 1:n-1
             v = T[one(T); A[i+2:n, i]]
@@ -1519,7 +1527,7 @@ function tridiagonal_reflectors(uplo::AbstractChar, A::AbstractMatrix{T}, tau::A
         end
     else
         for i in n-1:-1:1 # (`H(i)` has `v(i) = 1` and `v(1:i-1)` in column `i + 1`)
-            v = T[A[1:i-1, i+1]; one(T)]
+            v = T[A[1:i-1, i + 1]; one(T)]
             push!(out, (v, tau[i], 1:i))
         end
     end
@@ -1554,7 +1562,9 @@ function apply_reflector!(side::AbstractChar, C::AbstractMatrix{T}, v::AbstractV
     return C
 end
 function static_ormtr!(side::AbstractChar, uplo::AbstractChar, trans::AbstractChar, A::AbstractMatrix{T}, tau::AbstractVector{T}, C::AbstractMatrix{T}) where {T<:BlasFloat}
-    chkside(side); chkuplo(uplo); chktrans(trans)
+    chkside(side)
+    chkuplo(uplo)
+    chktrans(trans)
     check_size("the order of Q", checksquare(A), size(C, side == 'L' ? 1 : 2))
     check_size("the length of tau", length(tau), max(size(A, 1) - 1, 0))
     refl = tridiagonal_reflectors(uplo, A, tau)
@@ -1583,7 +1593,7 @@ end
 # The eigenvalues of the symmetric tridiagonal matrix of the diagonal `d` and the off-diagonal `e0` (which is `e0[i]` between the rows `i` and `i + 1`), in ascending order in `d`, by the implicit QL
 # iteration with shifts (`tql2` of EISPACK, which `steqr` is of LAPACK): and the rotations that it makes are applied to the columns of `V`, which are then the eigenvectors (of the matrix that `V` was made
 # of the tridiagonal form: the identity, for the matrix itself). Returns the index of the eigenvalue that did not converge, or 0.
-function tridiagonal_ql!(d::AbstractVector{R}, e0::AbstractVector{R}, V::Union{Nothing,AbstractMatrix}) where {R<:AbstractFloat}
+function tridiagonal_ql!(d::AbstractVector{R}, e0::AbstractVector{R}, V::Union{Nothing, AbstractMatrix}) where {R<:AbstractFloat}
     n = length(d)
     e = zeros(R, n + 1)
     for i in 1:n-1
@@ -1611,20 +1621,22 @@ function tridiagonal_ql!(d::AbstractVector{R}, e0::AbstractVector{R}, V::Union{N
                 iter += 1
                 iter > 60 && return l
                 g = d[l]
-                p = (d[l+1] - g) / (2 * e[l])
+                p = (d[l + 1] - g) / (2 * e[l])
                 r = hypot(p, one(R))
                 p < 0 && (r = -r)
                 d[l] = e[l] / (p + r)
-                d[l+1] = e[l] * (p + r)
-                dl1 = d[l+1]
+                d[l + 1] = e[l] * (p + r)
+                dl1 = d[l + 1]
                 h = g - d[l]
                 for i in l+2:n
                     d[i] -= h
                 end
                 f += h
                 p = d[m]
-                c = one(R); c2 = c; c3 = c
-                el1 = e[l+1]
+                c = one(R)
+                c2 = c
+                c3 = c
+                el1 = e[l + 1]
                 s = zero(R); s2 = zero(R)
                 for i in m-1:-1:l
                     c3 = c2
@@ -1633,15 +1645,15 @@ function tridiagonal_ql!(d::AbstractVector{R}, e0::AbstractVector{R}, V::Union{N
                     g = c * e[i]
                     h = c * p
                     r = hypot(p, e[i])
-                    e[i+1] = s * r
+                    e[i + 1] = s * r
                     s = e[i] / r
                     c = p / r
                     p = c * d[i] - s * g
-                    d[i+1] = h + s * (c * g + s * d[i])
+                    d[i + 1] = h + s * (c * g + s * d[i])
                     if V !== nothing
                         @inbounds for k in 1:size(V, 1)
-                            t = V[k, i+1]
-                            V[k, i+1] = s * V[k, i] + c * t
+                            t = V[k, i + 1]
+                            V[k, i + 1] = s * V[k, i] + c * t
                             V[k, i] = c * V[k, i] - s * t
                         end
                     end
@@ -1949,7 +1961,8 @@ end
 static_geqp3!(A::AbstractMatrix{T}, jpvt::AbstractVector{BlasInt}) where {T} = static_geqp3!(A, jpvt, Vector{T}(undef, min(size(A)...)))
 static_geqp3!(A::AbstractMatrix) = static_geqp3!(A, zeros(BlasInt, size(A, 2)))
 function static_ormqr!(side::AbstractChar, trans::AbstractChar, A::AbstractMatrix, tau::AbstractVector, C::AbstractMatrix)
-    chkside(side); chktrans(trans)
+    chkside(side)
+    chktrans(trans)
     k = length(tau)
     check_size("the order of Q", size(A, 1), size(C, side == 'L' ? 1 : 2))
     k <= size(A, 1) || throw(DimensionMismatch("there are $k reflectors, more than the order of Q, $(size(A, 1))"))
@@ -1966,7 +1979,7 @@ function static_ormqr!(side::AbstractChar, trans::AbstractChar, A::AbstractMatri
     return C
 end
 # the incremental estimate of the condition number (`dlaic1`), for real numbers
-function static_laic1!(job::Integer, x::AbstractVector{T}, sest::T, w::AbstractVector{T}, gamma::T) where {T<:Union{Float32,Float64}}
+function static_laic1!(job::Integer, x::AbstractVector{T}, sest::T, w::AbstractVector{T}, gamma::T) where {T<:Union{Float32, Float64}}
     eps = Base.eps(T) / 2
     alpha = zero(T)
     for i in eachindex(x)
@@ -2104,7 +2117,7 @@ function reflector_vectors(A::AbstractMatrix{T}, first::Int, k::Int) where {T}
     for j in 1:k
         V[j, j] = one(T)
         for i in j+1:size(V, 1)
-            V[i, j] = A[first+i-1, first+j-1]
+            V[i, j] = A[first + i - 1, first + j - 1]
         end
     end
     return V
@@ -2115,7 +2128,7 @@ function block_factor!(F::AbstractMatrix{T}, V::AbstractMatrix{T}, tau::Abstract
     m, k = size(V)
     w = zeros(T, k)
     for i in 1:k
-        t = tau[first+i-1]
+        t = tau[first + i - 1]
         for j in 1:i-1
             s = zero(T)
             for r in i:m
@@ -2192,7 +2205,12 @@ function static_geqrt!(A::AbstractMatrix{T}, Tm::AbstractMatrix{T}) where {T<:Bl
     size(Tm, 2) == k || throw(DimensionMismatch("T has $(size(Tm, 2)) columns, but needs $k"))
     (k == 0 || 1 <= nb <= k) || throw(DimensionMismatch("block size $nb must be between 1 and $k"))
     fill!(Tm, zero(T))
-    qr_blocked!(A, Vector{T}(undef, k), max(nb, 1), (first, F) -> (for j in axes(F, 2), i in 1:j; Tm[i, first+j-1] = F[i, j]; end))
+    function copy_block!(first, F)
+        for j in axes(F, 2), i in 1:j
+            Tm[i, first + j - 1] = F[i, j]
+        end
+    end
+    qr_blocked!(A, Vector{T}(undef, k), max(nb, 1), copy_block!)
     return A, Tm
 end
 static_geqrt!(A::AbstractMatrix{T}, nb::Integer) where {T<:BlasFloat} = static_geqrt!(A, Matrix{T}(undef, Int(nb), min(size(A)...)))
@@ -2214,7 +2232,7 @@ function static_gemqrt!(side::AbstractChar, trans::AbstractChar, V::AbstractMatr
         W = reflector_vectors(V, first, ib)
         F = Matrix{T}(undef, ib, ib)
         for j in 1:ib, i in 1:ib
-            F[i, j] = i <= j ? Tm[i, first+j-1] : zero(T)
+            F[i, j] = i <= j ? Tm[i, first + j - 1] : zero(T)
         end
         part = side == 'L' ? view(Cm, first:size(Cm, 1), :) : view(Cm, :, first:size(Cm, 2))
         apply_block!(side, adjoint_, W, F, part)
@@ -2239,7 +2257,7 @@ end
 
 # The columns of `G` are rotated, two at a time, until each is orthogonal to the others (to the rounding of the two): the rotations are collected in `V`. Then `A V = G`, and the lengths of the columns of `G` are the
 # singular values. It finds the small ones to the accuracy that they are determined to (more than the reduction to a bidiagonal matrix does), and is slower than that for large matrices. False where it does not converge.
-function jacobi_columns!(G::Matrix{T}, V::Union{Nothing,Matrix{T}}) where {T}
+function jacobi_columns!(G::Matrix{T}, V::Union{Nothing, Matrix{T}}) where {T}
     m, n = size(G)
     R = real(T)
     tol = sqrt(R(m)) * eps(R)
@@ -2315,8 +2333,8 @@ function jacobi_svd(B::Matrix{T}, nu::Int, wantv::Bool) where {T}
     order = collect(1:n)
     for i in 2:n # (by insertion, largest first)
         j = i
-        while j > 1 && s[order[j-1]] < s[order[j]]
-            order[j-1], order[j] = order[j], order[j-1]
+        while j > 1 && s[order[j - 1]] < s[order[j]]
+            order[j - 1], order[j] = order[j], order[j - 1]
             j -= 1
         end
     end
@@ -2350,11 +2368,11 @@ function jacobi_svd(B::Matrix{T}, nu::Int, wantv::Bool) where {T}
             qr_blocked!(F, ftau, QR_BLOCK, (first, H) -> nothing)
             E = zeros(T, r, nq - rank)
             for j in 1:nq-rank
-                E[rank+j, j] = one(T)
+                E[rank + j, j] = one(T)
             end
             static_ormqr!('L', 'N', F, ftau, E)
             for j in 1:nq-rank, i in 1:r
-                Ur[i, rank+j] = E[i, j]
+                Ur[i, rank + j] = E[i, j]
             end
         end
         for j in 1:nq, i in 1:r
@@ -2605,17 +2623,17 @@ end
 # `H = G H` on the rows `i`, `i + 1` (in the columns `cols`), and `H = H G'` on the columns (in the rows `rows`), for the plane rotation `G = [conj(c) conj(s); -s c]`
 function rotate_rows!(H, i::Int, c, s, cols)
     for j in cols
-        x, y = H[i, j], H[i+1, j]
+        x, y = H[i, j], H[i + 1, j]
         H[i, j] = conj(c) * x + conj(s) * y
-        H[i+1, j] = c * y - s * x
+        H[i + 1, j] = c * y - s * x
     end
     return H
 end
 function rotate_cols!(H, i::Int, c, s, rows)
     for j in rows
-        x, y = H[j, i], H[j, i+1]
+        x, y = H[j, i], H[j, i + 1]
         H[j, i] = c * x + s * y
-        H[j, i+1] = conj(c) * y - conj(s) * x
+        H[j, i + 1] = conj(c) * y - conj(s) * x
     end
     return H
 end
@@ -2623,10 +2641,10 @@ end
 # the 2 by 2 block at `i` of the real quasi-triangular `H` put in standard form (and the rest of `H`, and `Z`, rotated with it)
 function standardize_block!(H::AbstractMatrix{R}, Z, i::Int) where {R<:AbstractFloat}
     n = size(H, 1)
-    a, b, c, d, cs, sn = standardize_2x2(H[i, i], H[i, i+1], H[i+1, i], H[i+1, i+1])
+    a, b, c, d, cs, sn = standardize_2x2(H[i, i], H[i, i + 1], H[i + 1, i], H[i + 1, i + 1])
     rotate_rows!(H, i, cs, sn, i+2:n)
     rotate_cols!(H, i, cs, sn, 1:i-1)
-    H[i, i], H[i, i+1], H[i+1, i], H[i+1, i+1] = a, b, c, d
+    H[i, i], H[i, i + 1], H[i + 1, i], H[i + 1, i + 1] = a, b, c, d
     Z === nothing || rotate_cols!(Z, i, cs, sn, axes(Z, 1))
     return nothing
 end
@@ -2636,10 +2654,10 @@ function schur_eigenvalues!(w::AbstractVector, H::AbstractMatrix{T}) where {T}
     n = size(H, 1)
     i = 1
     while i <= n
-        if i < n && !iszero(H[i+1, i]) && T <: Real
-            im_ = sqrt(abs(H[i, i+1])) * sqrt(abs(H[i+1, i]))
+        if i < n && !iszero(H[i + 1, i]) && T <: Real
+            im_ = sqrt(abs(H[i, i + 1])) * sqrt(abs(H[i + 1, i]))
             w[i] = complex(H[i, i], im_)
-            w[i+1] = complex(H[i+1, i+1], -im_)
+            w[i + 1] = complex(H[i + 1, i + 1], -im_)
             i += 2
         else
             w[i] = H[i, i]
@@ -2653,17 +2671,17 @@ end
 function negligible_subdiagonal(H, k::Int, l::Int, i::Int)
     R = real(eltype(H))
     size1(x) = abs(real(x)) + abs(imag(x))
-    sub = size1(H[k, k-1])
+    sub = size1(H[k, k - 1])
     sub <= floatmin(R) * (size(H, 1) / eps(R)) && return true
-    around = size1(H[k-1, k-1]) + size1(H[k, k])
+    around = size1(H[k - 1, k - 1]) + size1(H[k, k])
     if iszero(around)
-        k - 2 >= l && (around += size1(H[k-1, k-2]))
-        k + 1 <= i && (around += size1(H[k+1, k]))
+        k - 2 >= l && (around += size1(H[k - 1, k - 2]))
+        k + 1 <= i && (around += size1(H[k + 1, k]))
     end
     sub <= eps(R) * around || return false
-    above = size1(H[k-1, k])
+    above = size1(H[k - 1, k])
     ab, ba = max(sub, above), min(sub, above)
-    difference = size1(H[k-1, k-1] - H[k, k])
+    difference = size1(H[k - 1, k - 1] - H[k, k])
     aa, bb = max(size1(H[k, k]), difference), min(size1(H[k, k]), difference)
     s = aa + ab
     return ba * (ab / s) <= max(floatmin(R) * (size(H, 1) / eps(R)), eps(R) * (bb * (aa / s)))
@@ -2684,7 +2702,7 @@ function hessenberg_qr!(H::AbstractMatrix{R}, Z, ilo::Int, ihi::Int) where {R<:A
                 k -= 1
             end
             l = k
-            l > ilo && (H[l, l-1] = zero(R))
+            l > ilo && (H[l, l - 1] = zero(R))
             if l >= i - 1
                 converged = true
                 break
@@ -2692,15 +2710,15 @@ function hessenberg_qr!(H::AbstractMatrix{R}, Z, ilo::Int, ihi::Int) where {R<:A
             stalled += 1
             # the two shifts: the eigenvalues of the 2 by 2 block at the bottom, or others when that has not converged
             if stalled % 20 == 0
-                s = abs(H[i, i-1]) + abs(H[i-1, i-2])
+                s = abs(H[i, i - 1]) + abs(H[i - 1, i - 2])
                 h11 = R(0.75) * s + H[i, i]
                 h12, h21, h22 = R(-0.4375) * s, s, h11
             elseif stalled % 10 == 0
-                s = abs(H[l+1, l]) + abs(H[l+2, l+1])
+                s = abs(H[l + 1, l]) + abs(H[l + 2, l + 1])
                 h11 = R(0.75) * s + H[l, l]
                 h12, h21, h22 = R(-0.4375) * s, s, h11
             else
-                h11, h21, h12, h22 = H[i-1, i-1], H[i, i-1], H[i-1, i], H[i, i]
+                h11, h21, h12, h22 = H[i - 1, i - 1], H[i, i - 1], H[i - 1, i], H[i, i]
             end
             s = abs(h11) + abs(h12) + abs(h21) + abs(h22)
             rt1r = rt1i = rt2r = rt2i = zero(R)
@@ -2726,24 +2744,24 @@ function hessenberg_qr!(H::AbstractMatrix{R}, Z, ilo::Int, ihi::Int) where {R<:A
             m = i - 2
             v1 = v2 = v3 = zero(R)
             while true
-                h21s = H[m+1, m]
+                h21s = H[m + 1, m]
                 s = abs(H[m, m] - rt2r) + abs(rt2i) + abs(h21s)
                 h21s /= s
-                v1 = h21s * H[m, m+1] + (H[m, m] - rt1r) * ((H[m, m] - rt2r) / s) - rt1i * (rt2i / s)
-                v2 = h21s * (H[m, m] + H[m+1, m+1] - rt1r - rt2r)
-                v3 = h21s * H[m+2, m+1]
+                v1 = h21s * H[m, m + 1] + (H[m, m] - rt1r) * ((H[m, m] - rt2r) / s) - rt1i * (rt2i / s)
+                v2 = h21s * (H[m, m] + H[m + 1, m + 1] - rt1r - rt2r)
+                v3 = h21s * H[m + 2, m + 1]
                 s = abs(v1) + abs(v2) + abs(v3)
                 v1 /= s; v2 /= s; v3 /= s
                 m == l && break
-                abs(H[m, m-1]) * (abs(v2) + abs(v3)) <= eps(R) * abs(v1) * (abs(H[m-1, m-1]) + abs(H[m, m]) + abs(H[m+1, m+1])) && break
+                abs(H[m, m - 1]) * (abs(v2) + abs(v3)) <= eps(R) * abs(v1) * (abs(H[m - 1, m - 1]) + abs(H[m, m]) + abs(H[m + 1, m + 1])) && break
                 m -= 1
             end
             # the double shift sweep: the bulge is chased down by reflectors of 3 (and a last one of 2)
             for k in m:i-1
                 nr = min(3, i - k + 1)
                 if k > m
-                    v1, v2 = H[k, k-1], H[k+1, k-1]
-                    v3 = nr == 3 ? H[k+2, k-1] : zero(R)
+                    v1, v2 = H[k, k - 1], H[k + 1, k - 1]
+                    v3 = nr == 3 ? H[k + 2, k - 1] : zero(R)
                 end
                 tail = hypot(v2, v3)
                 beta, t, u2, u3 = v1, zero(R), zero(R), zero(R)
@@ -2754,36 +2772,36 @@ function hessenberg_qr!(H::AbstractMatrix{R}, Z, ilo::Int, ihi::Int) where {R<:A
                     u3 = v3 / (v1 - beta)
                 end
                 if k > m
-                    H[k, k-1] = beta
-                    H[k+1, k-1] = zero(R)
-                    k < i - 1 && (H[k+2, k-1] = zero(R))
+                    H[k, k - 1] = beta
+                    H[k + 1, k - 1] = zero(R)
+                    k < i - 1 && (H[k + 2, k - 1] = zero(R))
                 elseif m > l
-                    H[k, k-1] *= one(R) - t
+                    H[k, k - 1] *= one(R) - t
                 end
                 for j in k:n
-                    total = H[k, j] + u2 * H[k+1, j]
-                    nr == 3 && (total += u3 * H[k+2, j])
+                    total = H[k, j] + u2 * H[k + 1, j]
+                    nr == 3 && (total += u3 * H[k + 2, j])
                     total *= t
                     H[k, j] -= total
-                    H[k+1, j] -= total * u2
-                    nr == 3 && (H[k+2, j] -= total * u3)
+                    H[k + 1, j] -= total * u2
+                    nr == 3 && (H[k + 2, j] -= total * u3)
                 end
                 for j in 1:min(k + 3, i)
-                    total = H[j, k] + u2 * H[j, k+1]
-                    nr == 3 && (total += u3 * H[j, k+2])
+                    total = H[j, k] + u2 * H[j, k + 1]
+                    nr == 3 && (total += u3 * H[j, k + 2])
                     total *= t
                     H[j, k] -= total
-                    H[j, k+1] -= total * u2
-                    nr == 3 && (H[j, k+2] -= total * u3)
+                    H[j, k + 1] -= total * u2
+                    nr == 3 && (H[j, k + 2] -= total * u3)
                 end
                 if Z !== nothing
                     for j in axes(Z, 1)
-                        total = Z[j, k] + u2 * Z[j, k+1]
-                        nr == 3 && (total += u3 * Z[j, k+2])
+                        total = Z[j, k] + u2 * Z[j, k + 1]
+                        nr == 3 && (total += u3 * Z[j, k + 2])
                         total *= t
                         Z[j, k] -= total
-                        Z[j, k+1] -= total * u2
-                        nr == 3 && (Z[j, k+2] -= total * u3)
+                        Z[j, k + 1] -= total * u2
+                        nr == 3 && (Z[j, k + 2] -= total * u3)
                     end
                 end
             end
@@ -2818,7 +2836,7 @@ function hessenberg_qr!(H::AbstractMatrix{T}, Z, ilo::Int, ihi::Int) where {T<:C
                 k -= 1
             end
             l = k
-            l > ilo && (H[l, l-1] = zero(T))
+            l > ilo && (H[l, l - 1] = zero(T))
             if l >= i
                 converged = true
                 break
@@ -2827,9 +2845,9 @@ function hessenberg_qr!(H::AbstractMatrix{T}, Z, ilo::Int, ihi::Int) where {T<:C
             # the shift: the eigenvalue of the 2 by 2 block at the bottom that is nearest to its last entry, or another when that has not converged
             shift = H[i, i]
             if stalled % 10 == 0
-                shift += R(0.75) * abs(H[i, i-1])
+                shift += R(0.75) * abs(H[i, i - 1])
             else
-                a, b, c, d = H[i-1, i-1], H[i-1, i], H[i, i-1], H[i, i]
+                a, b, c, d = H[i - 1, i - 1], H[i - 1, i], H[i, i - 1], H[i, i]
                 s = abs(a) + abs(b) + abs(c) + abs(d)
                 if !iszero(s)
                     half = (a / s - d / s) / 2
@@ -2840,12 +2858,12 @@ function hessenberg_qr!(H::AbstractMatrix{T}, Z, ilo::Int, ihi::Int) where {T<:C
                     iszero(denominator) || (shift = d - s * (product / denominator))
                 end
             end
-            x, y = H[l, l] - shift, H[l+1, l]
+            x, y = H[l, l] - shift, H[l + 1, l]
             for k in l:i-1
-                k > l && ((x, y) = (H[k, k-1], H[k+1, k-1]))
+                k > l && ((x, y) = (H[k, k - 1], H[k + 1, k - 1]))
                 c, s = complex_rotation(x, y)
                 rotate_rows!(H, k, c, s, max(k - 1, l):n)
-                k > l && (H[k+1, k-1] = zero(T))
+                k > l && (H[k + 1, k - 1] = zero(T))
                 rotate_cols!(H, k, c, s, 1:min(k + 2, i))
                 Z === nothing || rotate_cols!(Z, k, c, s, axes(Z, 1))
             end
@@ -2964,9 +2982,9 @@ function triangular_eigenvector(S::AbstractMatrix, k::Int, lambda::Complex{R}) w
     n = size(S, 1)
     x = zeros(Complex{R}, n)
     top, bottom = k, k
-    if k < n && !iszero(S[k+1, k])
+    if k < n && !iszero(S[k + 1, k])
         bottom = k + 1
-    elseif k > 1 && !iszero(S[k, k-1])
+    elseif k > 1 && !iszero(S[k, k - 1])
         top = k - 1
     end
     if top == bottom
@@ -2979,14 +2997,14 @@ function triangular_eigenvector(S::AbstractMatrix, k::Int, lambda::Complex{R}) w
     large = sqrt(floatmax(R)) / max(n, 1)
     j = top - 1
     while j >= 1
-        first_ = j > 1 && !iszero(S[j, j-1]) ? j - 1 : j
+        first_ = j > 1 && !iszero(S[j, j - 1]) ? j - 1 : j
         width = j - first_ + 1
         M = Matrix{Complex{R}}(undef, width, width)
         b = zeros(Complex{R}, width)
         for r in 1:width
             row = first_ + r - 1
             for c in 1:width
-                M[r, c] = S[row, first_+c-1] - (r == c ? lambda : zero(lambda))
+                M[r, c] = S[row, first_ + c - 1] - (r == c ? lambda : zero(lambda))
             end
             for m in j+1:bottom
                 b[r] -= S[row, m] * x[m]
@@ -2994,7 +3012,7 @@ function triangular_eigenvector(S::AbstractMatrix, k::Int, lambda::Complex{R}) w
         end
         solve_small!(M, b, Complex{R}(smallest))
         for r in 1:width
-            x[first_+r-1] = b[r]
+            x[first_ + r - 1] = b[r]
         end
         biggest = zero(R)
         for m in first_:bottom
@@ -3013,7 +3031,7 @@ end
 # the conjugate transpose of `S` with the order of its rows and columns reversed, which is quasi-triangular again: its eigenvectors, reversed, are the left eigenvectors of `S`
 function reversed_adjoint(S::AbstractMatrix{T}) where {T}
     n = size(S, 1)
-    return T[conj(S[n+1-j, n+1-i]) for i in 1:n, j in 1:n]
+    return T[conj(S[n + 1 - j, n + 1 - i]) for i in 1:n, j in 1:n]
 end
 
 # The right eigenvectors (`left = false`) or left ones of the quasi-triangular `S`, taken by `Q` (`nothing`: not taken), in the columns of `V`. For a real `S` a pair of complex eigenvalues has the real part of the vector in its first column
@@ -3056,7 +3074,7 @@ function schur_eigenvectors!(V::AbstractMatrix{T}, S::AbstractMatrix{T}, Q, left
         else
             for i in 1:n
                 V[i, k] = real(v[i])
-                V[i, k+1] = imag(v[i])
+                V[i, k + 1] = imag(v[i])
             end
             k += 2
         end
@@ -3192,22 +3210,22 @@ function static_trsyl!(transa::AbstractChar, transb::AbstractChar, A::AbstractMa
             end
             b[row] = total
             for (r2, i2) in enumerate(I)
-                M[row, r2+(c-1)*p] += opA[i, i2]
+                M[row, r2 + (c - 1) * p] += opA[i, i2]
             end
             for (c2, j2) in enumerate(J)
-                M[row, r+(c2-1)*p] += isgn * opB[j2, j]
+                M[row, r + (c2 - 1) * p] += isgn * opB[j2, j]
             end
         end
         # (a pivot that is nothing: `A` and `-isgn * B` have eigenvalues that are the same, or close)
         solve_small!(M, b, T(smallest)) && throw(LAPACKException(1))
         for (c, j) in enumerate(J), (r, i) in enumerate(I)
-            C[i, j] = b[r+(c-1)*p]
+            C[i, j] = b[r + (c - 1) * p]
         end
     end
     return C, one(R)
 end
 
-block_size(S, j::Int) = j < size(S, 1) && !iszero(S[j+1, j]) ? 2 : 1
+block_size(S, j::Int) = j < size(S, 1) && !iszero(S[j + 1, j]) ? 2 : 1
 
 function diagonal_blocks(S::AbstractMatrix)
     blocks = UnitRange{Int}[]
@@ -3224,21 +3242,21 @@ end
 function swap_blocks!(S::AbstractMatrix{T}, Q, j::Int, p::Int, q::Int) where {T}
     n = size(S, 1)
     if p == 1 && q == 1
-        a, b = S[j, j], S[j+1, j+1]
+        a, b = S[j, j], S[j + 1, j + 1]
         if T <: Complex
-            c, s = complex_rotation(S[j, j+1], b - a)
+            c, s = complex_rotation(S[j, j + 1], b - a)
             rotate_rows!(S, j, c, s, j:n)
             rotate_cols!(S, j, c, s, 1:j+1)
             Q === nothing || rotate_cols!(Q, j, c, s, axes(Q, 1))
         else
-            r = hypot(S[j, j+1], b - a)
+            r = hypot(S[j, j + 1], b - a)
             iszero(r) && return nothing
-            cs, sn = S[j, j+1] / r, (b - a) / r
+            cs, sn = S[j, j + 1] / r, (b - a) / r
             rotate_rows!(S, j, cs, sn, j:n)
             rotate_cols!(S, j, cs, sn, 1:j+1)
             Q === nothing || rotate_cols!(Q, j, cs, sn, axes(Q, 1))
         end
-        S[j, j], S[j+1, j+1], S[j+1, j] = b, a, zero(T)
+        S[j, j], S[j + 1, j + 1], S[j + 1, j] = b, a, zero(T)
         return nothing
     end
     # the columns of `[-X; I]`, with `A11 X - X A22 = A12`, span the subspace of the eigenvalues of the second block: a QR factorization of them gives the similarity that puts them first
@@ -3249,21 +3267,21 @@ function swap_blocks!(S::AbstractMatrix{T}, Q, j::Int, p::Int, q::Int) where {T}
     largest = largest_abs(view(S, block, block))
     for c in 1:q, r in 1:p
         row = r + (c - 1) * p
-        b[row] = S[j+r-1, j+p+c-1]
+        b[row] = S[j + r - 1, j + p + c - 1]
         for r2 in 1:p
-            M[row, r2+(c-1)*p] += S[j+r-1, j+r2-1]
+            M[row, r2 + (c - 1) * p] += S[j + r - 1, j + r2 - 1]
         end
         for c2 in 1:q
-            M[row, r+(c2-1)*p] -= S[j+p+c2-1, j+p+c-1]
+            M[row, r + (c2 - 1) * p] -= S[j + p + c2 - 1, j + p + c - 1]
         end
     end
     solve_small!(M, b, T(max(eps(real(T)) * largest, floatmin(real(T)))))
     V = zeros(T, w, q)
     for c in 1:q
         for r in 1:p
-            V[r, c] = -b[r+(c-1)*p]
+            V[r, c] = -b[r + (c - 1) * p]
         end
-        V[p+c, c] = one(T)
+        V[p + c, c] = one(T)
     end
     tau = Vector{T}(undef, q)
     qr_panel!(V, tau, 1:q)
@@ -3297,7 +3315,7 @@ function move_block!(S::AbstractMatrix, Q, from::Int, to::Int)
     if to < from
         j = from
         while j > to
-            above = j > 2 && !iszero(S[j-1, j-2]) ? 2 : 1
+            above = j > 2 && !iszero(S[j - 1, j - 2]) ? 2 : 1
             swap_blocks!(S, Q, j - above, above, size_)
             j -= above
             if size_ == 2 && block_size(S, j) == 1
@@ -3321,8 +3339,8 @@ function static_trexc!(compq::AbstractChar, ifst::Integer, ilst::Integer, S::Abs
     n = checksquare(S)
     (1 <= ifst <= n && 1 <= ilst <= n) || throw(ArgumentError("ifst and ilst must be between 1 and $n"))
     from, to = Int(ifst), Int(ilst)
-    from > 1 && !iszero(S[from, from-1]) && (from -= 1)
-    to > 1 && !iszero(S[to, to-1]) && (to -= 1)
+    from > 1 && !iszero(S[from, from - 1]) && (from -= 1)
+    to > 1 && !iszero(S[to, to - 1]) && (to -= 1)
     move_block!(S, compq == 'V' ? Q : nothing, from, to)
     return S, Q
 end
@@ -3337,7 +3355,7 @@ function static_trsen!(job::AbstractChar, compq::AbstractChar, select::AbstractV
     j = 1
     while j <= n
         w = T <: Real ? block_size(S, j) : 1
-        wanted = !iszero(select[j]) || (w == 2 && !iszero(select[j+1]))
+        wanted = !iszero(select[j]) || (w == 2 && !iszero(select[j + 1]))
         if wanted
             j == placed + 1 || move_block!(S, compq == 'V' ? Q : nothing, j, placed + 1)
             placed += w
@@ -3587,7 +3605,7 @@ end
 
 # The functions of BLAS and LAPACK that are called with a library: in a program for a target that cannot load one (WebAssembly, another system or architecture than the host's: `libraries` is `:replace` there, unless it is
 # given), the functions that have no replacement written in Julia are these, which say so (the table `:cross`, which is where `replace_on_target!` finds a function for any target that is not the host's, after `:replace`).
-const LIBRARY_FUNCTIONS = let found = Pair{Module,Symbol}[]
+const LIBRARY_FUNCTIONS = let found = Pair{Module, Symbol}[]
     for (M, wanted) in ((BLAS, name -> endswith(string(name), "!") || name in (:dot, :dotc, :dotu, :nrm2, :asum, :iamax, :get_config) || startswith(string(name), "lbt_")),
                         (LAPACK, name -> (endswith(string(name), "!") && !startswith(string(name), "_")) || name === :version))
         for name in names(M; all = true)

@@ -330,7 +330,7 @@ function splat_vector_body(T, skip, parts)
 end
 for n in 1:SPLAT_MAX_PARTS
     args = [Symbol(:p, k) for k in 1:n]
-    @eval @generated function splat_vector(::Val{T}, ::Val{skip}, $(args...)) where {T,skip}
+    @eval @generated function splat_vector(::Val{T}, ::Val{skip}, $(args...)) where {T, skip}
         # (`parts`, the tuple of the arguments, which the code that is made reads; the types of the arguments are what
         # it is made for)
         return Expr(:block, Expr(:(=), :parts, Expr(:tuple, $(QuoteNode.(args)...))), splat_vector_body(T, skip, ($(args...),)))
@@ -344,14 +344,14 @@ end
 # arguments (`+` of arrays does, and `*` of strings, which is `string`).
 const SPLAT_PRINTED = (print, println, string)
 
-splat_prints(g, types) = any(f -> f === g, SPLAT_PRINTED) || (g === (*) && all(t -> t <: Union{AbstractString,AbstractChar}, types))
+splat_prints(g, types) = any(f -> f === g, SPLAT_PRINTED) || (g === (*) && all(t -> t <: Union{AbstractString, AbstractChar}, types))
 
 # whether every method that a call of `g` with three or more arguments of the types could be of is that definition
 function folds_from_the_left(g, types)
     T = Union{types...}
-    matches = Base._methods_by_ftype(Tuple{typeof(g),T,T,T,Vararg{T}}, -1, Base.get_world_counter())
+    matches = Base._methods_by_ftype(Tuple{typeof(g), T, T, T, Vararg{T}}, -1, Base.get_world_counter())
     return matches !== nothing && !isempty(matches) &&
-           all(m -> m.method.module === Base && m.method.sig === Tuple{typeof(g),Any,Any,Any,Vararg{Any}}, matches)
+           all(m -> m.method.module === Base && m.method.sig === Tuple{typeof(g), Any, Any, Any, Vararg{Any}}, matches)
 end
 
 # `body(x)` for each element `x` of the parts, in order
@@ -361,7 +361,7 @@ function splat_each(body, parts)
 end
 
 function splat_call_body(f, parts)
-    if f <: Union{typeof(print),typeof(println)}
+    if f <: Union{typeof(print), typeof(println)}
         # (the first argument is the stream, if it is one)
         first_part = parts[1]
         stream = first_part <: Tuple && fieldcount(first_part) >= 1 && fieldtype(first_part, 1) <: IO
@@ -376,7 +376,16 @@ function splat_call_body(f, parts)
     # is the method of one argument. The first element has its own variable, so that the type of the result is that of
     # `f` of two, which may not be the type of an element: `+` of `Bool`s)
     fold = splat_each(parts) do x
-        :(if count == 0; head = $x; elseif count == 1; result = f(head, $x); else; result = f(result, $x); end; count += 1)
+        quote
+            if count == 0
+                head = $x
+            elseif count == 1
+                result = f(head, $x)
+            else
+                result = f(result, $x)
+            end
+            count += 1
+        end
     end
     return Expr(:block, :(local head, result), :(count = 0), fold...,
                 :(count == 0 && error("a splat of no arguments into a function that needs some")),

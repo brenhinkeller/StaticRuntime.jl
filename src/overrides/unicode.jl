@@ -247,11 +247,11 @@ end
 
 function build_grapheme_automaton()
     cps = vcat(UInt32(0):UInt32(0x10ffff), UInt32(0x110000)) # (the last is a number that is not a code point: utf8proc gives it the property of an unassigned one)
-    class = Dict{UInt32,UInt8}(cp => grapheme_class(cp) for cp in cps)
+    class = Dict{UInt32, UInt8}(cp => grapheme_class(cp) for cp in cps)
     # the types, numbered; a representative of each
     kinds = sort!(unique(values(class)))
-    index = Dict{UInt8,UInt8}(k => UInt8(i - 1) for (i, k) in enumerate(kinds))
-    rep = Dict{UInt8,UInt32}()
+    index = Dict{UInt8, UInt8}(k => UInt8(i - 1) for (i, k) in enumerate(kinds))
+    rep = Dict{UInt8, UInt32}()
     for cp in cps
         t = index[class[cp]]
         haskey(rep, t) || (rep[t] = cp)
@@ -261,20 +261,23 @@ function build_grapheme_automaton()
     # the states, found as they are reached: the number that utf8proc gives, and ours
     numbers = Int32[0]
     number_of(v::Int32) = (i = findfirst(==(v), numbers); i === nothing ? (push!(numbers, v); length(numbers)) : i) - 1
-    first_break = fill(false, nt * nt); first_next = zeros(UInt8, nt * nt); plain_break = fill(false, nt * nt)
+    first_break = fill(false, nt * nt)
+    first_next = zeros(UInt8, nt * nt)
+    plain_break = fill(false, nt * nt)
     for t1 in 0:nt-1, t2 in 0:nt-1
         state = Ref{Int32}(0)
         first_break[t1 * nt + t2 + 1] = utf8proc_break(rep[UInt8(t1)], rep[UInt8(t2)], state)
         first_next[t1 * nt + t2 + 1] = UInt8(number_of(state[]))
         plain_break[t1 * nt + t2 + 1] = ccall(:utf8proc_grapheme_break, Bool, (UInt32, UInt32), rep[UInt8(t1)], rep[UInt8(t2)])
     end
-    later_break = Bool[]; later_next = UInt8[]
+    later_break = Bool[]
+    later_next = UInt8[]
     s = 1
     while s < length(numbers)
         # (the state is 1-based here: `numbers[s + 1]` is the state `s`; the character before does not matter once there is a state: tested with each type)
         v = numbers[s + 1]
         for t2 in 0:nt-1
-            answers = Set{Tuple{Bool,Int32}}()
+            answers = Set{Tuple{Bool, Int32}}()
             for t1 in 0:nt-1
                 state = Ref{Int32}(v)
                 b = utf8proc_break(rep[UInt8(t1)], rep[UInt8(t2)], state)
@@ -597,7 +600,7 @@ function compose!(n::Normalizer, buffer::Vector{UInt32})
     return wpos
 end
 
-function normalize_utf8(n::Normalizer, str::Union{String,SubString{String}}, options::Int, chartransform::F) where {F}
+function normalize_utf8(n::Normalizer, str::Union{String, SubString{String}}, options::Int, chartransform::F) where {F}
     bytes = codeunits(str)
     buffer = UInt32[]
     i = 1
@@ -616,4 +619,4 @@ function normalize_utf8(n::Normalizer, str::Union{String,SubString{String}}, opt
     return String(out)
 end
 
-@override Base.Unicode.utf8proc_map(str::Union{String,SubString{String}}, options::Integer, chartransform::F) where {F} = normalize_utf8(NORMALIZER, str, Int(options), chartransform)
+@override Base.Unicode.utf8proc_map(str::Union{String, SubString{String}}, options::Integer, chartransform::F) where {F} = normalize_utf8(NORMALIZER, str, Int(options), chartransform)

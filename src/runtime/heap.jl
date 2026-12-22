@@ -509,7 +509,7 @@ end
       %op = inttoptr i64 %o to ptr
       call void %fp(ptr %op)
       ret void
-    }""", "callfin"), Cvoid, Tuple{UInt,UInt}, f, obj)
+    }""", "callfin"), Cvoid, Tuple{UInt, UInt}, f, obj)
 
 # (the function of the program that runs a finalizer of the site: a reference to a symbol that may not be defined, so
 # that this links without)
@@ -523,7 +523,7 @@ end
       br label %done
     done:
       ret void
-    }""", "callsite"), Cvoid, Tuple{UInt,UInt}, site, obj)
+    }""", "callsite"), Cvoid, Tuple{UInt, UInt}, site, obj)
 
 @noinline function add_finalizer(obj::UInt, f::UInt, kind::UInt)
     (obj == 0 || f == 0) && return

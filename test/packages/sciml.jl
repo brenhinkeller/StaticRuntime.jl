@@ -31,7 +31,7 @@ function sc_readme_example(args::Vector{String})
 end
 
 # stiff methods of other families, SDEs, nonlinear and linear problems
-sc_heat!(du, u, p, t) = (n = length(u); for i in 1:n; du[i] = p * ((i > 1 ? u[i-1] : 0.0) - 2u[i] + (i < n ? u[i+1] : 0.0)); end; nothing)
+sc_heat!(du, u, p, t) = (n = length(u); for i in 1:n; du[i] = p * ((i > 1 ? u[i - 1] : 0.0) - 2u[i] + (i < n ? u[i + 1] : 0.0)); end; nothing)
 sc_heat_u0() = [exp(-(i - 10.0)^2 / 4) for i in 1:20]
 sc_tridiagonal() = spdiagm(-1 => ones(19), 0 => ones(20), 1 => ones(19))
 sc_diag!(du, u, p, t) = (for i in eachindex(u); du[i] = -p * i * u[i]; end; nothing)

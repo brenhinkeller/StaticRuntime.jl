@@ -67,7 +67,7 @@ end
 FinalizerNever() = FinalizerNever(false)
 finalizer_never() = per_program(FinalizerNever)
 
-@generated function finalizer_site_id(::Type{F}, ::Type{T}) where {F,T}
+@generated function finalizer_site_id(::Type{F}, ::Type{T}) where {F, T}
     # (a number that is made of the types of the site, and not of how many sites there were before: the program is the
     # same whatever was compiled before it)
     id = Int(hash((string(F), string(T))) >> 2)
@@ -77,7 +77,7 @@ end
 # The list of the finalizers of the site: (address of the object, function), an object of the program that it changes. The address is kept complemented (`~addr`): the list is memory that has references (when the
 # function holds one, a closure that captured an array), which the collector looks through, taking any word that could
 # be the address of an object to be one: the address, as it was, kept the object, and its finalizer never ran.
-finalizer_registry(::Type{F}, ::Type{T}) where {F,T} = per_program(Vector{Tuple{UInt,F}}, Tuple{F,T})
+finalizer_registry(::Type{F}, ::Type{T}) where {F, T} = per_program(Vector{Tuple{UInt, F}}, Tuple{F, T})
 
 @generated function finalizer_marker(::Val{ID}) where {ID}
     ir = "declare void @static_finalizer_marker(i64)\ndefine void @marker() alwaysinline {\n  call void @static_finalizer_marker(i64 $ID)\n  ret void\n}"
@@ -86,7 +86,7 @@ end
 
 
 # run the finalizer that the site has for the object at `addr`
-@noinline function run_finalizer(::Val{ID}, ::Type{F}, ::Type{T}, addr::UInt) where {ID,F,T}
+@noinline function run_finalizer(::Val{ID}, ::Type{F}, ::Type{T}, addr::UInt) where {ID, F, T}
     finalizer_marker(Val(ID))
     registry = finalizer_registry(F, T)
     i = 1
@@ -107,7 +107,7 @@ end
     return nothing
 end
 
-@noinline function finalizer_site(f::F, o::T) where {F,T}
+@noinline function finalizer_site(f::F, o::T) where {F, T}
     id = finalizer_site_id(F, T)
     addr = UInt(pointer_from_objref(o))
     # (a collection that runs while the registry grows would run the finalizers that are ready, which take theirs out of

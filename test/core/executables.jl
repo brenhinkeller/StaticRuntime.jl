@@ -171,7 +171,7 @@ end
 # program's own code, the runtime that is linked into it and the collector, and links it (an executable through the C
 # wrapper whose `main` calls the entry point, on macOS too)
 function l2c_text(n::Int)
-    d = Dict{String,Int}()
+    d = Dict{String, Int}()
     for i in 1:n
         d[string("k", i % 7)] = get(d, string("k", i % 7), 0) + i
     end

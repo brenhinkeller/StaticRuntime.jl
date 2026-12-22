@@ -18,7 +18,7 @@ using FunctionWrappers: FunctionWrappers, FunctionWrapper
 
 # (the arguments are converted to the types of the signature, and the result to its type, as the wrapper does before and
 # after its call)
-@override @inline function (f::FunctionWrapper{Ret,Args})(args...) where {Ret,Args}
+@override @inline function (f::FunctionWrapper{Ret, Args})(args...) where {Ret, Args}
     obj = getfield(f, :obj)
     return FunctionWrappers.convert_ret(Ret, obj[](convert_arguments(Args, args)...))
 end

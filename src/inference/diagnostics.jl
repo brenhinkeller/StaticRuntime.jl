@@ -72,7 +72,7 @@ function show_inference_error(io::IO, e::InferenceError)
         println(io, "\n", note)
     end
     print(io, "\nHints: a type that is only known when the program runs (`Val(n)`, `SVector{n}`, a `Vector` where a `Tuple` or `SVector` is meant) is the usual cause; ",
-              "give it as a constant, or in the type of an argument. `strict = false` does not help here: the return type has to be concrete.")
+          "give it as a constant, or in the type of an argument. `strict = false` does not help here: the return type has to be concrete.")
 end
 
 # the global variable that is not `const` that an argument is (read directly, or by a statement before), or `nothing`
@@ -223,7 +223,7 @@ function explain_codeinfo!(path::Vector{String}, notes::Vector{String}, ci::Core
             abstract = [T for T in argtypes if !isconcretetype(T) && !(T isa Union && all(isconcretetype, Base.uniontypes(T)))]
             if !isempty(abstract)
                 push!(notes, string("The call `", abbreviate_types(line; width = 160), "` has arguments whose types are not concrete (", join(unique(string.(abstract)), ", "),
-                                   "), so no method could be chosen when compiling: its result is `Union{}` for the compiler, whatever it does when the program runs."))
+                                    "), so no method could be chosen when compiling: its result is `Union{}` for the compiler, whatever it does when the program runs."))
             else
                 push!(notes, string("The call `", abbreviate_types(line; width = 160), "` is the last in the program that the compiler found to be `Union{}`: it throws, or no method of it fits those argument types."))
             end
@@ -253,7 +253,7 @@ end
 # more), or `other`. That ours is narrower is the slots, and is not a line. A compilation is only a few seconds longer for it, and it is not on unless it is asked for.
 function write_precision_report(c::Compilation, path::AbstractString)
     seen = Set{Core.MethodInstance}()
-    found = Tuple{Int,String,Any,Any}[]
+    found = Tuple{Int, String, Any, Any}[]
     total = 0
     for (mi, owner) in c.inferred
         mi in seen && continue
@@ -363,7 +363,7 @@ function note_census!(c::Compilation, @nospecialize(sv), original, closed::CC.Ar
     caller = sv isa CC.InferenceState ? sv.linfo : sv isa CC.IRInterpretationState ? sv.mi : nothing
     f = closed.argtypes[1]
     callee = CC.widenconst(f)
-    callee = callee isa DataType && isdefined(callee, :instance) ? (callee.instance isa Union{Function,Module,DataType} ? nameof(callee.instance) : nameof(callee)) : callee # (a function that is a value of a type of its own: `Base.BottomRF`)
+    callee = callee isa DataType && isdefined(callee, :instance) ? (callee.instance isa Union{Function, Module, DataType} ? nameof(callee.instance) : nameof(callee)) : callee # (a function that is a value of a type of its own: `Base.BottomRF`)
     for i in 2:length(original)
         original[i] isa Core.TypeofVararg && continue
         T0 = CC.widenconst(original[i])
@@ -456,7 +456,7 @@ function trace_census(c::Compilation, pass::Int)
     end
     trace_dispatch_on() || return
     isempty(census) && return trace("pass ", pass, ": no call was made over the registered types")
-    groups = Dict{Tuple{Any,Any,Int,String},Vector{Int}}()
+    groups = Dict{Tuple{Any, Any, Int, String}, Vector{Int}}()
     for e in census
         push!(get!(Vector{Int}, groups, (e.callee, e.from, e.arg, e.origin)), e.ncand)
     end
@@ -484,7 +484,7 @@ end
 # found one method for, one for each case of a call that is split over a union, and each of the methods of a call that
 # has several
 function flow_callees(info)
-    out = Tuple{Core.MethodInstance,Any}[]
+    out = Tuple{Core.MethodInstance, Any}[]
     matches = Core.MethodMatch[]
     if info isa CC.MethodMatchInfo
         append!(matches, info.results.matches)
@@ -504,7 +504,7 @@ function record_flow_arguments!(facts, ir::CC.IRCode, mi::Core.MethodInstance)
     for pc in 1:length(ir.stmts)
         st = ir.stmts[pc][:stmt]
         st isa Expr || continue
-        callees = Tuple{Core.MethodInstance,Any}[]
+        callees = Tuple{Core.MethodInstance, Any}[]
         first_arg = 0
         if st.head === :invoke
             target = st.args[1]
@@ -595,7 +595,7 @@ end
 # that it had, and the number of cases that it was split in (the product of the numbers of types of its arguments). Only
 # kept when `DISPATCH_STATS_ON[]` is set.
 const DISPATCH_STATS_ON = Ref(false)
-const DISPATCH_STATS = Dict{String,NamedTuple{(:visits, :cases, :registered),Tuple{Int,Int,Bool}}}()
+const DISPATCH_STATS = Dict{String, NamedTuple{(:visits, :cases, :registered), Tuple{Int, Int, Bool}}}()
 function note_dispatch_split!(@nospecialize(f), original, argtypes, registered::Bool)
     DISPATCH_STATS_ON[] || return
     fname = f isa Function ? string(nameof(f)) : f isa Type ? string(f) : string(nameof(typeof(f)))

@@ -97,7 +97,7 @@ end
         @test replaced(String, Int, Int) === g
         @test replaced(Float64) === nothing # (a call that it has no method for is the call of `f`)
         @test replaced(Int, Int) === nothing
-        @test replaced(Union{Int,Float64}) === nothing # (the types that are not known are not a type that it covers)
+        @test replaced(Union{Int, Float64}) === nothing # (the types that are not known are not a type that it covers)
         @test replaced(Vararg{Int}) === g # (arguments that are not known in number)
         @test StaticRuntime.target_replacement(StaticRuntime.REGISTRY.replacements, StaticRuntime.cross_target("wasm64-unknown-unknown"), false, f) === g # (types not given: any call)
     finally
@@ -108,7 +108,7 @@ end
 # `static_llvm_module` is given the hooks that a program is: the module is post-processed (the runtime is linked to it), and finalized, by the caller's `llvm_finalize` or the target's
 @testset "Hooks of static_llvm_module" begin
     main = StaticRuntime.make_main(() -> 0)
-    types = Tuple{Int,Ptr{Ptr{UInt8}}}
+    types = Tuple{Int, Ptr{Ptr{UInt8}}}
     finalized = Ref(0)
     postprocessed = Ref(0)
     # (`llvm_finalize` is called once, on the module that `llvm_postprocess` has made)
@@ -206,7 +206,7 @@ end
         redirect_stderr(io) do
             Test.with_logger(logger) do
                 try
-                    StaticRuntime.make_executable(entry, Tuple{Int,Ptr{Ptr{UInt8}}}, dir, "entry_exe"; target)
+                    StaticRuntime.make_executable(entry, Tuple{Int, Ptr{Ptr{UInt8}}}, dir, "entry_exe"; target)
                     false
                 catch e
                     e isa ProcessFailedException

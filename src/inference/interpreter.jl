@@ -43,7 +43,7 @@ const OverridesInterpreter = GPUCompiler.GPUInterpreter{<:Union{OverridesTableVi
 CC.OptimizationParams(interp::OverridesInterpreter) = CC.OptimizationParams(interp.opt_params; inline_tupleret_bonus = 4_000)
 
 # The variables of a frame, as the hooks are given them.
-const VTypes = Union{Nothing,Vector{CC.VarState}}
+const VTypes = Union{Nothing, Vector{CC.VarState}}
 
 # Julia's own inference of a call of a known function: what a hook of `abstract_call_known` gives when it changes
 # nothing.
@@ -174,7 +174,7 @@ function CC.abstract_call_known(interp::OverridesInterpreter, f::typeof(method_a
 end
 
 # `Core.stderr`, `Core.stdout` and `Core.stdin` are read as `getproperty(Core, :stderr)`,
-# which inference folds to the object that Julia has (and evaluates, without looking at what is in it): 
+# which inference folds to the object that Julia has (and evaluates, without looking at what is in it):
 # the same streams as for Base's globals.
 function standard_stream_of_call(arginfo::CC.ArgInfo)
     at = arginfo.argtypes

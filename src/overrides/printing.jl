@@ -182,7 +182,7 @@ end
 # the type of the stream)
 sprint_context(io::BufIO, ::Nothing) = io
 
-sprint_context(io::BufIO, ::Union{LibcStream,BufIO}) = io
+sprint_context(io::BufIO, ::Union{LibcStream, BufIO}) = io
 
 sprint_context(io::BufIO, ::IOBuffer) = io # (a buffer as the context, as `alignment` gives it: it has no properties)
 
@@ -291,7 +291,7 @@ end
 
 @override Base._typeinfo_implicit(::Type{T}) where {T} = static_implicit(T)
 
-@generated function typeinfo_prefix_static(::Type{TI}, X::XT) where {TI,XT}
+@generated function typeinfo_prefix_static(::Type{TI}, X::XT) where {TI, XT}
     typeinfo = XT <: TI ? TI : Any
     eltype_ctx = Base.typeinfo_eltype(typeinfo)
     eltype_X = eltype(XT)
@@ -319,7 +319,7 @@ end
 # constant, has it of the type `Any` without this, and then `show` of a vector to it is `Union{}`, wider than nothing,
 # and the result of `sprint` with the context that is a constant was discarded for being wider than that: `repr(v;
 # context = :compact => true)`)
-Base.typeinfo_prefix(io::ShowStream, X) = typeinfo_prefix_static(typeinfo_of(io), X)::Tuple{String,Bool}
+Base.typeinfo_prefix(io::ShowStream, X) = typeinfo_prefix_static(typeinfo_of(io), X)::Tuple{String, Bool}
 
 ## `Symbol`s
 
@@ -484,8 +484,8 @@ end
 # `print_matrix` makes the matrix a value of the type `Any` for the compiler (`inferencebarrier`), as `show` does (see
 # above)
 @override Base.print_matrix(io::IO, X::AbstractVecOrMat, pre::AbstractString = " ", sep::AbstractString = "  ", post::AbstractString = "",
-                                   hdots::AbstractString = "  \u2026  ", vdots::AbstractString = "\u22ee", ddots::AbstractString = "  \u22f1  ",
-                                   hmod::Integer = 5, vmod::Integer = 5) =
+                            hdots::AbstractString = "  \u2026  ", vdots::AbstractString = "\u22ee", ddots::AbstractString = "  \u22f1  ",
+                            hmod::Integer = 5, vmod::Integer = 5) =
     Base._print_matrix(io, X, pre, sep, post, hdots, vdots, ddots, hmod, vmod, Base.unitrange(axes(X, 1)), Base.unitrange(axes(X, 2)))
 
 # Base lines up the numbers in a column on their decimal points (`1.5` and `22.25`), by finding where the part before
@@ -570,7 +570,7 @@ disable_escape(color::Symbol) = symbol_text(Val(:DISABLE_TEXT_STYLE), color, "\e
 disable_escape(color::Int) = "\e[39m"
 
 @override function Base.output_color_string(buf::IOBuffer, str::String, @nospecialize(color::Union{Int, Symbol}),
-        bold::Bool, italic::Bool, underline::Bool, blink::Bool, reverse::Bool, hidden::Bool)
+                                            bold::Bool, italic::Bool, underline::Bool, blink::Bool, reverse::Bool, hidden::Bool)
     bold && color === :bold && (color = :nothing)
     italic && color === :italic && (color = :nothing)
     underline && color === :underline && (color = :nothing)
@@ -610,7 +610,7 @@ end
 # the other methods are), so it is written out, as `print_implicit` is for `print`.
 @override Base.printstyled(msg...; kwargs...) = printstyled_implicit(msg...; kwargs...)
 
-printstyled_implicit(io::IO, msg...; bold::Bool=false, italic::Bool=false, underline::Bool=false, blink::Bool=false, reverse::Bool=false, hidden::Bool=false, color::Union{Int,Symbol}=:normal) =
+printstyled_implicit(io::IO, msg...; bold::Bool=false, italic::Bool=false, underline::Bool=false, blink::Bool=false, reverse::Bool=false, hidden::Bool=false, color::Union{Int, Symbol}=:normal) =
     Base.with_output_color(print, color, io, msg...; bold=bold, italic=italic, underline=underline, blink=blink, reverse=reverse, hidden=hidden)
 
 printstyled_implicit(msg...; kwargs...) = printstyled_implicit(STDOUT, msg...; kwargs...)

@@ -26,7 +26,7 @@
 # the tasks that wait to run, and the one that runs (`nothing`: the main task, which has not been asked for)
 mutable struct Scheduler
     const runqueue::Vector{Task}
-    current::Union{Nothing,Task}
+    current::Union{Nothing, Task}
     const monitored::Vector{Task} # (those of `errormonitor` that have not ended)
 end
 Scheduler() = Scheduler(Task[], nothing, Task[])

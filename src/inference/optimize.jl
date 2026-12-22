@@ -109,15 +109,15 @@ function constants_decide_the_type(interp, mi::Core.MethodInstance, result::CC.I
     return generic isa DataType && !isconcretetype(generic) && !isabstracttype(generic)
 end
 
-function CC.resolve_todo(mi::Core.MethodInstance, call_result::CC.LocalInferenceResult, call_edge::Union{Nothing,Core.MethodInstance,Core.CodeInstance},
+function CC.resolve_todo(mi::Core.MethodInstance, call_result::CC.LocalInferenceResult, call_edge::Union{Nothing, Core.MethodInstance, Core.CodeInstance},
                          @nospecialize(info::CC.CallInfo), flag::UInt32, state::CC.InliningState{<:OverridesInterpreter})
-    item = @invoke CC.resolve_todo(mi::Core.MethodInstance, call_result::Union{Nothing,CC.LocalInferenceResult}, call_edge::Union{Nothing,Core.MethodInstance,Core.CodeInstance},
+    item = @invoke CC.resolve_todo(mi::Core.MethodInstance, call_result::Union{Nothing, CC.LocalInferenceResult}, call_edge::Union{Nothing, Core.MethodInstance, Core.CodeInstance},
                                    info::CC.CallInfo, flag::UInt32, state::CC.InliningState)
     item isa CC.InvokeCase || return item
     (CC.OptimizationParams(state.interp).inlining && !CC.is_stmt_noinline(flag)) || return item
     constants_decide_the_type(state.interp, mi, call_result.result) || return item
     inferred = CC.get_local_code(call_result)
-    inferred isa CC.InferredCode && inferred.src isa Union{Core.CodeInfo,CC.IRCode,CC.OptimizationState} || return item
+    inferred isa CC.InferredCode && inferred.src isa Union{Core.CodeInfo, CC.IRCode, CC.OptimizationState} || return item
     ir, spec_info, debuginfo = CC.retrieve_ir_for_inlining(mi, inferred.src, true)
     return CC.InliningTodo(mi, ir, spec_info, debuginfo, inferred.effects)
 end
@@ -150,7 +150,10 @@ function CC.finishopt!(interp::OverridesInterpreter, opt::CC.OptimizationState, 
     ir = concretize_namedtuples!(ir)
     ir = remove_unused_type_construction!(ir)
     # (`STATIC_RUNTIME_TRACE=ir:<text>`: the code of the methods whose name has the text in it, as it is now)
-    isempty(t.ir) || (name = string(opt.linfo); occursin(t.ir, name) && trace("the code of ", name, ", optimized:\n", ir))
+    if !isempty(t.ir)
+        name = string(opt.linfo)
+        occursin(t.ir, name) && trace("the code of ", name, ", optimized:\n", ir)
+    end
     return @invoke CC.finishopt!(interp::CC.AbstractInterpreter, opt::CC.OptimizationState, ir::CC.IRCode)
 end
 
@@ -159,7 +162,7 @@ end
 # narrower than the slot's declared type.
 function check_slot_reads!(c::Compilation, ir::CC.IRCode)
     changed = false
-    reads = Dict{Int,SlotKey}() # (the statements that read a slot that was given types, and are checked)
+    reads = Dict{Int, SlotKey}() # (the statements that read a slot that was given types, and are checked)
     for pc in 1:length(ir.stmts)
         st = ir.stmts[pc][:stmt]
         st isa Expr && st.head === :call && length(st.args) >= 3 || continue
@@ -311,7 +314,7 @@ function assert_field_receivers!(ir::CC.IRCode)
             name = CC.argextype(st.args[3], ir)
             name isa Core.Const && (name.val isa Symbol || name.val isa Int) || continue
             having = [T for T in members if T isa DataType && isconcretetype(T) && isstructtype(T) && !(T <: Type) &&
-                                          (name.val isa Symbol ? hasfield(T, name.val) : 1 <= name.val <= fieldcount(T))]
+                      (name.val isa Symbol ? hasfield(T, name.val) : 1 <= name.val <= fieldcount(T))]
             length(having) == 1 && length(members) > 1 || continue
             parts = having
         end
@@ -337,7 +340,7 @@ function expand_tuple_reads!(ir::CC.IRCode)
         (!(i isa Core.Const) && CC.widenconst(i) === Int) || continue
         T = CC.widenconst(CC.argextype(st.args[2], ir))
         (T isa DataType && T <: Tuple && isconcretetype(T) && Base.datatype_fieldcount(T) isa Int && 0 < Base.datatype_fieldcount(T) <= 64) || continue
-        mi = CC.specialize_method(only(methods(index_field)), Tuple{typeof(index_field),T,Int}, Core.svec())
+        mi = CC.specialize_method(only(methods(index_field)), Tuple{typeof(index_field), T, Int}, Core.svec())
         ir.stmts[pc][:stmt] = Expr(:invoke, mi, index_field, st.args[2], st.args[3])
         # (the elements of a tuple of types that is a constant: each is a type that is known, see
         # `types_of_constant_tuple`, where the callee gives the `DataType` that they are all of)
@@ -351,7 +354,7 @@ end
 # a call of `setproperty!`'s one method, which has the name as a value and sets the field with runtime calls. The name is
 # a constant at the call: where `v` is of the field's type the call becomes the `setfield!`, and where `convert` has no
 # method it becomes the error that it gives.
-const SETPROPERTY_SIG = Tuple{typeof(Base.setproperty!),Any,Symbol,Any}
+const SETPROPERTY_SIG = Tuple{typeof(Base.setproperty!), Any, Symbol, Any}
 
 function expand_setproperty!(ir::CC.IRCode)
     for pc in 1:length(ir.stmts)
@@ -369,7 +372,7 @@ function expand_setproperty!(ir::CC.IRCode)
         FT = fieldtype(T, name.val)
         if V <: FT
             ir.stmts[pc][:stmt] = Expr(:call, Core.setfield!, st.args[3], QuoteNode(name.val), st.args[5])
-        elseif FT isa DataType && isempty(methods(convert, Tuple{Type{FT},V}))
+        elseif FT isa DataType && isempty(methods(convert, Tuple{Type{FT}, V}))
             ir.stmts[pc][:stmt] = Expr(:call, Core.throw_methoderror, Base.convert, FT, st.args[5])
         end
     end
@@ -399,7 +402,7 @@ function concretize_namedtuples!(ir::CC.IRCode)
         T = CC.widenconst(CC.argextype(tst.args[2], ir))
         T isa DataType && T <: Tuple && !isconcretetype(T) && !(T isa UnionAll) && length(T.parameters) == length(names.val) || continue
         any(p -> p isa Core.TypeVar || p isa Core.TypeofVararg, T.parameters) && continue
-        N = NamedTuple{names.val,T}
+        N = NamedTuple{names.val, T}
         isconcretetype(N) || continue
         ir.stmts[tt.id][:stmt] = T
         ir.stmts[tt.id][:type] = Core.Const(T)

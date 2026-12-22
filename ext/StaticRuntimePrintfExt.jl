@@ -35,7 +35,7 @@ end
 # the arguments for the specifiers, one by one
 format_specs(buf, pos, f, formats::Tuple, args::Tuple, i, escapechar) = throw(ArgumentError(DYNAMIC_FORMAT_ERROR))
 format_specs(buf, pos, f, ::Tuple{}, ::Tuple{}, i, escapechar) = pos
-function format_specs(buf, pos, f, formats::Tuple{Any,Vararg}, args::Tuple{Any,Vararg}, i, escapechar)
+function format_specs(buf, pos, f, formats::Tuple{Any, Vararg}, args::Tuple{Any, Vararg}, i, escapechar)
     spec = first(formats)
     (spec.dynamic_width || spec.dynamic_precision) && throw(ArgumentError(DYNAMIC_FORMAT_ERROR))
     pos = Printf.fmt(buf, pos, first(args), spec)
@@ -51,7 +51,7 @@ end
 # the length of the output of each specifier
 plength_specs(formats::Tuple, args::Tuple) = throw(ArgumentError(DYNAMIC_FORMAT_ERROR))
 plength_specs(::Tuple{}, ::Tuple{}) = 0
-function plength_specs(formats::Tuple{Any,Vararg}, args::Tuple{Any,Vararg})
+function plength_specs(formats::Tuple{Any, Vararg}, args::Tuple{Any, Vararg})
     spec = first(formats)
     (spec.dynamic_width || spec.dynamic_precision) && throw(ArgumentError(DYNAMIC_FORMAT_ERROR))
     return Base.checked_add(Printf.plength(spec, first(args)), plength_specs(Base.tail(formats), Base.tail(args)))

@@ -63,9 +63,9 @@ dopen(a::DOpenE) = 5
         @test static_result(() -> round(Int, f())) == round(Int, f())
     end
     @testset "Union{Nothing,T}, and a Dict of them" begin
-        f() = (d = Dict{Int,DAnimal}(); d[1] = DALL[1]; d[2] = DALL[3]; s = 0; for (k, a) in d; s += k * dvalue(a); end; s)
+        f() = (d = Dict{Int, DAnimal}(); d[1] = DALL[1]; d[2] = DALL[3]; s = 0; for (k, a) in d; s += k * dvalue(a); end; s)
         @test static_result(f) == f()
-        g() = (x::Union{Nothing,DAnimal} = DALL[2]; x === nothing ? 0 : dvalue(x))
+        g() = (x::Union{Nothing, DAnimal} = DALL[2]; x === nothing ? 0 : dvalue(x))
         @test static_result(g) == g()
     end
     @testset "abstract types that can't be listed stay dynamic (and are rejected)" begin
@@ -147,11 +147,11 @@ dopen(a::DOpenE) = 5
         # (what the code has of the types when it has been optimized, which is when the runtime is added to it)
         type_numbers = Ref(-1)
         check(mod) = (type_numbers[] = length(StaticRuntime.Runtime.type_number_constants(mod)) +
-                          count(a -> StaticRuntime.Runtime.object_type(a) === DataType, keys(StaticRuntime.Runtime.inttoptr_constants(mod)));
+                                       count(a -> StaticRuntime.Runtime.object_type(a) === DataType, keys(StaticRuntime.Runtime.inttoptr_constants(mod)));
                       StaticRuntime.Runtime.link_runtime!(mod))
         main = StaticRuntime.make_main(() -> (s = 0; for a in DALL; s += dvalue(a); end; s))
         ir = SC.GPUCompiler.JuliaContext() do ctx
-            mod = static_llvm_module(main, Tuple{Int,Ptr{Ptr{UInt8}}}; llvm_postprocess = check)
+            mod = static_llvm_module(main, Tuple{Int, Ptr{Ptr{UInt8}}}; llvm_postprocess = check)
             try string(mod) finally SC.LLVM.dispose(mod) end
         end
         @test type_numbers[] == 0 # (no addresses of types in the code that was optimized: they were globals that stood for them)
@@ -272,7 +272,7 @@ end
 # An abstract type of the program (that can't be listed: it has a parametric subtype) of which the program makes no object has no objects at all: a call on one is a `MethodError`, as for
 # a type that is not registered, and is not left to the runtime. (The `Vector{AlgebraicVariable}` of Ferrite's `DofHandler`, which nothing is ever added to.)
 abstract type DNothing end
-struct DNothingA{N} <: DNothing; xs::NTuple{N,Int}; end
+struct DNothingA{N} <: DNothing; xs::NTuple{N, Int}; end
 mutable struct DNothingHolder; items::Vector{DNothing}; end
 @noinline dnothing_holder(n) = DNothingHolder(Vector{DNothing}(undef, n))
 dnothing_size(a::DNothing) = length(a.xs)

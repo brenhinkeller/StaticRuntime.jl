@@ -5,7 +5,7 @@ isdefined(Main, nameof(@__MODULE__)) || Core.eval(Main, :(const $(nameof(@__MODU
 
 struct SerPoint; a::Int; b::Float64; end
 struct SerNested; p::SerPoint; s::String; v::Vector{Int}; end
-mutable struct SerNode; x::Int; next::Union{Nothing,SerNode}; end
+mutable struct SerNode; x::Int; next::Union{Nothing, SerNode}; end
 
 # (a module with a name that is long, as the symbols of its path are kept in the table of what was written, and are a back reference the second time)
 module SerLongModuleName
@@ -22,8 +22,8 @@ serialized(x) = (io = IOBuffer(); serialize(io, x); b = take!(io); println(b); l
 # and the output is compared with what Julia reads.
 
 struct SerRead; a::Int; b::Float64; end
-struct SerReadNested; p::SerRead; s::String; v::Vector{Int}; t::Tuple{Int,String}; end
-mutable struct SerReadNode; x::Int; next::Union{Nothing,SerReadNode}; end
+struct SerReadNested; p::SerRead; s::String; v::Vector{Int}; t::Tuple{Int, String}; end
+mutable struct SerReadNode; x::Int; next::Union{Nothing, SerReadNode}; end
 
 # (in the program: write and read)
 roundtrip(x) = (io = IOBuffer(); serialize(io, x); seekstart(io); deserialize(io))
@@ -50,7 +50,7 @@ roundtrip(x) = (io = IOBuffer(); serialize(io, x); seekstart(io); deserialize(io
             "Vector{String}"             => () -> serialized([opaque("a"), "bc"]),
             "Vector{Symbol}, repeated"   => () -> serialized([:a, :b, :a_long_symbol_name, :a_long_symbol_name]),
             "Vector{Vector{Int}}"        => () -> serialized([[opaque(1)], [2, 3]]),
-            "Vector{Union{Int,Nothing}}" => () -> serialized(Union{Int,Nothing}[opaque(1), nothing]),
+            "Vector{Union{Int,Nothing}}" => () -> serialized(Union{Int, Nothing}[opaque(1), nothing]),
             "Vector{Any}"                => () -> serialized(Any[opaque(1), "a", 2.5]),
             "The same array twice"       => () -> (a = [opaque(1)]; serialized((a, a))),
             "A type as a value"          => () -> serialized(Vector{opaque(Int)}),
@@ -70,17 +70,17 @@ roundtrip(x) = (io = IOBuffer(); serialize(io, x); seekstart(io); deserialize(io
     @testset "Deserialize" begin
         # (`SerReadNode` refers to itself, and its `show` can not be compiled: it is left out of the calls over the types of the program, and compiling warns of that, which is not what is tested)
         Logging.with_logger(Logging.NullLogger()) do
-        check_cases([
-            "an integer"                  => () -> (println(roundtrip(opaque(42))); 0),
-            "a Vector{Float64}"           => () -> (println(roundtrip([opaque(1.0), 2.0])); 0),
-            "a struct and a string"       => () -> (r = roundtrip(SerRead(opaque(1), 2.5))::SerRead; println(r.a, " ", r.b); println(roundtrip("a long string " * string(opaque(1)))); 0),
-            "two types, one write each"   => () -> (a = roundtrip(SerRead(opaque(1), 2.5))::SerRead; b = roundtrip([opaque(3), 4])::Vector{Int}; println(a.a, " ", a.b); println(b); 0),
-            "structs that hold structs"   => () -> (r = roundtrip(SerReadNested(SerRead(opaque(1), 2.0), "s", [1, 2], (3, "t")))::SerReadNested; println(r.p.a, " ", r.p.b, " ", r.s, " ", r.v, " ", r.t); 0),
-            "an object that refers to itself" => () -> (m = SerReadNode(opaque(1), nothing); m.next = m; r = roundtrip(m)::SerReadNode; println(nameof(typeof(r))); println(r.x, " ", r.next === r); 0),
-            "a Dict"                      => () -> (println(roundtrip(Dict(opaque(1) => "x", 2 => "y"))); 0),
-            "an array that is shared"     => () -> (a = [opaque(1)]; r = roundtrip((a, a)); println(r[1] === r[2]); 0),
-            "the type that it is given"   => () -> (r = roundtrip([opaque(1.0), 2.0])::Vector{Float64}; println(sum(r)); 0),
-        ])
+            check_cases([
+                    "an integer"                  => () -> (println(roundtrip(opaque(42))); 0),
+                    "a Vector{Float64}"           => () -> (println(roundtrip([opaque(1.0), 2.0])); 0),
+                    "a struct and a string"       => () -> (r = roundtrip(SerRead(opaque(1), 2.5))::SerRead; println(r.a, " ", r.b); println(roundtrip("a long string " * string(opaque(1)))); 0),
+                    "two types, one write each"   => () -> (a = roundtrip(SerRead(opaque(1), 2.5))::SerRead; b = roundtrip([opaque(3), 4])::Vector{Int}; println(a.a, " ", a.b); println(b); 0),
+                    "structs that hold structs"   => () -> (r = roundtrip(SerReadNested(SerRead(opaque(1), 2.0), "s", [1, 2], (3, "t")))::SerReadNested; println(r.p.a, " ", r.p.b, " ", r.s, " ", r.v, " ", r.t); 0),
+                    "an object that refers to itself" => () -> (m = SerReadNode(opaque(1), nothing); m.next = m; r = roundtrip(m)::SerReadNode; println(nameof(typeof(r))); println(r.x, " ", r.next === r); 0),
+                    "a Dict"                      => () -> (println(roundtrip(Dict(opaque(1) => "x", 2 => "y"))); 0),
+                    "an array that is shared"     => () -> (a = [opaque(1)]; r = roundtrip((a, a)); println(r[1] === r[2]); 0),
+                    "the type that it is given"   => () -> (r = roundtrip([opaque(1.0), 2.0])::Vector{Float64}; println(sum(r)); 0),
+                ])
         end
     end
 

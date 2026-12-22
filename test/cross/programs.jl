@@ -31,7 +31,7 @@ const PROGRAMS = [
     Program("arithmetic", () -> (s = 0; for i in 1:opaque(1000); s += i * i % 7; end; println(s); 0); quick = true),
     Program("floats", () -> (x = opaque(2.5); println(sin(x), " ", exp(x), " ", x^3, " ", sqrt(x), " ", log(x), " ", atan(x, 2.0)); 0); quick = true),
     Program("strings", () -> (s = join(string.(1:opaque(5)), ","); println(uppercase(s), " ", length(s), " ", split(s, ",")); 0); quick = true),
-    Program("collections", () -> (d = Dict{Int,String}(i => string(i^2) for i in 1:opaque(5)); println(sort(collect(d))); println(sum(length.(values(d)))); 0); quick = true),
+    Program("collections", () -> (d = Dict{Int, String}(i => string(i^2) for i in 1:opaque(5)); println(sort(collect(d))); println(sum(length.(values(d)))); 0); quick = true),
     Program("structs", () -> (v = [(i, i / 2, "n$i") for i in 1:opaque(3)]; println(v); 0); quick = true),
     Program("caught", () -> (try; parse(Int, opaque("x")); catch e; showerror(STDERR, e); println(STDERR); end; println("after"); 0); quick = true),
     Program("churn", () -> (keep = Vector{Vector{Int}}(); s = 0; for i in 1:opaque(20000); x = fill(i, 100); s += x[50]; i % 1000 == 0 && push!(keep, x); end; println(s, " ", length(keep), " ", sum(sum, keep)); 0)),
@@ -45,18 +45,18 @@ const PROGRAMS = [
     Program("libm", () -> (x = opaque(0.5); println(round(ccall(:erfc, Float64, (Float64,), x), digits = 9), " ", round(ccall(:erf, Float64, (Float64,), x + 1.0), digits = 9), " ", round(ccall(:tgamma, Float64, (Float64,), x + 2.5), digits = 8), " ", round(ccall(:lgamma, Float64, (Float64,), x + 10.0), digits = 8), " ", round(ccall(:erfc, Float64, (Float64,), x + 3.0), sigdigits = 8)); 0)),
     Program("vectors", () -> (v = UInt8[(i * 37) % 251 for i in 1:opaque(1000)]; h = UInt32(0); for b in v; h = (h << 5 | h >> 27) ⊻ UInt32(b); end; println(sum(Int, v), " ", h, " ", round(sum(abs2, Float64.(v) ./ 7); digits = 6), " ", maximum(v), " ", count(>(100), v)); 0)),
     Program("linear algebra", () -> (A = [4.0 3 2; 6 3 opaque(1.0); 2 1 5]; b = [1.0, 2, 3]; S = [4.0 2 1; 2 5 3; 1 3 6]; r(x) = round.(x; digits = 9) .+ 0.0;
-                               println(r(A \ b), " ", r(inv(A)), " ", round(det(A); digits = 9), " ", r(cholesky(S) \ b), " ", r(A * S), " ", r(A' * b), " ", round(dot(b, A * b); digits = 9), " ", round(norm(A); digits = 9)); 0); quick = true),
+                                     println(r(A \ b), " ", r(inv(A)), " ", round(det(A); digits = 9), " ", r(cholesky(S) \ b), " ", r(A * S), " ", r(A' * b), " ", round(dot(b, A * b); digits = 9), " ", round(norm(A); digits = 9)); 0); quick = true),
     # (BLAS and LAPACK in Julia, for the targets that cannot load the host's; what is printed does not depend on the signs of vectors or the order of eigenvalues)
     Program("decompositions", () -> (a = [sin(i * j) + (i == j) for i in 1:7, j in 1:7]; a[1, 1] = opaque(a[1, 1]); r(x) = round(Int, 1e6 * x); F = qr(a); S = svd(a); E = eigen(a); H = schur(a);
-                               println(r(sum(F \ ones(7))), " ", r(norm(Matrix(F.Q) * F.R - a)), " ", r(sum(S.S)), " ", r(norm(S.U * Diagonal(S.S) * S.Vt - a)), " ", r(sum(abs, E.values)), " ", r(norm(a * E.vectors - E.vectors * Diagonal(E.values))),
-                                       " ", r(norm(H.Z * H.T * H.Z' - a)), " ", r(sum(sqrt(a + 8I))), " ", r(sum(exp(a)))); 0); wasm = true),
+                                     println(r(sum(F \ ones(7))), " ", r(norm(Matrix(F.Q) * F.R - a)), " ", r(sum(S.S)), " ", r(norm(S.U * Diagonal(S.S) * S.Vt - a)), " ", r(sum(abs, E.values)), " ", r(norm(a * E.vectors - E.vectors * Diagonal(E.values))),
+                                             " ", r(norm(H.Z * H.T * H.Z' - a)), " ", r(sum(sqrt(a + 8I))), " ", r(sum(exp(a)))); 0); wasm = true),
     Program("file utilities", () -> (d = mktempdir(); f = joinpath(d, "t.txt"); touch(f); println(isfile(f), " ", filesize(f), " ", isreadable(f), iswritable(f)); open(f, "w") do io; print(io, "hello world"); end; open(f, "r+") do io; truncate(io, 5); end; println(read(f, String), " ", filesize(f)); println(isreadable(joinpath(d, "nope")), iswritable(joinpath(d, "nope"))); cd(d) do; println(isfile("t.txt")); end; touch(f); println(mtime(f) > 1.0e9); n = 0; for (k, v) in ENV; n += 1; end; println(n > 0, " ", length(ENV) == n, " ", length(gethostname()) > 0); rm(d; recursive = true); 0)),
     Program("random", () -> (rng = Xoshiro(42); println(rand(rng), " ", rand(rng, 1:100), " ", randn(rng) < 10); Random.seed!(7); println(rand(1:1000), " ", length(randstring(5))); Random.seed!(); println(0.0 <= rand() < 1.0, " ", rand(RandomDevice(), UInt8) >= 0x00); 0)),
     Program("directory", () -> (d = mktempdir(); write(joinpath(d, "b"), "1"); write(joinpath(d, "a"), "2"); println(readdir(d)); rm(d; recursive = true); 0)),
     Program("environment", () -> (println(get(ENV, "STATIC_RUNTIME_CROSS_NO_SUCH_VARIABLE", "unset")); 0)),
     # (`echo`, `true` and `false` are not programs on Windows: `cmd /c` is, and writes a carriage return as well, which `strip` takes away)
     Program("process", () -> (say = StaticRuntime.program_system() isa StaticRuntime.Windows ? `cmd /c echo from a process` : `echo from a process`; run(pipeline(say; stdout = devnull)); println(strip(read(say, String)));
-                            println(success(StaticRuntime.program_system() isa StaticRuntime.Windows ? `cmd /c exit 0` : `true`), success(StaticRuntime.program_system() isa StaticRuntime.Windows ? `cmd /c exit 1` : `false`)); 0)),
+                              println(success(StaticRuntime.program_system() isa StaticRuntime.Windows ? `cmd /c exit 0` : `true`), success(StaticRuntime.program_system() isa StaticRuntime.Windows ? `cmd /c exit 1` : `false`)); 0)),
 ]
 
 """
@@ -82,7 +82,7 @@ Make each of the `programs` (a `Vector` of `Program`) for `target` (a `StaticTar
 is not one to check, and is in `refused`, with the reason.
 """
 function build_programs(target, outdir::AbstractString; programs = programs_for(target), record::Bool = true)
-    built, refused = String[], Pair{String,String}[]
+    built, refused = String[], Pair{String, String}[]
     mkpath(outdir)
     for program in programs
         name = program.name

@@ -79,7 +79,7 @@ end
 const CRASH_REPORTS = Ref(0)
 function rerun_counts(exe)
     runs_of(cmd) = begin
-        ends = Dict{Tuple{Int,Int},Int}()
+        ends = Dict{Tuple{Int, Int}, Int}()
         for _ in 1:20
             p = run(pipeline(ignorestatus(cmd); stdin = devnull, stdout = devnull, stderr = devnull))
             key = (p.exitcode, p.termsignal)
@@ -231,7 +231,7 @@ returns, must match what it does in Julia. With `inputs = Ref{Union{Missing,Bool
 there whether the program of `f` computes something from a value that is only known when it runs (see
 [`input_dependent_cases`](@ref)).
 """
-function static_status(f; inputs::Union{Nothing,Base.RefValue{Union{Missing,Bool}}} = nothing, kwargs...)
+function static_status(f; inputs::Union{Nothing, Base.RefValue{Union{Missing, Bool}}} = nothing, kwargs...)
     dir = mktempdir()
     main = make_main(f; isolate = inputs !== nothing)
     exe = try
@@ -305,7 +305,7 @@ function split_batch(text::AbstractString, n::Int)
     marks = collect(eachmatch(r"@@case (\d+)@@\n", text))
     for (k, m) in enumerate(marks)
         i = parse(Int, m.captures[1])
-        stop = k < length(marks) ? marks[k+1].offset - 1 : lastindex(text)
+        stop = k < length(marks) ? marks[k + 1].offset - 1 : lastindex(text)
         1 <= i <= n && (parts[i] = text[m.offset+ncodeunits(m.match):stop])
     end
     return parts
@@ -321,18 +321,18 @@ again on its own, so that each gets the status it would have alone.
 With `inputs` (a `Vector{Union{Missing,Bool}}` of the length of `fs`), each element is set to whether that case's program
 computes anything from a value only known when it runs (see [`input_dependent_cases`](@ref)), or `missing` if not known.
 """
-function static_status_batch(fs::AbstractVector; inputs::Union{Nothing,AbstractVector} = nothing, kwargs...)
+function static_status_batch(fs::AbstractVector; inputs::Union{Nothing, AbstractVector} = nothing, kwargs...)
     n = length(fs)
     inputs === nothing || fill!(inputs, missing)
     single(i) = if inputs === nothing
         static_status(fs[i]; kwargs...)
     else
-        r = Ref{Union{Missing,Bool}}(missing)
+        r = Ref{Union{Missing, Bool}}(missing)
         status = static_status(fs[i]; inputs = r, kwargs...)
         inputs[i] = r[]
         status
     end
-    n <= 1 && return Tuple{Symbol,String}[single(i) for i in 1:n]
+    n <= 1 && return Tuple{Symbol, String}[single(i) for i in 1:n]
     mismatched = Int[]
     try
         main = make_batch_main(fs; isolate = inputs !== nothing)
@@ -349,7 +349,7 @@ function static_status_batch(fs::AbstractVector; inputs::Union{Nothing,AbstractV
         @debug "a batch of cases was not run as one program; they are compiled one by one" exception = (e, catch_backtrace())
         mismatched = collect(1:n) # (it does not compile, or crashes: which of them is found by compiling each)
     end
-    return Tuple{Symbol,String}[i in mismatched ? single(i) : (:ok, "") for i in 1:n]
+    return Tuple{Symbol, String}[i in mismatched ? single(i) : (:ok, "") for i in 1:n]
 end
 
 ## Whether a case computes something when it runs
@@ -432,7 +432,7 @@ function values_from_input(roots::Vector{LLVM.Function})
         end
     end
     s = InputValues(roots, Set{Ptr{Cvoid}}(), Set{Ptr{Cvoid}}(), Ref(false))
-    params = Set{Tuple{Ptr{Cvoid},Int}}() # (function, argument) that is given one
+    params = Set{Tuple{Ptr{Cvoid}, Int}}() # (function, argument) that is given one
     returns = Set{Ptr{Cvoid}}()           # functions that return one
     changed = Ref(true)
     add!(set, x) = (x in set || (push!(set, x); changed[] = true); nothing)
@@ -563,9 +563,9 @@ end
 # The symbols that a program may leave to the C library: the functions that `ccall` by name resolves to it
 # (`Runtime.LIBC_FUNCTIONS`), and the ones that the runtime and the files call
 const LIBC_SYMBOLS = Tuple(union(Runtime.LIBC_FUNCTIONS, ["printf", "fprintf", "sigsetjmp", "siglongjmp", "fopen", "fclose", "fgetc", "ungetc", "fseek", "ftell", "getc", "putc",
-                                                    "__stdoutp", "__stderrp", "__stdinp", "stdout", "stderr", "stdin",
-                                                    # (the universal C library of Windows has its streams and `printf` as these)
-                                                    "__acrt_iob_func", "__iob_func", "__stdio_common_vfprintf"]))
+                                                          "__stdoutp", "__stderrp", "__stdinp", "stdout", "stderr", "stdin",
+                                                          # (the universal C library of Windows has its streams and `printf` as these)
+                                                          "__acrt_iob_func", "__iob_func", "__stdio_common_vfprintf"]))
 
 """
     undefined_symbols(f, types; allow = LIBC_SYMBOLS) -> Vector{String}
@@ -594,8 +594,8 @@ end
 undefined_symbols(f; kwargs...) = undefined_symbols(make_main(f), (Int, Ptr{Ptr{UInt8}}); kwargs...)
 
 const ALLOCATORS = ("gpu_gc_pool_alloc", "julia.gc_alloc_bytes", "jl_alloc_genericmemory_unchecked",
-                        "ijl_alloc_string", "ijl_box_int64", "ijl_box_uint64", "ijl_box_int32", "ijl_box_uint32", "ijl_box_char",
-                        "ijl_box_int8", "ijl_box_uint8", "ijl_box_int16", "ijl_box_uint16", "ijl_box_float32", "ijl_box_float64",)
+                    "ijl_alloc_string", "ijl_box_int64", "ijl_box_uint64", "ijl_box_int32", "ijl_box_uint32", "ijl_box_char",
+                    "ijl_box_int8", "ijl_box_uint8", "ijl_box_int16", "ijl_box_uint16", "ijl_box_float32", "ijl_box_float64",)
 
 """
     allocation_sites(f, types) -> Int

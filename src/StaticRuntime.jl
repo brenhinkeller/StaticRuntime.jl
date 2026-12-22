@@ -217,7 +217,7 @@ end
 function check_options(name::Symbol, foreign::Bool, target, libraries, gc, product)
     libraries === nothing || libraries in (:system, :bundle, :replace, :error) || throw(ArgumentError("`libraries` is `:system`, `:bundle`, `:replace` or `:error`, not `$(repr(libraries))`"))
     # (a cosmopolitan target is a program for the architecture that it is of, which `compile_executable` makes, and merges with those of the others, in one file: a library, or the code of a program, is not made for it)
-    name === :compile_executable || !(target === :cosmopolitan || target isa Union{AbstractVector,Tuple} || is_cosmopolitan(target)) ||
+    name === :compile_executable || !(target === :cosmopolitan || target isa Union{AbstractVector, Tuple} || is_cosmopolitan(target)) ||
         throw(ArgumentError("$COSMOPOLITAN_ONLY (not `$name`)"))
     target = resolve_target(target)
     product in (:executable, :object, :llvmir) || throw(ArgumentError("`output` is `:executable`, `:object` or `:llvmir`, not `$(repr(product))`"))
@@ -263,7 +263,7 @@ end
 # `make(entry_args, job, kw)` makes the code of the entry point: `job` is what StaticCompiler is asked with (`method_table`, `params`, `target` (a `Target`: see cross.jl), `llvm_postprocess`, `strip`, `small`), and `kw` the other keywords.
 function front_end(make, name::Symbol, @nospecialize(args...); program::Bool = false, foreign::Bool = false, bounded::Bool = false, product::Symbol = :executable,
                    method_table = method_table, params = nothing, strict::Bool = true, stub_errors::Bool = true, allow = (), gc = default_gc(), target = default_target(),
-                   libraries::Union{Symbol,Nothing} = nothing, small::Bool = false, optimize::Union{Bool,Symbol} = default_optimize(), merge_functions::Bool = true, strip::Bool = true, llvm_postprocess = nothing, inspect_llvm = nothing,
+                   libraries::Union{Symbol, Nothing} = nothing, small::Bool = false, optimize::Union{Bool, Symbol} = default_optimize(), merge_functions::Bool = true, strip::Bool = true, llvm_postprocess = nothing, inspect_llvm = nothing,
                    split_limit::Int = DEFAULT_SPLIT_LIMIT, dispatch_limit::Int = DEFAULT_DISPATCH_LIMIT, slot_limit::Int = DEFAULT_SLOT_LIMIT, regexes = (), kwargs...)
     # (before the target is looked at: what the toolchain is says which C library a program for Windows has)
     get(kwargs, :llvm_to_clang, false) === true && target isa Target && (target = ir_target(target))
@@ -304,13 +304,13 @@ run_front_end(make, name::Symbol, @nospecialize(args...); kwargs...) = Base.invo
 # into a `main(argc, argv)` of their own.
 const CommandLine = Tuple{Vector{String}}
 const NoArguments = Tuple{}
-const CMain = Tuple{Int,Ptr{Ptr{UInt8}}}
+const CMain = Tuple{Int, Ptr{Ptr{UInt8}}}
 
 "The arguments of the command line, without the name of the program, as in `Base.ARGS`. (Not inlined: the allocations in its loop are as many as the arguments, which `allocation_is_finite` has to know.)"
 @noinline function command_line_arguments(argc::Int, argv::Ptr{Ptr{UInt8}})
     args = Vector{String}(undef, max(argc - 1, 0))
     for i in 2:argc
-        args[i-1] = unsafe_string(unsafe_load(argv, i))
+        args[i - 1] = unsafe_string(unsafe_load(argv, i))
     end
     return args
 end
@@ -326,7 +326,7 @@ run_entry(::Type{NoArguments}, f, argc::Int, argv::Ptr{Ptr{UInt8}}) = exit_statu
 
 # A function `main(argc::Int, argv::Ptr{Ptr{UInt8}})` that runs `f` as the signature says, named `name`. The entry point of the
 # executable has the name of the function, so it is made in a module of its own.
-function entry_point(types::Type{<:Union{CommandLine,NoArguments}}, f, name::AbstractString)
+function entry_point(types::Type{<:Union{CommandLine, NoArguments}}, f, name::AbstractString)
     entry = Module(:StaticEntryPoint)
     Core.eval(entry, :(function $(Symbol(name))(argc::Int, argv::Ptr{Ptr{UInt8}})
         return $run_entry($types, $f, argc, argv)
@@ -363,7 +363,7 @@ The argument `types` may be specified as a tuple of types, or as the equivalent 
 """
 compile_executable(f::Function; kwargs...) = compile_executable(f, NoArguments; kwargs...)
 compile_executable(f::Function, types::Tuple, args...; kwargs...) = compile_executable(f, Base.to_tuple_type(types), args...; kwargs...)
-function compile_executable(f::Function, types::Type{<:Union{CommandLine,NoArguments}}, path::AbstractString = pwd(), name::AbstractString = string(nameof(f)); kwargs...)
+function compile_executable(f::Function, types::Type{<:Union{CommandLine, NoArguments}}, path::AbstractString = pwd(), name::AbstractString = string(nameof(f)); kwargs...)
     return compile_executable(entry_point(types, f, name), CMain, path, String(name); kwargs...)
 end
 function compile_executable(@nospecialize(args...); output::Symbol = :executable, kwargs...)

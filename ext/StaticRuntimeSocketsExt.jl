@@ -26,7 +26,10 @@ error_name(::Linux, code) = code == 111 ? "connection refused (ECONNREFUSED)" : 
     code == 104 ? "connection reset by peer (ECONNRESET)" : code == 32 ? "broken pipe (EPIPE)" : Libc.strerror(code)
 
 # `struct sockaddr` starts with the family: after its length on macOS, and in two bytes on Linux
-set_family!(::MacOS, address::Vector{UInt8}, family) = (address[1] = length(address) % UInt8; address[2] = family % UInt8)
+function set_family!(::MacOS, address::Vector{UInt8}, family)
+    address[1] = length(address) % UInt8
+    address[2] = family % UInt8
+end
 set_family!(::Linux, address::Vector{UInt8}, family) = (address[1] = family % UInt8)
 
 # the offset of `ai_addr` in `struct addrinfo` (it and `ai_canonname` are in the other order on Linux)
@@ -117,7 +120,7 @@ end
 @override function Sockets.getaddrinfo(host::AbstractString)
     addresses = Sockets.getalladdrinfo(String(host))
     isempty(addresses) && throw(DNSError(host, Int32(Base.UV_EAI_NONAME)))
-    return addresses[1]::Union{IPv4,IPv6}
+    return addresses[1]::Union{IPv4, IPv6}
 end
 
 @override function Base.show(io::IO, err::DNSError)

@@ -21,9 +21,9 @@ const TU_PAIRS = (:a => 1, :b => "x", :c => 2.5)
     tu_zip_same() = @opaque((s = 0; for (a, b) in zip((1, 2), ("x", "yy")); s += a + length(b); end; s))
     tu_in() = @opaque((1 in (1, "a")) + 2 * ("a" in (1, "a")) + 4 * (:q in (1, "a")))
 
-    tuple_cases = [tu_for_print, tu_for_lengths, tu_for_const, tu_index_runtime, tu_index_bounds, tu_index_zero, 
+    tuple_cases = [tu_for_print, tu_for_lengths, tu_for_const, tu_index_runtime, tu_index_bounds, tu_index_zero,
         tu_collect, tu_collect_values, tu_homogeneous, tu_union_field, tu_map, tu_reverse_first, tu_zip_same, tu_in,]
-        
+
     check_cases(tuple_cases)
 end
 
@@ -53,7 +53,7 @@ end
 @testset "Iterating a tuple of different types" begin
     check_cases([
         "iterating a mixed tuple" => () -> (s = 0; for x in (1, 2.5, 3); s += x; end; println(s); 0),
-    "tuple/loop" => @opaque(() -> (s = 0; for x in (1, 2, 3); s += x; end; s)),
+        "tuple/loop" => @opaque(() -> (s = 0; for x in (1, 2, 3); s += x; end; s)),
     ])
 end
 
@@ -65,7 +65,7 @@ tu_make3(r, label::Symbol, value) = (; region = r, label, value)
     check_cases([
         "two fields"      => () -> (a = tu_make(:face, tu_any_value()); a.label === :face && a.value === :red ? 1 : 0),
         "three fields"    => () -> (a = tu_make3(2:5, :face, tu_any_value()); first(a.region) + length(a.region) + (a.value === :red ? 10 : 0)),
-        "in a Vector"     => () -> (v = Vector{@NamedTuple{label::Symbol,value::Any}}(); push!(v, tu_make(:a, tu_any_value())); push!(v, tu_make(:b, 3)); length(v) + (v[2].value === 3 ? 10 : 0)),
+        "in a Vector"     => () -> (v = Vector{@NamedTuple{label::Symbol, value::Any}}(); push!(v, tu_make(:a, tu_any_value())); push!(v, tu_make(:b, 3)); length(v) + (v[2].value === 3 ? 10 : 0)),
         "a mix"           => () -> (a = tu_make(:x, opaque("text")); b = tu_make(:y, opaque(2.5)); ncodeunits(a.value) + b.value),
     ])
 end
@@ -75,8 +75,8 @@ end
     # `Dict` of pairs of different types
     di_mixed() = (d = Dict(:a => 1, :b => "x"); length(d))
     di_mixed_numbers() = (d = Dict(:a => 1, :b => 2.5); length(d))
-    di_typed_any() = (d = Dict{String,Any}("a" => 1, "b" => "x"); length(d))
-    di_any_any() = (d = Dict{Any,Any}(1 => "a", "b" => 2.0); length(d))
+    di_typed_any() = (d = Dict{String, Any}("a" => 1, "b" => "x"); length(d))
+    di_any_any() = (d = Dict{Any, Any}(1 => "a", "b" => 2.0); length(d))
     di_many_types() = (d = Dict("a" => 1, "b" => "x", "c" => [1, 2], "d" => (1, 2)); length(d))
     di_lookup() = (d = Dict(:a => 1, :b => "x", :c => 2.5); d[:a] + 1 + length(d[:b]) + round(Int, d[:c]))
     di_haskey_get() = (d = Dict("a" => 1, "b" => "x"); haskey(d, "a") + 2 * haskey(d, "z") + 4 * (get(d, "z", 7) == 7))
@@ -88,19 +88,19 @@ end
     di_order_mixed() = (println(Dict("a1" => 1, "a2" => "x", "a3" => 3, "a4" => "y", "a5" => 5, "a6" => "z", "a7" => 7, "a8" => "w", "a9" => 9, "a10" => "v", "a11" => 11, "a12" => "u")); 0)
     di_order_widening() = (println(Dict(:a => 1, :b => 2, :c => 3.5, :d => 4, :e => 5, :f => "s", :g => 7, :h => 8, :i => 9)); 0)
     di_types() = (println(typeof(Dict(:a => 1, :b => 2.5))); println(typeof(Dict(:a => 1, :b => "x"))); println(typeof(Dict(:a => 1, :b => "x", :c => 2.5)));
-                println(typeof(Dict(1 => 1, 2.0 => 2))); println(typeof(Dict("a" => 1, "b" => nothing))); println(typeof(Dict("a" => 1, "b" => missing))); 0)
+                  println(typeof(Dict(1 => 1, 2.0 => 2))); println(typeof(Dict("a" => 1, "b" => nothing))); println(typeof(Dict("a" => 1, "b" => missing))); 0)
     di_empty_and_single() = (println(typeof(Dict())); println(Dict(:a => 1)); println(typeof(Dict(1 => "a", 2 => "b"))); 0)
     di_merge() = (d = merge(Dict(:a => 1), Dict(:b => "x")); length(d))
-    di_setindex_mixed() = @opaque((d = Dict{Symbol,Any}(); d[:a] = 1; d[:b] = "x"; d[:c] = 2.5; length(d)))
+    di_setindex_mixed() = @opaque((d = Dict{Symbol, Any}(); d[:a] = 1; d[:b] = "x"; d[:c] = 2.5; length(d)))
     di_from_pairs_const() = @opaque((d = Dict(TU_PAIRS...); length(d) + length(d[:b])))
     di_vector_of_tuples() = (d = Dict([(1, "a"), (2, "b")]); length(d))
     di_generator() = @opaque((d = Dict(i => i^2 for i in 1:5); length(d)))
     di_zip() = (d = Dict(zip([1, 2, 3], ["a", "b", "c"])); length(d))
     di_pairs_namedtuple() = @opaque((d = Dict(pairs((a = 1, b = 2))); length(d)))
 
-    dict_cases = [di_mixed, di_mixed_numbers, di_typed_any, di_any_any, di_many_types, di_lookup, di_haskey_get, di_iterate, di_print, di_repr, di_order_same, di_order_mixed, 
+    dict_cases = [di_mixed, di_mixed_numbers, di_typed_any, di_any_any, di_many_types, di_lookup, di_haskey_get, di_iterate, di_print, di_repr, di_order_same, di_order_mixed,
         di_order_widening, di_types, di_empty_and_single, di_merge, di_setindex_mixed, di_from_pairs_const, di_vector_of_tuples, di_generator, di_zip, di_pairs_namedtuple]
-    
+
     check_cases(dict_cases)
 end
 
@@ -120,11 +120,11 @@ tj_text(T) = (println(T); 0)
     check_cases([
         "typejoin of two"             => () -> tj_text(typejoin(Int, Float64)),
         "typejoin of three"           => () -> tj_text(typejoin(Int, Float64, Bool)),
-        "typejoin of tuples"          => () -> tj_text(typejoin(Tuple{Int,Float64}, Tuple{Int,Int})),
+        "typejoin of tuples"          => () -> tj_text(typejoin(Tuple{Int, Float64}, Tuple{Int, Int})),
         "typejoin that is Any"        => () -> tj_text(typejoin(Int, String)),
-        "typejoin of a Union"         => () -> tj_text(typejoin(Union{Int,Float64}, Float32)),
+        "typejoin of a Union"         => () -> tj_text(typejoin(Union{Int, Float64}, Float32)),
         "typejoin of the types of a Union" => () -> (x = opaque(1) > 0 ? 1 : 2.5; y = opaque(1) > 0 ? Float32(1) : 2; tj_text(typejoin(typeof(x), typeof(y)))),
-        "promote_type of tuples"      => () -> tj_text(promote_type(Tuple{Int,Float32}, Tuple{Float64,Float64})),
+        "promote_type of tuples"      => () -> tj_text(promote_type(Tuple{Int, Float32}, Tuple{Float64, Float64})),
         "eltype of a mixed vector"    => () -> (v = [opaque(1), 2.5, Float32(3)]; println(eltype(v), " ", sum(v)); 0),
         "typejoin stored in a Vector{Any}" => () -> (v = Any[typejoin(Int, Float64), Int]; push!(v, String); println(length(v)); 0), # (a type read back out of a `Vector{Any}` is not supported yet)
     ])
@@ -137,7 +137,7 @@ const UNION_TUPLE_ANY = Any[1, 2.5]
     check_cases([
         "returned by a function that is not inlined" => () -> (p = union_tuple(opaque(1)); p[2] * 10 + length(p[1])),
         "stored in an array"                         => () -> (v = [union_tuple(opaque(1)), union_tuple(opaque(-1))]; length(v[1][1]) * 10 + v[2][2]),
-        "made by enumerate"                          => () -> (s = 0.0; for (i, x) in enumerate(UNION_TUPLE_ANY[1:opaque(2)]); s += i * (x::Union{Int,Float64}); end; s),
+        "made by enumerate"                          => () -> (s = 0.0; for (i, x) in enumerate(UNION_TUPLE_ANY[1:opaque(2)]); s += i * (x::Union{Int, Float64}); end; s),
         "a pair of values of two types"              => () -> (t = (opaque(1) > 1 ? 1 : 2.5, "s"); println(t[1] + 1, " ", t[2]); 0),
     ])
 end
@@ -155,10 +155,10 @@ tuple_table_sum(n) = (nodes = TUPLE_TABLE[n]; s = 0.0; for i in 1:n; s += nodes[
 end
 
 # A type that has a `Bool` in it that is only known when the program runs is one of two types
-struct FlagBatch{B,A}; n::Int; end
+struct FlagBatch{B, A}; n::Int; end
 struct FlagOnly{A}; n::Int; end
 flag_batch(b, n) = FlagBatch{3, n % b == 0}(n)
-flag_aligned(::FlagBatch{B,A}) where {B,A} = A
+flag_aligned(::FlagBatch{B, A}) where {B, A} = A
 flag_only(n) = FlagOnly{iseven(n)}(n)
 flag_value(::FlagOnly{A}) where {A} = A
 @testset "A type with a Bool that is not known" begin
@@ -230,11 +230,11 @@ end
 end
 
 # A splat of a tuple that has an element of a few types (`args...` in Base's broadcast of a `Vector{Union{Nothing,Int}}`) is unrolled for each of the cases
-struct SplatCase{T,Ti}; dof::Ti; coefficient::T; end
+struct SplatCase{T, Ti}; dof::Ti; coefficient::T; end
 @testset "Splats of tuples of a few cases" begin
     check_cases([
-        "broadcast assignment of a Vector of a union"  => () -> (v = Union{Nothing,Int}[nothing, 2, nothing]; v .= v[sortperm([opaque(3), 1, 2])]; count(!isnothing, v) * 10 + something(v[2], 0)),
-        "with a struct"                                => () -> (v = Union{Nothing,SplatCase{Float64,Int}}[nothing, SplatCase(1, 2.5), nothing]; v .= v[sortperm([opaque(3), 1, 2])]; count(!isnothing, v) * 10 + Int(something(v[2], SplatCase(0, 0.0)).coefficient)),
+        "broadcast assignment of a Vector of a union"  => () -> (v = Union{Nothing, Int}[nothing, 2, nothing]; v .= v[sortperm([opaque(3), 1, 2])]; count(!isnothing, v) * 10 + something(v[2], 0)),
+        "with a struct"                                => () -> (v = Union{Nothing, SplatCase{Float64, Int}}[nothing, SplatCase(1, 2.5), nothing]; v .= v[sortperm([opaque(3), 1, 2])]; count(!isnothing, v) * 10 + Int(something(v[2], SplatCase(0, 0.0)).coefficient)),
         "into a function of two tuples"                => () -> (f(a, b, c) = a + b + c; t = (opaque(1) > 1 ? (1, 2) : (3, opaque(4.5))); u = (opaque(1) > 1 ? (5,) : (opaque(6.5),)); f(t..., u...)),
     ])
 end

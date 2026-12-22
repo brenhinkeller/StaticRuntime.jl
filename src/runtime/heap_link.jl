@@ -42,8 +42,8 @@ function lower_gc_frames!(mod::LLVM.Module)
             # zero it, as a GC frame would expect
             sz = LLVM.mul!(builder, LLVM.zext!(builder, n, LLVM.Int64Type()), LLVM.ConstantInt(Int64(sizeof(Ptr))))
             LLVM.call!(builder, LLVM.FunctionType(LLVM.VoidType(), [ptrT, LLVM.Int8Type(), LLVM.Int64Type(), LLVM.Int1Type()]),
-                  LLVM.Function(mod, "llvm.memset.p0.i64", LLVM.FunctionType(LLVM.VoidType(), [ptrT, LLVM.Int8Type(), LLVM.Int64Type(), LLVM.Int1Type()])),
-                  [frame, LLVM.ConstantInt(UInt8(0)), sz, LLVM.ConstantInt(LLVM.Int1Type(), 0)])
+                       LLVM.Function(mod, "llvm.memset.p0.i64", LLVM.FunctionType(LLVM.VoidType(), [ptrT, LLVM.Int8Type(), LLVM.Int64Type(), LLVM.Int1Type()])),
+                       [frame, LLVM.ConstantInt(UInt8(0)), sz, LLVM.ConstantInt(LLVM.Int1Type(), 0)])
             LLVM.replace_uses!(call, frame)
             LLVM.erase!(call)
             changed = true
@@ -426,10 +426,10 @@ function allocation_is_finite(mod::LLVM.Module; bounded::Bool = false)
     # there are arguments, which the system limits and the program does not decide: it is not counted, in any function
     # that they call (that is only called from them, or where the program is about to stop) either
     ignored(fn) = startswith(LLVM.name(fn), "julia_command_line_arguments")
-    stops = Dict{Ptr{Cvoid},Bool}() # (the blocks that only lead to `unreachable`)
+    stops = Dict{Ptr{Cvoid}, Bool}() # (the blocks that only lead to `unreachable`)
     dying_is_final = Ref(stops_at_throw) # (whether what is after a throw is no more of the program)
     block_dies(b) = dying_is_final[] && get!(() -> dies(flow, b), stops, Ptr{Cvoid}(b.ref))
-    loops = Dict{Ptr{Cvoid},Bool}()
+    loops = Dict{Ptr{Cvoid}, Bool}()
     # (the loop that makes the arguments of the command line is one that runs as many times as there are arguments,
     # which is fixed when the program starts: see `command_line_arguments`)
     block_in_loop(b) = get!(loops, Ptr{Cvoid}(b.ref)) do
@@ -454,11 +454,11 @@ end
 
 # What is known of the blocks of the functions of a module, as it is asked: a cache for each question (the keys are the addresses of the blocks, and of the functions)
 struct BlockFlow
-    aborts::Dict{Ptr{Cvoid},Bool}                                         # (whether no way on from the block goes on, and one ends in `unreachable`: loops do not matter)
-    predecessors::Dict{Ptr{Cvoid},Dict{Ptr{Cvoid},Vector{LLVM.BasicBlock}}} # (of the blocks of each function)
-    catches::Dict{Ptr{Cvoid},Vector{LLVM.BasicBlock}}                     # (the blocks that catch, of each function: after a throw, control goes to one of them)
+    aborts::Dict{Ptr{Cvoid}, Bool}                                         # (whether no way on from the block goes on, and one ends in `unreachable`: loops do not matter)
+    predecessors::Dict{Ptr{Cvoid}, Dict{Ptr{Cvoid}, Vector{LLVM.BasicBlock}}} # (of the blocks of each function)
+    catches::Dict{Ptr{Cvoid}, Vector{LLVM.BasicBlock}}                     # (the blocks that catch, of each function: after a throw, control goes to one of them)
 end
-BlockFlow() = BlockFlow(Dict{Ptr{Cvoid},Bool}(), Dict{Ptr{Cvoid},Dict{Ptr{Cvoid},Vector{LLVM.BasicBlock}}}(), Dict{Ptr{Cvoid},Vector{LLVM.BasicBlock}}())
+BlockFlow() = BlockFlow(Dict{Ptr{Cvoid}, Bool}(), Dict{Ptr{Cvoid}, Dict{Ptr{Cvoid}, Vector{LLVM.BasicBlock}}}(), Dict{Ptr{Cvoid}, Vector{LLVM.BasicBlock}}())
 
 # whether the program is about to stop where the block is: whether every way on from it ends in `unreachable` (an
 # error that is thrown, or an abort), and none of it goes on to a `ret` or to anything that is not known. A loop on
@@ -491,7 +491,7 @@ end
 
 # whether a way on from the block goes round (in the blocks that can be reached from it)
 function goes_round(bb::LLVM.BasicBlock)
-    state = Dict{Ptr{Cvoid},Int}() # (1: on the way from `bb`, 2: done)
+    state = Dict{Ptr{Cvoid}, Int}() # (1: on the way from `bb`, 2: done)
     function visit(b)
         key = Ptr{Cvoid}(b.ref)
         get(state, key, 0) == 1 && return true
@@ -507,7 +507,7 @@ end
 
 function block_predecessors(flow::BlockFlow, fn::LLVM.Function)
     get!(flow.predecessors, Ptr{Cvoid}(fn.ref)) do
-        preds = Dict{Ptr{Cvoid},Vector{LLVM.BasicBlock}}()
+        preds = Dict{Ptr{Cvoid}, Vector{LLVM.BasicBlock}}()
         for b in LLVM.blocks(fn)
             term = LLVM.terminator(b)
             (term isa LLVM.BrInst || term isa LLVM.SwitchInst) || continue
@@ -549,7 +549,11 @@ function in_loop(flow::BlockFlow, bb::LLVM.BasicBlock)
     todo = LLVM.BasicBlock[]
     function push_successors(b)
         term = LLVM.terminator(b)
-        term isa LLVM.UnreachableInst && (append!(todo, get(flow.catches, Ptr{Cvoid}(LLVM.parent(b).ref), LLVM.BasicBlock[])); return true) # (a throw goes to a catch of the function, if there is one)
+        # (a throw goes to a catch of the function, if there is one)
+        if term isa LLVM.UnreachableInst
+            append!(todo, get(flow.catches, Ptr{Cvoid}(LLVM.parent(b).ref), LLVM.BasicBlock[]))
+            return true
+        end
         term isa LLVM.RetInst && return true
         (term isa LLVM.BrInst || term isa LLVM.SwitchInst) || return false
         append!(todo, LLVM.successors(term))
@@ -573,7 +577,7 @@ end
 # catches. Gives that, and the places that the `try`s are (the function and the block), and notes the blocks that catch in `flow`.
 function scan_catches!(flow::BlockFlow, mod::LLVM.Module)
     stops_at_throw = true
-    try_sites = Tuple{LLVM.Function,LLVM.BasicBlock}[]
+    try_sites = Tuple{LLVM.Function, LLVM.BasicBlock}[]
     for fn in LLVM.functions(mod)
         LLVM.isdeclaration(fn) && continue
         for bb in LLVM.blocks(fn), inst in LLVM.instructions(bb)
@@ -613,24 +617,27 @@ end
 # Where each of the functions is called from (`calls`: the function and the block of each call), those that are only called (nothing refers to them otherwise: `called_only`), and those
 # that nothing refers to (`roots`: the entry point).
 function call_graph(defined)
-    calls = Dict{Ptr{Cvoid},Vector{Tuple{LLVM.Function,LLVM.BasicBlock}}}()
+    calls = Dict{Ptr{Cvoid}, Vector{Tuple{LLVM.Function, LLVM.BasicBlock}}}()
     called_only = Set{Ptr{Cvoid}}()
     roots = Set{Ptr{Cvoid}}()
     # A call of a function of the runtime by `ccall` goes through a function of its own (`jlplt_name`), which refers to
     # the function, and calls it by its address: it is a call of the function
     in_stub(inst) = LLVM.name(LLVM.parent(LLVM.parent(inst))) |> name -> startswith(name, "jlplt_")
     stub_got(user) = user isa LLVM.GlobalVariable && startswith(LLVM.name(user), "jlplt_") && endswith(LLVM.name(user), "_got") # (the table of the addresses of the stubs)
-    stubs = Tuple{LLVM.Function,LLVM.Function}[] # (a stub, the function that it calls)
+    stubs = Tuple{LLVM.Function, LLVM.Function}[] # (a stub, the function that it calls)
     for fn in defined
         startswith(LLVM.name(fn), "jlplt_") || continue
         for bb in LLVM.blocks(fn), inst in LLVM.instructions(bb)
             inst isa LLVM.StoreInst || continue
             target = LLVM.operands(inst)[1]
-            target isa LLVM.Function && target != fn && !startswith(LLVM.name(target), "jlplt_") && (push!(stubs, (fn, target)); break)
+            if target isa LLVM.Function && target != fn && !startswith(LLVM.name(target), "jlplt_")
+                push!(stubs, (fn, target))
+                break
+            end
         end
     end
     for fn in defined
-        sites = Tuple{LLVM.Function,LLVM.BasicBlock}[]
+        sites = Tuple{LLVM.Function, LLVM.BasicBlock}[]
         only_calls = true
         used = false
         for use in LLVM.uses(fn)
@@ -731,7 +738,7 @@ function link_finalizers!(mod::LLVM.Module)
     fns = LLVM.functions(mod)
     haskey(fns, "static_finalizer_marker") || return false
     marker = fns["static_finalizer_marker"]
-    runners = Tuple{Int,LLVM.Function}[]
+    runners = Tuple{Int, LLVM.Function}[]
     for use in collect(LLVM.uses(marker))
         call = LLVM.user(use)
         call isa LLVM.CallInst || continue

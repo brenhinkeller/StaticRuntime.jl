@@ -9,7 +9,7 @@ struct TagD{T}; x::T; end
 struct EgPt; x::Int; y::Float64; end
 struct EgNamed; name::String; id::Int; end
 struct EgNested; p::EgNamed; tag::Symbol; w::Int8; end
-struct EgOpt; v::Union{Int,Nothing}; end
+struct EgOpt; v::Union{Int, Nothing}; end
 mutable struct EgMut; x::Int; end
 const TAG_P = "a" => 1
 const TAG_Q = "bc" => 2
@@ -52,8 +52,8 @@ tag_all() = (c = 0; for i in 1:length(TAG_VALUES); c = 11 * c + tag_code(TAG_VAL
         # (`ijl_subtype` of the runtime is a table, made when compiling, of which of the types in the binary are subtypes
         # of the types that are asked about)
         mixed(i) = Any[1, "a", :s, (1, 2), [1], 2.5, 'c', [1.0], nothing, 3 // 4, TagA(1), TagC(2)][i]
-        chain(x) = x isa Number ? 1 : x isa AbstractString ? 2 : x isa Union{Symbol,Char} ? 3 : x isa Tuple ? 4 :
-                   x isa AbstractVector{Int} ? 5 : x isa AbstractVector ? 6 : x isa Nothing ? 7 : x isa Union{TagA,TagB} ? 8 : 9
+        chain(x) = x isa Number ? 1 : x isa AbstractString ? 2 : x isa Union{Symbol, Char} ? 3 : x isa Tuple ? 4 :
+                   x isa AbstractVector{Int} ? 5 : x isa AbstractVector ? 6 : x isa Nothing ? 7 : x isa Union{TagA, TagB} ? 8 : 9
         classes() = (c = 0; for i in 1:12; c = 10c + chain(mixed(i)); end; c)
         @test static_result(classes) == classes()
         numbers() = (c = 0; for i in 1:12; x = mixed(i); c += (x isa Real) + 10 * (x isa Integer) + 100 * (x isa AbstractFloat) + 1000 * (x isa Number); end; c)
@@ -61,7 +61,7 @@ tag_all() = (c = 0; for i in 1:length(TAG_VALUES); c = 11 * c + tag_code(TAG_VAL
         # an abstract exception type in a `catch`
         abstract_catch() = (c = 0; for i in 1:3
             c = 10c + try; i == 1 ? throw(ArgumentError("a")) : i == 2 ? throw(DomainError(1.0)) : throw(BoundsError());
-                      catch e; e isa Exception ? (e isa ArgumentError ? 1 : 2) : 3; end
+                catch e; e isa Exception ? (e isa ArgumentError ? 1 : 2) : 3; end
         end; c)
         @test static_result(abstract_catch) == abstract_catch()
         # a type that is chosen when the program runs, from those in the binary, is answered from the table of all of them (`subtype.jl`)
@@ -144,7 +144,7 @@ end
         "nested, symbol" => () -> (a = box(EgNested(EgNamed(mk("n"), 1), :s, Int8(2)));
                                    (a === box(EgNested(EgNamed(mk("n"), 1), :s, Int8(2)))) + 2 * (a === box(EgNested(EgNamed(mk("n"), 1), :t, Int8(2)))) + 4 * (a === box(EgNested(EgNamed(mk("x"), 1), :s, Int8(2))))),
         "mutable"        => () -> (a = box(EgMut(1)); (a === box(EgMut(1))) + 2 * (a === a)),
-        "Dict, Set"      => () -> (d = Dict{Tuple{String,Int},Int}(); d[(mk("a"), 1)] = 5; d[(mk("b"), 2)] = 6;
+        "Dict, Set"      => () -> (d = Dict{Tuple{String, Int}, Int}(); d[(mk("a"), 1)] = 5; d[(mk("b"), 2)] = 6;
                                    get(d, (mk("a"), 1), 0) + 10 * get(d, (mk("b"), 2), 0) + 100 * get(d, (mk("a"), 2), 0) + 1000 * ((mk("a"), 1) in Set([(mk("a"), 1)]))),
     ]
     check_cases(cases)
@@ -172,7 +172,7 @@ end
     ir(f) = (main = StaticRuntime.make_main(f);
              GPUCompiler = StaticRuntime.StaticCompiler.GPUCompiler;
              GPUCompiler.JuliaContext() do ctx
-                 mod = static_llvm_module(main, Tuple{Int,Ptr{Ptr{UInt8}}})
+                 mod = static_llvm_module(main, Tuple{Int, Ptr{Ptr{UInt8}}})
                  text = string(mod)
                  LLVM.dispose(mod)
                  text

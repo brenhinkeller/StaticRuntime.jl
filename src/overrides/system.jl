@@ -22,7 +22,7 @@
     end
     request = Ref((whole_s, nanos))
     left = Ref((Int64(0), Int64(0)))
-    while ccall(:nanosleep, Cint, (Ref{NTuple{2,Int64}}, Ref{NTuple{2,Int64}}), request, left) != 0
+    while ccall(:nanosleep, Cint, (Ref{NTuple{2, Int64}}, Ref{NTuple{2, Int64}}), request, left) != 0
         request[] = left[]
     end
     return nothing
@@ -90,8 +90,8 @@ end
 
 # A program has no backtraces (they are made of the frames of the stack of Julia, and of its tables of the code): the ones that are asked for are empty, as the
 # backtrace of an uncaught exception is (see `docs/src/limits.md`), so that `catch_backtrace()` and `stacktrace()` of a program that logs them compile
-@override Base.backtrace() = Union{Ptr{Cvoid},Base.InterpreterIP}[]
-@override Base.catch_backtrace() = Union{Ptr{Cvoid},Base.InterpreterIP}[]
+@override Base.backtrace() = Union{Ptr{Cvoid}, Base.InterpreterIP}[]
+@override Base.catch_backtrace() = Union{Ptr{Cvoid}, Base.InterpreterIP}[]
 @override Base.stacktrace() = Base.StackTraces.StackFrame[]
 @override Base.stacktrace(c_funcs::Bool) = Base.StackTraces.StackFrame[]
 @override Base.stacktrace(trace::Vector) = Base.StackTraces.StackFrame[]
@@ -193,7 +193,7 @@ end
 # (`@allocations f() == 0` would be true for a function that allocates), and -1 can only be taken to be none. `time_print`
 # does not write what is counted.
 @override Base.gc_alloc_count(diff::Base.GC_Diff) = -1
-@override function Base.time_print(io::IO, elapsedtime, bytes = 0, gctime = 0, allocs = 0, lock_conflicts = 0, compile_time = 0, recompile_time = 0, newline = false; msg::Union{String,Nothing} = nothing)
+@override function Base.time_print(io::IO, elapsedtime, bytes = 0, gctime = 0, allocs = 0, lock_conflicts = 0, compile_time = 0, recompile_time = 0, newline = false; msg::Union{String, Nothing} = nothing)
     timestr = Base.Ryu.writefixed(Float64(elapsedtime / 1e9), 6)
     if msg isa String
         print(io, msg, ": ")
@@ -243,7 +243,7 @@ end
     return h
 end
 
-@override function Runtime.Libdl.dlsym(hnd::Ptr, s::Union{Symbol,AbstractString}; throw_error::Bool = true)
+@override function Runtime.Libdl.dlsym(hnd::Ptr, s::Union{Symbol, AbstractString}; throw_error::Bool = true)
     hnd == C_NULL && throw(ArgumentError("NULL library handle"))
     program_system() isa Windows && return windows_dlsym(hnd, s, throw_error)
     p = ccall(:dlsym, Ptr{Cvoid}, (Ptr{Cvoid}, Cstring), hnd, s)
@@ -268,7 +268,7 @@ end
     error("deadlock: the initializer of a `OncePerProcess` or `OncePerThread` is run by a task that can't go on before the one that asks for the value returns")
 end
 
-@override @inline function (once::Base.OncePerProcess{T,F})() where {T,F}
+@override @inline function (once::Base.OncePerProcess{T, F})() where {T, F}
     state = @atomic once.state
     if state != 0x01
         state == 0x00 || once_not_ready(state)
@@ -285,7 +285,7 @@ end
 end
 
 # (there is one thread, so one value)
-@override function Base.getindex(once::Base.OncePerThread{T,F}, tid::Integer) where {T,F}
+@override function Base.getindex(once::Base.OncePerThread{T, F}, tid::Integer) where {T, F}
     tid == 1 || throw(ArgumentError("thread id outside of allocated range"))
     if length(@atomic once.ss) == 0
         values = AtomicMemory{T}(undef, 1)
@@ -321,7 +321,7 @@ end
 
 # The entropy of the system: `Random.RandomDevice` (and with it `uuid4()`) reads the entropy of the system with `Libc.getrandom!`, which is libuv's
 # `uv_random`. `getentropy` gives at most 256 bytes at a call.
-@override function Libc.getrandom!(A::Union{Array,Base.RefValue})
+@override function Libc.getrandom!(A::Union{Array, Base.RefValue})
     p = Ptr{UInt8}(pointer_from_objref(A))
     A isa Array && (p = Ptr{UInt8}(pointer(A)))
     n = sizeof(A)

@@ -11,7 +11,7 @@ const COSMOPOLITAN_HERE = !Sys.iswindows() && isdefined(StaticRuntime.StaticComp
         @test true
     else
         entry = (Int, Ptr{Ptr{UInt8}})
-        llc = Dict{String,Cmd}()
+        llc = Dict{String, Cmd}()
         arch = host_arch()
         archs = String[arch]
         if arch == "aarch64"

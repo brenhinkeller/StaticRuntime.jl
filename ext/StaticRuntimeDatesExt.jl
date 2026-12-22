@@ -90,7 +90,7 @@ function merged(periods)
     for (i, v) in periods
         sums[i] += v
     end
-    return Tuple{Int,Int64}[(i, sums[i]) for i in eachindex(sums) if sums[i] != 0]
+    return Tuple{Int, Int64}[(i, sums[i]) for i in eachindex(sums) if sums[i] != 0]
 end
 
 @eval new_compound(periods::Vector{Dates.Period}) = $(Expr(:new, :(Dates.CompoundPeriod), :periods))
@@ -105,10 +105,10 @@ end
 end
 
 # Julia's `canonicalize(::CompoundPeriod)`, on the indices of the types in place of the types
-function canonical(p::Vector{Tuple{Int,Int64}})
+function canonical(p::Vector{Tuple{Int, Int64}})
     isempty(p) && return p
     # push what overflows into a coarser period
-    pc = Tuple{Int,Int64}[]
+    pc = Tuple{Int, Int64}[]
     n = length(p)
     P, v = p[n]
     i = n - 1
@@ -133,7 +133,7 @@ function canonical(p::Vector{Tuple{Int,Int64}})
     p = reverse!(pc)
     isempty(p) && return p
     # reduce the amount of mixed positive and negative periods
-    pc = Tuple{Int,Int64}[]
+    pc = Tuple{Int, Int64}[]
     i = length(p)
     while i > 0
         j = i

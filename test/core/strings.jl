@@ -5,13 +5,13 @@ using Unicode, Random
 
 @testset "Characters" begin
     check_cases([
-    "lowercase/uppercase"   => () -> (println(lowercase("HeLLo ÀÉÎ"), uppercase("HeLLo àéî"), uppercasefirst("élan")); 1),
-    "isletter etc"          => () -> (cs = ('a', 'Z', '5', ' ', 'é', '∑', '\n'); println(count(isletter, cs), count(isuppercase, cs), count(islowercase, cs), count(isdigit, cs), count(isspace, cs)); 1),
-    "textwidth"             => () -> (println(textwidth("abc"), textwidth("日本"), textwidth('é')); 1),
-    "isspace of characters that are not ASCII" => () -> (cs = ('\u00a0', '\u2003', '\u3000', 'é', ' ', '\u2028', 'a', '\u0085', '\u200b'); println(count(isspace, cs), " ", [isspace(Char(opaque(UInt32(c)))) for c in cs]); 0),
-    "strip and parse of spaces that are not ASCII" => () -> (t = strip(opaque("\u00a0 \u2003 42\u3000 ")); parse(Int, t) + length(t) * 100 + parse(Int, opaque(" 7\u00a0"))),
-    "unicode" => @opaque(() -> (println("héllo ∑ 日本"); println('λ'); 1)),
-    ])
+            "lowercase/uppercase"   => () -> (println(lowercase("HeLLo ÀÉÎ"), uppercase("HeLLo àéî"), uppercasefirst("élan")); 1),
+            "isletter etc"          => () -> (cs = ('a', 'Z', '5', ' ', 'é', '∑', '\n'); println(count(isletter, cs), count(isuppercase, cs), count(islowercase, cs), count(isdigit, cs), count(isspace, cs)); 1),
+            "textwidth"             => () -> (println(textwidth("abc"), textwidth("日本"), textwidth('é')); 1),
+            "isspace of characters that are not ASCII" => () -> (cs = ('\u00a0', '\u2003', '\u3000', 'é', ' ', '\u2028', 'a', '\u0085', '\u200b'); println(count(isspace, cs), " ", [isspace(Char(opaque(UInt32(c)))) for c in cs]); 0),
+            "strip and parse of spaces that are not ASCII" => () -> (t = strip(opaque("\u00a0 \u2003 42\u3000 ")); parse(Int, t) + length(t) * 100 + parse(Int, opaque(" 7\u00a0"))),
+            "unicode" => @opaque(() -> (println("héllo ∑ 日本"); println('λ'); 1)),
+        ])
 end
 
 # the two letters of the category of a character, from the table of categories (the same as utf8proc's for every character)
@@ -41,7 +41,7 @@ end
     @test mismatches() == 0
     # the characters of identifiers (`Meta.isidentifier`), as the parser has them
     ids = count(cp -> (isvalid(Char, cp) && U.lookup(U.ID_START, cp)) != (isvalid(Char, cp) && ccall(:jl_id_start_char, Cint, (UInt32,), cp) != 0) ||
-                      (isvalid(Char, cp) && U.lookup(U.ID_CHAR, cp)) != (isvalid(Char, cp) && ccall(:jl_id_char, Cint, (UInt32,), cp) != 0), UInt32(0):UInt32(0x10ffff))
+                (isvalid(Char, cp) && U.lookup(U.ID_CHAR, cp)) != (isvalid(Char, cp) && ccall(:jl_id_char, Cint, (UInt32,), cp) != 0), UInt32(0):UInt32(0x10ffff))
     @test ids == 0
     # the characters that are not valid are not printable, as in Base (a `Char` is any 32 bits)
     @testset "isprint of any `Char`" begin
@@ -59,17 +59,17 @@ end
 
 @testset "Basic strings" begin
     check_cases([
-    "String length"         => () -> length("hello" * " world"),
-    "string(Int)" => @opaque(() -> length(string(12345))),
-    "parse Int"             => () -> parse(Int, "42"),
-    "parse Float64"         => () -> round(Int, parse(Float64, "3.14159") * 1000),
-    "findfirst String"      => () -> first(findfirst("lo", "hello")), # a pointer into the middle of a string
-    "SubString"             => () -> (s = SubString("hello world", 7, 11); length(s) + (s == "world")),
-    "split loop"            => () -> (n = 0; for w in split("a b a c b a"); n += length(w); end; n), # a vector of structs with references, grown
-    "string(1, x::Any)"       => () -> (println(string(1, any_value(5), 2.5, any_value("q"), :s, 'c')); 0),
-    "interpolating an Any"    => () -> (x = any_value(7); println("x=$(1 + 1) y=$(x) z=$(any_value("w"))"); 0),
-    "string of a few ints"    => () -> (println(string(1, 2, 3)); 0),
-    ])
+            "String length"         => () -> length("hello" * " world"),
+            "string(Int)" => @opaque(() -> length(string(12345))),
+            "parse Int"             => () -> parse(Int, "42"),
+            "parse Float64"         => () -> round(Int, parse(Float64, "3.14159") * 1000),
+            "findfirst String"      => () -> first(findfirst("lo", "hello")), # a pointer into the middle of a string
+            "SubString"             => () -> (s = SubString("hello world", 7, 11); length(s) + (s == "world")),
+            "split loop"            => () -> (n = 0; for w in split("a b a c b a"); n += length(w); end; n), # a vector of structs with references, grown
+            "string(1, x::Any)"       => () -> (println(string(1, any_value(5), 2.5, any_value("q"), :s, 'c')); 0),
+            "interpolating an Any"    => () -> (x = any_value(7); println("x=$(1 + 1) y=$(x) z=$(any_value("w"))"); 0),
+            "string of a few ints"    => () -> (println(string(1, 2, 3)); 0),
+        ])
 end
 
 
@@ -77,8 +77,8 @@ end
 # also when they are not the same object
 @testset "Strings as dict keys" begin
     keys_by_text() = (d = Dict("one" => 1, "two" => 2); n = 0;
-                        for i in 1:2; n = 10 * n + d[i == 1 ? string("o", "ne") : "t" * "wo"]; end;
-                        n + 100 * haskey(d, "thr" * "ee") + 1000 * (("a" * "b") == "ab") + 10000 * (Set(["x"]) == Set(["x" * ""])))
+                      for i in 1:2; n = 10 * n + d[i == 1 ? string("o", "ne") : "t" * "wo"]; end;
+                      n + 100 * haskey(d, "thr" * "ee") + 1000 * (("a" * "b") == "ab") + 10000 * (Set(["x"]) == Set(["x" * ""])))
     @test static_result(keys_by_text) == keys_by_text()
 end
 
@@ -121,16 +121,16 @@ end
             c0 = c
         end
         for k in 1:length(seq)-1
-            mismatches += Base.Unicode.isgraphemebreak(seq[k], seq[k+1]) != S.automaton_break(S.GRAPHEMES, seq[k], seq[k+1])
+            mismatches += Base.Unicode.isgraphemebreak(seq[k], seq[k + 1]) != S.automaton_break(S.GRAPHEMES, seq[k], seq[k + 1])
         end
     end
     @test mismatches == 0
 
     check_cases([
-    "graphemes"  => () -> (s = "éa🇸🇪🇳🇴👨‍👩‍👧xक्षy"; println(length(graphemes(s)), " ", [length(g) for g in graphemes(opaque(s))]); 1),
-    "titlecase of a string" => () -> (println(titlecase(opaque("hello wörld foo-bar")), " ", titlecase("ǆ is a digraph")); 1),
-    "textwidth of a string" => () -> (println(textwidth(opaque("é 日本 🇸🇪"))); 1),
-    ])
+            "graphemes"  => () -> (s = "éa🇸🇪🇳🇴👨‍👩‍👧xक्षy"; println(length(graphemes(s)), " ", [length(g) for g in graphemes(opaque(s))]); 1),
+            "titlecase of a string" => () -> (println(titlecase(opaque("hello wörld foo-bar")), " ", titlecase("ǆ is a digraph")); 1),
+            "textwidth of a string" => () -> (println(textwidth(opaque("é 日本 🇸🇪"))); 1),
+        ])
 end
 
 # Normalization (`Unicode.normalize`, `isequal_normalized`; "Normalization" in src/overrides/unicode.jl, ext/StaticRuntimeUnicodeExt.jl): the tables are made from utf8proc's functions, and what is done with them is utf8proc's algorithm in Julia.

@@ -37,7 +37,7 @@ end
 # (one plot: `draw` is given the context and what `attributes` reads; `visible` are the nodes of its visibility and
 # those of the plots that it is in, which all have to be true for it to be drawn; `children`, the steps of the plots
 # that it is made of, which are drawn after it, as `draw_plot` does: a `text` has the lines of its LaTeX)
-struct PlotStep{P<:Plot,F,N,V<:Tuple,C<:Tuple}
+struct PlotStep{P<:Plot, F, N, V<:Tuple, C<:Tuple}
     plot::P
     scene::Scene
     draw::F
@@ -54,7 +54,7 @@ end
 
 # The function of Cairo calls that the package draws a plot of a type with, from the node `cairo_attributes` (see
 # `draw_atomic` of each type): those of the types that are supported.
-draw_function(::Union{Makie.Lines,Makie.LineSegments}) = CairoMakie.draw_lineplot
+draw_function(::Union{Makie.Lines, Makie.LineSegments}) = CairoMakie.draw_lineplot
 draw_function(::Makie.Scatter) = CairoMakie.draw_atomic_scatter
 draw_function(::Makie.Text) = CairoMakie.draw_text
 draw_function(p::Plot) = error("a `", Makie.plotkey(p), "` can not be drawn in a program yet")
@@ -66,7 +66,7 @@ all_visible(nodes::Tuple) = (first(nodes)[]::Bool) && all_visible(Base.tail(node
 # each of which would be a read of a node of any of the graphs: the plot as the drawing functions see it, with a
 # `typed_node` for each of its attributes (`nodes`) and the same for the plots that it is made of (`plots`,
 # `poly.plots[2]`); what else is read of it is read from the plot.
-struct TypedPlot{P<:Plot,N<:NamedTuple,C<:Tuple,F}
+struct TypedPlot{P<:Plot, N<:NamedTuple, C<:Tuple, F}
     plot::P
     nodes::N
     plots::C
@@ -95,7 +95,7 @@ end
 
 # (a `poly`, drawn with the method of `draw_poly` for what it was made of, `K` being `:args` or `:converted`: the
 # package chooses it by the types, with `hasmethod`, which is done when the drawing is made)
-struct PolyStep{K,P<:TypedPlot,V<:Tuple}
+struct PolyStep{K, P<:TypedPlot, V<:Tuple}
     poly::P
     scene::Scene
     visible::V
@@ -113,7 +113,11 @@ shown(s::HiddenStep) = (all_visible(s.visible) && hidden_shown(); false)
 shown(s) = all_visible(s.visible) && s.scene.visible[]
 
 draw_children(screen::CairoMakie.Screen, ::Tuple{}) = nothing
-draw_children(screen::CairoMakie.Screen, steps::Tuple) = (s = first(steps); shown(s) && draw_plot_step(screen, s); draw_children(screen, Base.tail(steps)))
+function draw_children(screen::CairoMakie.Screen, steps::Tuple)
+    s = first(steps)
+    shown(s) && draw_plot_step(screen, s)
+    draw_children(screen, Base.tail(steps))
+end
 
 function draw_plot_step(screen::CairoMakie.Screen, s::PlotStep)
     ctx = screen.context
@@ -123,7 +127,10 @@ function draw_plot_step(screen::CairoMakie.Screen, s::PlotStep)
     draw_children(screen, s.children)
     return nothing
 end
-draw_plot_step(screen::CairoMakie.Screen, s::PolyStep{K}) where {K} = (CairoMakie.draw_poly(s.scene, screen, s.poly, CairoMakie.deref(getproperty(s.poly, K)[])...); nothing)
+function draw_plot_step(screen::CairoMakie.Screen, s::PolyStep{K}) where {K}
+    CairoMakie.draw_poly(s.scene, screen, s.poly, CairoMakie.deref(getproperty(s.poly, K)[])...)
+    nothing
+end
 
 # (`cairo_draw` and `draw_plot` of the package for one plot: the clipping and translation of its scene are set when the
 # scene is not that of the plot before it)
@@ -209,9 +216,9 @@ function poly_step(poly::Makie.Poly, inputs, visible)
     scene = Makie.parent_scene(poly)::Scene
     for key in (:args, :converted)
         args = CairoMakie.deref(getproperty(poly, key)[])
-        if hasmethod(CairoMakie.draw_poly, Tuple{Scene,CairoMakie.Screen,typeof(poly),typeof.(args)...})
+        if hasmethod(CairoMakie.draw_poly, Tuple{Scene, CairoMakie.Screen, typeof(poly), typeof.(args)...})
             t = typed_plot(poly, inputs)
-            return PolyStep{key,typeof(t),typeof(visible)}(t, scene, visible)
+            return PolyStep{key, typeof(t), typeof(visible)}(t, scene, visible)
         end
     end
     error("a `poly` of a `", join(typeof.(CairoMakie.deref(poly.converted[])), ", "), "` can not be drawn in a program yet")
@@ -239,7 +246,7 @@ end
 
 function StaticRuntime.typed_drawing(scene::Scene; inputs = (), screen_config...)
     makie = Base.get_extension(StaticRuntime, :StaticRuntimeMakieExt)
-    config = Makie.merge_screen_config(CairoMakie.ScreenConfig, Dict{Symbol,Any}(screen_config))
+    config = Makie.merge_screen_config(CairoMakie.ScreenConfig, Dict{Symbol, Any}(screen_config))
     # (the nodes that are given a reference of their own type are made so before anything is resolved: see
     # `declare_node_types!`)
     foreach(makie.declare_node_types!, scene_graphs!(CP.ComputeGraph[], scene))

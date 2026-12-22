@@ -184,7 +184,7 @@ end
       %sp = inttoptr i64 %suffix to ptr
       %r = call i32 %fp(ptr %lp, i32 0, i32 0, ptr %sp)
       ret i32 %r
-    }""", "fwd"), Int32, Tuple{UInt,UInt,UInt}, f, lib, suffix)
+    }""", "fwd"), Int32, Tuple{UInt, UInt, UInt}, f, lib, suffix)
 
 # The path to open for a library that is in the folder `lib` next to the program, if it is there (`name`, not 0), and else the path that it had when compiling
 @noinline function bundled_or(path::UInt, name::UInt)

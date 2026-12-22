@@ -40,7 +40,7 @@ const CRC32C_TABLE = let table = Vector{UInt32}(undef, 256)
         for _ in 1:8
             c = (c & 1) != 0 ? (c >> 1) ⊻ 0x82f63b78 : c >> 1
         end
-        table[i+1] = c
+        table[i + 1] = c
     end
     table
 end
@@ -62,7 +62,7 @@ end
 # Base's methods of `_crc32c` for integers (and so for a `UUID`, by its `UInt128`) call `jl_crc32c` themselves, not
 # `unsafe_crc32c`. (Only these types: an override is used over a method of Base that is more specific, so a wider one
 # would take the place of the methods for strings, arrays and streams, which already end in `unsafe_crc32c`.)
-@override function Base._crc32c(x::Union{UInt8,UInt16,UInt32,UInt64,UInt128}, crc::UInt32 = 0x00000000)
+@override function Base._crc32c(x::Union{UInt8, UInt16, UInt32, UInt64, UInt128}, crc::UInt32 = 0x00000000)
     r = Ref(x)
     return GC.@preserve r Base.unsafe_crc32c(Ptr{UInt8}(pointer_from_objref(r)), sizeof(x), crc)
 end

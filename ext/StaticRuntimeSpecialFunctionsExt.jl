@@ -99,7 +99,7 @@ end
 not_supported_with_libraries_replace(f) = error("this function of a complex number or a `BigFloat` is not supported with `libraries = :replace`")
 
 for f in (:static_erfcx, :static_dawson, :static_erfi)
-    @eval $f(x::Union{Float32,Float16}) = oftype(x, $f(Float64(x)))
+    @eval $f(x::Union{Float32, Float16}) = oftype(x, $f(Float64(x)))
     @eval $f(x) = not_supported_with_libraries_replace(x)
 end
 

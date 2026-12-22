@@ -64,7 +64,7 @@ function posix_normpath(path::String)
     while true
         clean = true
         for j = 1:length(parts)-1
-            if parts[j] != ".." && parts[j+1] == ".."
+            if parts[j] != ".." && parts[j + 1] == ".."
                 deleteat!(parts, j:j+1)
                 clean = false
                 break
@@ -96,5 +96,8 @@ posix_abspath(a::String)::String = posix_normpath(posix_isabspath(a) ? a : posix
     @override Base.Filesystem.joinpath(paths::Union{Tuple, AbstractVector}) = posix_joinpath(paths)
     @override Base.Filesystem.normpath(path::String) = posix_normpath(path)
     @override Base.Filesystem.abspath(path::String) = posix_abspath(path)
-    @override Base.Filesystem._splitdir_nodrive(drive::String, path::String) = (let (d, t) = posix_splitdir(path); (drive * d, t) end)
+    @override function Base.Filesystem._splitdir_nodrive(drive::String, path::String)
+        d, t = posix_splitdir(path)
+        return (drive * d, t)
+    end
 end

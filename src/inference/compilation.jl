@@ -48,11 +48,11 @@ struct Settings
     objects::Bool                   # constant objects are known one by one (objects.jl; `STATIC_RUNTIME_OBJECTS=0`: not)
     reuse::Bool                     # passes reuse what is still right (passes.jl; `STATIC_RUNTIME_REUSE=0`: not)
     replace_libs::Bool              # `libraries = :replace`: the functions of libraries that have a replacement in Julia are replaced by it
-    regexes::Vector{Tuple{String,UInt32}} # `regexes`: the patterns of the `Regex`es that the program makes when it runs, which `libraries = :replace` makes a program for (the others are those that are constants of the program)
+    regexes::Vector{Tuple{String, UInt32}} # `regexes`: the patterns of the `Regex`es that the program makes when it runs, which `libraries = :replace` makes a program for (the others are those that are constants of the program)
 end
 
 function Settings(; strict::Bool = true, replace_libs::Bool = false, split_limit::Int = DEFAULT_SPLIT_LIMIT, dispatch_limit::Int = DEFAULT_DISPATCH_LIMIT, slot_limit::Int = DEFAULT_SLOT_LIMIT,
-                   regexes::Vector{Tuple{String,UInt32}} = Tuple{String,UInt32}[])
+                  regexes::Vector{Tuple{String, UInt32}} = Tuple{String, UInt32}[])
     mode = get(ENV, "STATIC_RUNTIME_SLOTS", "on")
     check = get(ENV, "STATIC_RUNTIME_CHECK_TYPES", "")
     return Settings(strict,
@@ -111,7 +111,10 @@ trace_on() = current_trace().on
 trace_dispatch_on() = current_trace().dispatch
 # whether the calls over registered types are noted (each call, and each pass: with the census of the sets of candidates too)
 census_on() = (t = current_trace(); t.dispatch || !isempty(t.census) || !isempty(t.census_flow))
-census_pass_on() = (t = current_trace(); t.dispatch || !isempty(t.census) || !isempty(t.census_flow) || !isempty(t.census_sets))
+function census_pass_on()
+    t = current_trace()
+    t.dispatch || !isempty(t.census) || !isempty(t.census_flow) || !isempty(t.census_sets)
+end
 flow_shadow_on() = current_trace().flow
 trace(args...) = (println(stderr, "[static-runtime] ", args...); nothing)
 times_on() = current_trace().times
@@ -132,28 +135,28 @@ note_time!(phase::Symbol, started::Float64) = add_time!(phase, time() - started)
 # Each concern keeps what the pass before found (what this pass is inferred with, and so part of its key) and what this
 # pass finds (cleared by `begin_pass!`). Fields marked "compilation" keep their contents across passes.
 
-const BoxKey = Tuple{Any,Union{Int,Symbol}} # (method specialization, box number) or (closure type, field name)
+const BoxKey = Tuple{Any, Union{Int, Symbol}} # (method specialization, box number) or (closure type, field name)
 
 "Functions that unknown calls are made over (closures.jl), the types that the program has by kind (callbacks, and the kinds of `call_over_noted`: noted.jl), listeners, and `@cfunction`s (cfunctions.jl)."
 Base.@kwdef mutable struct ClosureState
     functions::Vector{Type} = Type[]                                  # the candidate function types of unknown calls
-    pruned::Dict{Symbol,Vector{Any}} = Dict{Symbol,Vector{Any}}()     # (compilation) function => the types that a call of it over the registered types is not made over, because the code for one of them can not be compiled (`prune_unviable!`, dispatch.jl)
-    noted::Dict{Any,Vector{Type}} = Dict{Any,Vector{Type}}()          # the types that the program has, by kind: callbacks (the kind is the type of the value that they are called with, see `note_callback`) and the kinds of `call_over_noted` (a `Symbol`, see noted.jl). Registered, and found by the passes
-    listener_objects::Dict{Any,Tuple} = Dict{Any,Tuple}()             # value type => the listeners that code compares with
+    pruned::Dict{Symbol, Vector{Any}} = Dict{Symbol, Vector{Any}}()     # (compilation) function => the types that a call of it over the registered types is not made over, because the code for one of them can not be compiled (`prune_unviable!`, dispatch.jl)
+    noted::Dict{Any, Vector{Type}} = Dict{Any, Vector{Type}}()          # the types that the program has, by kind: callbacks (the kind is the type of the value that they are called with, see `note_callback`) and the kinds of `call_over_noted` (a `Symbol`, see noted.jl). Registered, and found by the passes
+    listener_objects::Dict{Any, Tuple} = Dict{Any, Tuple}()             # value type => the listeners that code compares with
     listener_types::Set{Any} = Set{Any}()                             # the types of all listeners found
     listeners_complete::Bool = true                                   # the scan of the constants found them all
     all_listeners::Tuple = ()                                         # all compared listeners, of any value type (`()` if too many)
-    found_listeners::Dict{Any,Vector{Any}} = Dict{Any,Vector{Any}}()  # (compilation) the listeners of the constants, by value type
-    found_listener_ids::Set{Tuple{Any,UInt}} = Set{Tuple{Any,UInt}}() # (compilation)
-    listener_holders::IdDict{Any,Bool} = IdDict{Any,Bool}()           # (compilation) `holds_listeners` of each type
+    found_listeners::Dict{Any, Vector{Any}} = Dict{Any, Vector{Any}}()  # (compilation) the listeners of the constants, by value type
+    found_listener_ids::Set{Tuple{Any, UInt}} = Set{Tuple{Any, UInt}}() # (compilation)
+    listener_holders::IdDict{Any, Bool} = IdDict{Any, Bool}()           # (compilation) `holds_listeners` of each type
     cfunction_roots::Vector{Runtime.CFunctionRoot} = Runtime.CFunctionRoot[] # the `@cfunction`s, and the functions that they call:
     cfunction_functions::Vector{Any} = Any[]
     # found in this pass
     seen_functions::Vector{Type} = Type[]
     seen_functions_set::Set{Type} = Set{Type}()
-    seen_noted::Vector{Tuple{Any,Type}} = Tuple{Any,Type}[]           # found in this pass: (kind, type)
+    seen_noted::Vector{Tuple{Any, Type}} = Tuple{Any, Type}[]           # found in this pass: (kind, type)
     asked_noted::Set{Symbol} = Set{Symbol}()                          # the kinds that a `call_over_noted` of this pass was made for
-    seen_cfunctions::Vector{Tuple{DataType,Vector{DataType},DataType,Any}} = Tuple{DataType,Vector{DataType},DataType,Any}[] # (function type, argument types, result type, function)
+    seen_cfunctions::Vector{Tuple{DataType, Vector{DataType}, DataType, Any}} = Tuple{DataType, Vector{DataType}, DataType, Any}[] # (function type, argument types, result type, function)
     dispatch_requested::Bool = false                                  # an unknown call was seen
     union_used::Bool = false                                          # a call was made over the candidates
     callback_call_requested::Bool = false
@@ -161,21 +164,23 @@ Base.@kwdef mutable struct ClosureState
     sink::Any = nothing                                               # the `InferenceFindings` of the code being optimized
     optimized::Int = 0                                                # (trace) methods optimized in this pass
     optimized_unique::Set{Any} = Set{Any}()
-    slowest::Vector{Tuple{Float64,Any,Int}} = Tuple{Float64,Any,Int}[] # (trace) (seconds, method, statements) of the slowest to optimize
+    slowest::Vector{Tuple{Float64, Any, Int}} = Tuple{Float64, Any, Int}[] # (trace) (seconds, method, statements) of the slowest to optimize
 end
 function begin_pass!(cl::ClosureState)
     empty!(cl.seen_functions); empty!(cl.seen_functions_set); empty!(cl.seen_cfunctions); empty!(cl.seen_noted); empty!(cl.asked_noted)
     cl.dispatch_requested = cl.union_used = cl.callback_call_requested = cl.box_function_seen = false
-    cl.optimized = 0; empty!(cl.optimized_unique); empty!(cl.slowest)
+    cl.optimized = 0
+    empty!(cl.optimized_unique)
+    empty!(cl.slowest)
     return cl
 end
 
 "The types of what the boxes of closures hold (boxes.jl)."
 Base.@kwdef mutable struct BoxState
-    types::Dict{BoxKey,Any} = Dict{BoxKey,Any}()
+    types::Dict{BoxKey, Any} = Dict{BoxKey, Any}()
     gave_up::Set{BoxKey} = Set{BoxKey}()                              # boxes whose type is not known: they stay `Core.Box`
-    seen::Dict{BoxKey,Any} = Dict{BoxKey,Any}()                       # found in this pass
-    slot_numbers::Dict{Any,Dict{Int,Int}} = Dict{Any,Dict{Int,Int}}() # (compilation) box number of each slot of a method's code
+    seen::Dict{BoxKey, Any} = Dict{BoxKey, Any}()                       # found in this pass
+    slot_numbers::Dict{Any, Dict{Int, Int}} = Dict{Any, Dict{Int, Int}}() # (compilation) box number of each slot of a method's code
 end
 begin_pass!(bx::BoxState) = (empty!(bx.seen); bx)
 
@@ -185,46 +190,47 @@ Base.@kwdef mutable struct SlotState
     fell_back::Bool = false                                           # the compilation was made again without slot types
     narrowed::Int = 0                                                 # passes made again without the slot types a failure read (passes.jl)
     passes::Int = 0                                                   # the passes in which the slot types changed (`analyze_slots!`): beyond `SLOT_PASS_LIMIT` they are given up, and the compilation is made without them
-    types::Dict{SlotKey,Any} = Dict{SlotKey,Any}()                    # what reads of each slot are given in this pass
+    types::Dict{SlotKey, Any} = Dict{SlotKey, Any}()                    # what reads of each slot are given in this pass
     open::Set{SlotKey} = Set{SlotKey}()                               # slots given up: reads are `Any`
     universe::Set{Any} = Set{Any}()                                   # the types that a call over `Any` is made over
-    universe_extras::Dict{Any,Vector{Any}} = Dict{Any,Vector{Any}}()  # (the subtypes of a type among them, once asked)
+    universe_extras::Dict{Any, Vector{Any}} = Dict{Any, Vector{Any}}()  # (the subtypes of a type among them, once asked)
     thrown::Set{Any} = Set{Any}()                                     # the types of the exceptions that the code throws: what a `catch e` is made over
     type_slots::Bool = false                                          # some of `types` are slots of types (`Vector{Type}`)
     type_values::Vector{Any} = Any[]                                  # the types that slots of types hold
-    holds_types::Dict{SlotKey,Bool} = Dict{SlotKey,Bool}()            # (whether each slot holds types, once asked)
+    holds_types::Dict{SlotKey, Bool} = Dict{SlotKey, Bool}()            # (whether each slot holds types, once asked)
     # found in this pass
-    seen::Dict{SlotKey,Any} = Dict{SlotKey,Any}()                     # the union of what was stored in each slot
-    seen_members::Dict{SlotKey,Vector{Any}} = Dict{SlotKey,Vector{Any}}() # stored types not yet in `seen` (see `note_slot_store!`)
+    seen::Dict{SlotKey, Any} = Dict{SlotKey, Any}()                     # the union of what was stored in each slot
+    seen_members::Dict{SlotKey, Vector{Any}} = Dict{SlotKey, Vector{Any}}() # stored types not yet in `seen` (see `note_slot_store!`)
     seen_unknown::Set{SlotKey} = Set{SlotKey}()                       # slots that something of an unknown type was stored in
     universe_seen::Set{Any} = Set{Any}()                              # the types of the values that the program makes, found in this pass: those that are not in `universe` are added to it when the pass ends, and that is a change (`analyze_slots!`)
     thrown_seen::Set{Any} = Set{Any}()                                # the types of the exceptions that the code throws, found in this pass: those that are not in `thrown` are added to it when the pass ends (what a `catch e` is made over)
     catch_seen::Bool = false                                          # a caught exception is the argument of a call that is made over what is thrown
-    caught_vars::IdDict{Any,Any} = IdDict{Any,Any}()                  # for the code of a method: the slots and statements that hold a caught exception (see `is_caught_exception`)
-    stored_by_slot::Dict{SlotKey,Set{Any}} = Dict{SlotKey,Set{Any}}() # (see `note_stored_type!`)
+    caught_vars::IdDict{Any, Any} = IdDict{Any, Any}()                  # for the code of a method: the slots and statements that hold a caught exception (see `is_caught_exception`)
+    stored_by_slot::Dict{SlotKey, Set{Any}} = Dict{SlotKey, Set{Any}}() # (see `note_stored_type!`)
     raw_store_types::Set{Any} = Set{Any}()                            # declared types that a store through a pointer writes
     scan_truncated::Bool = false                                      # a constant was too large to scan
-    scan_cache::IdDict{Any,Vector{Tuple{SlotKey,Any}}} = IdDict{Any,Vector{Tuple{SlotKey,Any}}}() # what each constant holds
+    scan_cache::IdDict{Any, Vector{Tuple{SlotKey, Any}}} = IdDict{Any, Vector{Tuple{SlotKey, Any}}}() # what each constant holds
     # while the facts of a method are recorded (see `record_slot_facts!`)
-    facts_sink::Union{Nothing,Vector{Tuple{SlotKey,Any}}} = nothing   # `nothing`: the stores are applied to the slots; a vector: they are kept in it, as the facts of the method that is being recorded
+    facts_sink::Union{Nothing, Vector{Tuple{SlotKey, Any}}} = nothing   # `nothing`: the stores are applied to the slots; a vector: they are kept in it, as the facts of the method that is being recorded
     fact_mi::Any = nothing                                            # the method instance that the facts are of: a store of one of its arguments is a fact of it (`:argstore`), for what its callers give it
     current_result::Any = nothing                                     # the `InferenceResult` being optimized
     # how types flow into slots through method arguments (see `resolve_argument_stores!`), keyed by (method instance, argument)
-    argstores::Dict{Any,Set{Any}} = Dict{Any,Set{Any}}()              # => the slots it is stored in
-    argpasses::Dict{Any,Set{Any}} = Dict{Any,Set{Any}}()              # => the (method instance, argument)s that pass theirs to it
-    callargs::Dict{Any,Vector{Any}} = Dict{Any,Vector{Any}}()         # => the types that calls give it
+    argstores::Dict{Any, Set{Any}} = Dict{Any, Set{Any}}()              # => the slots it is stored in
+    argpasses::Dict{Any, Set{Any}} = Dict{Any, Set{Any}}()              # => the (method instance, argument)s that pass theirs to it
+    callargs::Dict{Any, Vector{Any}} = Dict{Any, Vector{Any}}()         # => the types that calls give it
     # for `STATIC_RUNTIME_SLOTS_WHY`
-    unknown_stores::Dict{SlotKey,Vector{String}} = Dict{SlotKey,Vector{String}}() # for each slot, up to six of the stores of a type that is not known, as text (`note_slot_store!`)
-    unknown_census::Vector{Tuple{SlotKey,Bool,String}} = Tuple{SlotKey,Bool,String}[] # each store of a type that is not known that was found in the code of any method: the slot, whether the value is an argument of the method, and where
-    open_reason::Dict{SlotKey,String} = Dict{SlotKey,String}()        # for each slot in `open`, why it was given up: the first reason, with the pass (`note_open_reason!`)
-    unknown_reason::Dict{SlotKey,String} = Dict{SlotKey,String}()     # for each slot in `seen_unknown` that it is not a store of a type that is not known that put there, in this pass: more types than a slot holds, or a store through a pointer
+    unknown_stores::Dict{SlotKey, Vector{String}} = Dict{SlotKey, Vector{String}}() # for each slot, up to six of the stores of a type that is not known, as text (`note_slot_store!`)
+    unknown_census::Vector{Tuple{SlotKey, Bool, String}} = Tuple{SlotKey, Bool, String}[] # each store of a type that is not known that was found in the code of any method: the slot, whether the value is an argument of the method, and where
+    open_reason::Dict{SlotKey, String} = Dict{SlotKey, String}()        # for each slot in `open`, why it was given up: the first reason, with the pass (`note_open_reason!`)
+    unknown_reason::Dict{SlotKey, String} = Dict{SlotKey, String}()     # for each slot in `seen_unknown` that it is not a store of a type that is not known that put there, in this pass: more types than a slot holds, or a store through a pointer
     store_context::Any = nothing                                      # where the store that is being noted is: the method, the statement and its code, or a text; made into text only for the stores that are reported (`context_text`)
     store_operand::Any = nothing                                      # the value that the store writes, as its statement has it (a `Core.Argument` is an argument of the method: see `unknown_census`)
 end
 SlotState(mode::Symbol) = SlotState(; mode)
 function begin_pass!(s::SlotState)
     empty!(s.seen); empty!(s.seen_members); empty!(s.seen_unknown); empty!(s.unknown_reason); empty!(s.universe_seen); empty!(s.thrown_seen); empty!(s.caught_vars); empty!(s.stored_by_slot)
-    empty!(s.raw_store_types); s.scan_truncated = false
+    empty!(s.raw_store_types)
+    s.scan_truncated = false
     empty!(s.argstores); empty!(s.argpasses); empty!(s.callargs); empty!(s.unknown_stores)
     return s
 end
@@ -243,25 +249,25 @@ Base.@kwdef mutable struct ObjectState
     once_wanted::Bool = false                                         # (compilation) `wanted` in some pass
     folds::Int = 0                                                    # (trace) reads known in this pass
     # the fields that code writes: (type, name), (type, :*) for any field, (nothing, name) for that field of any type
-    written::Set{Tuple{Any,Symbol}} = Set{Tuple{Any,Symbol}}()
+    written::Set{Tuple{Any, Symbol}} = Set{Tuple{Any, Symbol}}()
     written_any::Bool = false
-    use_written::Set{Tuple{Any,Symbol}} = Set{Tuple{Any,Symbol}}()    # (those of the pass before)
+    use_written::Set{Tuple{Any, Symbol}} = Set{Tuple{Any, Symbol}}()    # (those of the pass before)
     # what inference asked of the facts, and so depends on (see `objects_hash`)
-    asked_written::Set{Tuple{Any,Symbol}} = Set{Tuple{Any,Symbol}}()  # (compilation)
-    asked_fields::Set{Tuple{ObjRef,Symbol}} = Set{Tuple{ObjRef,Symbol}}() # (compilation)
+    asked_written::Set{Tuple{Any, Symbol}} = Set{Tuple{Any, Symbol}}()  # (compilation)
+    asked_fields::Set{Tuple{ObjRef, Symbol}} = Set{Tuple{ObjRef, Symbol}}() # (compilation)
     # what is stored in fields of objects (see "Stores in objects" in objects.jl)
-    stores::Dict{Tuple{ObjRef,Symbol},Any} = Dict{Tuple{ObjRef,Symbol},Any}()       # (object, field) => stored types
-    unattributed::Dict{Tuple{Any,Symbol},Any} = Dict{Tuple{Any,Symbol},Any}()       # (type, field) => stored in an unknown object
+    stores::Dict{Tuple{ObjRef, Symbol}, Any} = Dict{Tuple{ObjRef, Symbol}, Any}()       # (object, field) => stored types
+    unattributed::Dict{Tuple{Any, Symbol}, Any} = Dict{Tuple{Any, Symbol}, Any}()       # (type, field) => stored in an unknown object
     unknown::Set{Any} = Set{Any}()                                    # fields that something of an unknown type was stored in
-    use_stores::Dict{Tuple{ObjRef,Symbol},Any} = Dict{Tuple{ObjRef,Symbol},Any}()
-    use_unattributed::Dict{Tuple{Any,Symbol},Any} = Dict{Tuple{Any,Symbol},Any}()
+    use_stores::Dict{Tuple{ObjRef, Symbol}, Any} = Dict{Tuple{ObjRef, Symbol}, Any}()
+    use_unattributed::Dict{Tuple{Any, Symbol}, Any} = Dict{Tuple{Any, Symbol}, Any}()
     use_unknown::Set{Any} = Set{Any}()
-    recvstores::Dict{Tuple{Any,Int},Vector{Tuple{Any,Symbol,Any}}} = Dict{Tuple{Any,Int},Vector{Tuple{Any,Symbol,Any}}}() # (mi, n) => stores in argument n: (path, field, value)
-    callsites::Dict{Any,Vector{Tuple{Any,Vector{Any},Vector{Any}}}} = Dict{Any,Vector{Tuple{Any,Vector{Any},Vector{Any}}}}() # mi => (caller, arguments, argument types)
+    recvstores::Dict{Tuple{Any, Int}, Vector{Tuple{Any, Symbol, Any}}} = Dict{Tuple{Any, Int}, Vector{Tuple{Any, Symbol, Any}}}() # (mi, n) => stores in argument n: (path, field, value)
+    callsites::Dict{Any, Vector{Tuple{Any, Vector{Any}, Vector{Any}}}} = Dict{Any, Vector{Tuple{Any, Vector{Any}, Vector{Any}}}}() # mi => (caller, arguments, argument types)
     invoked::Set{Any} = Set{Any}()                                    # method instances that a call left in the code calls
-    direct::Dict{Any,Vector{Tuple{Symbol,Any,Any,Any}}} = Dict{Any,Vector{Tuple{Symbol,Any,Any,Any}}}() # mi => its stores in objects
-    holds::IdDict{Any,Bool} = IdDict{Any,Bool}()                      # (compilation) `holds_object_slots` of each type
-    gives::IdDict{Any,Bool} = IdDict{Any,Bool}()                      # (compilation) `gives_object` of each signature
+    direct::Dict{Any, Vector{Tuple{Symbol, Any, Any, Any}}} = Dict{Any, Vector{Tuple{Symbol, Any, Any, Any}}}() # mi => its stores in objects
+    holds::IdDict{Any, Bool} = IdDict{Any, Bool}()                      # (compilation) `holds_object_slots` of each type
+    gives::IdDict{Any, Bool} = IdDict{Any, Bool}()                      # (compilation) `gives_object` of each signature
     # while the facts are recorded from a method's code after inlining (`record_object_facts!`), and replayed
     recording::Bool = false
     pending_facts::Any = nothing
@@ -269,13 +275,15 @@ Base.@kwdef mutable struct ObjectState
     replaying::Any = nothing
     # (compilation) per-object code (object_calls.jl)
     keyed_objects::Vector{Any} = Any[]                                # the object of each `ObjectKey{N}`
-    key_index::IdDict{Any,Int} = IdDict{Any,Int}()
-    call_methods::Dict{Tuple{Any,UInt},Any} = Dict{Tuple{Any,UInt},Any}() # `object_call_method` of each signature and world
-    keyable::IdDict{Any,Bool} = IdDict{Any,Bool}()                    # `keyable_type` of each type
-    remakers::Dict{Tuple{Any,Symbol},Any} = Dict{Tuple{Any,Symbol},Any}() # (compilation) `remade_by` of each field (boxes.jl)
+    key_index::IdDict{Any, Int} = IdDict{Any, Int}()
+    call_methods::Dict{Tuple{Any, UInt}, Any} = Dict{Tuple{Any, UInt}, Any}() # `object_call_method` of each signature and world
+    keyable::IdDict{Any, Bool} = IdDict{Any, Bool}()                    # `keyable_type` of each type
+    remakers::Dict{Tuple{Any, Symbol}, Any} = Dict{Tuple{Any, Symbol}, Any}() # (compilation) `remade_by` of each field (boxes.jl)
 end
 function begin_pass!(o::ObjectState)
-    empty!(o.written); o.written_any = o.wanted = false; o.folds = 0
+    empty!(o.written)
+    o.written_any = o.wanted = false
+    o.folds = 0
     empty!(o.stores); empty!(o.unattributed); empty!(o.unknown); empty!(o.recvstores); empty!(o.callsites); empty!(o.invoked); empty!(o.direct)
     return o
 end
@@ -284,16 +292,25 @@ end
 Base.@kwdef mutable struct DispatchState
     registered_used::Bool = false                                     # this pass made one
     used_in::Set{Any} = Set{Any}()                                    # (compilation) the methods whose code made one
-    registered_calls::Dict{Tuple{Any,Vector{Any}},Int} = Dict{Tuple{Any,Vector{Any}},Int}() # (for the message)
-    decisions::Dict{Tuple{Any,Int},Tuple{Symbol,Any,Int,Int}} = Dict{Tuple{Any,Int},Tuple{Symbol,Any,Int,Int}}() # (for the message of `UnsupportedCodeError`) how each call on an `Any` was made over types in this pass: see `note_decision!`
-    unions::Dict{Any,Any} = Dict{Any,Any}()                           # `registered_union` of each type, for this pass
-    signatures::Dict{Tuple{UInt,Any,Int},Union{Nothing,Vector{Any}}} = Dict{Tuple{UInt,Any,Int},Union{Nothing,Vector{Any}}}() # method signatures of a function
+    registered_calls::Dict{Tuple{Any, Vector{Any}}, Int} = Dict{Tuple{Any, Vector{Any}}, Int}() # (for the message)
+    decisions::Dict{Tuple{Any, Int}, Tuple{Symbol, Any, Int, Int}} = Dict{Tuple{Any, Int}, Tuple{Symbol, Any, Int, Int}}() # (for the message of `UnsupportedCodeError`) how each call on an `Any` was made over types in this pass: see `note_decision!`
+    unions::Dict{Any, Any} = Dict{Any, Any}()                           # `registered_union` of each type, for this pass
+    signatures::Dict{Tuple{UInt, Any, Int}, Union{Nothing, Vector{Any}}} = Dict{Tuple{UInt, Any, Int}, Union{Nothing, Vector{Any}}}() # method signatures of a function
     census::Vector{Any} = Any[]                                       # (trace `dispatch`) the calls made over the registered types in this pass, with where their values come from
-    cases::Set{Tuple{Symbol,Any}} = Set{Tuple{Symbol,Any}}()          # (function, type): the calls over the registered types of this pass, and the types that each was made over (see `prune_unviable!`)
-    flow_calls::Dict{Any,Vector{Any}} = Dict{Any,Vector{Any}}()       # (`STATIC_RUNTIME_FLOW`) (method instance, argument) => the types that the calls of the method give it
-    flow_passes::Dict{Any,Set{Any}} = Dict{Any,Set{Any}}()            # (method instance, argument) => the (method instance, argument)s that pass theirs on to it
+    cases::Set{Tuple{Symbol, Any}} = Set{Tuple{Symbol, Any}}()          # (function, type): the calls over the registered types of this pass, and the types that each was made over (see `prune_unviable!`)
+    flow_calls::Dict{Any, Vector{Any}} = Dict{Any, Vector{Any}}()       # (`STATIC_RUNTIME_FLOW`) (method instance, argument) => the types that the calls of the method give it
+    flow_passes::Dict{Any, Set{Any}} = Dict{Any, Set{Any}}()            # (method instance, argument) => the (method instance, argument)s that pass theirs on to it
 end
-begin_pass!(d::DispatchState) = (d.registered_used = false; empty!(d.decisions); empty!(d.unions); empty!(d.census); empty!(d.cases); empty!(d.flow_calls); empty!(d.flow_passes); d)
+function begin_pass!(d::DispatchState)
+    d.registered_used = false
+    empty!(d.decisions)
+    empty!(d.unions)
+    empty!(d.census)
+    empty!(d.cases)
+    empty!(d.flow_calls)
+    empty!(d.flow_passes)
+    d
+end
 
 ## The compilation
 
@@ -307,28 +324,28 @@ Base.@kwdef mutable struct Compilation
     started::Float64 = time()                                         # when the compilation began, and when the pass did (for what is said if it takes long: `progress_report`)
     pass_started::Float64 = time()
     created::Float64 = time()                                         # when the compilation was made (`report_times`)
-    times::Dict{Symbol,Tuple{Float64,Int}} = Dict{Symbol,Tuple{Float64,Int}}() # the seconds and the number of times of each kind of work (`note_time!`)
+    times::Dict{Symbol, Tuple{Float64, Int}} = Dict{Symbol, Tuple{Float64, Int}}() # the seconds and the number of times of each kind of work (`note_time!`)
     unreplaced::Set{Any} = Set{Any}()                                 # the functions of libraries that `libraries = :replace` has no replacement for and that the program calls (said once each: `warn_unreplaced!`)
     current::Any = nothing                                            # the method that inference looked at last (a diagnostic: it is written without a lock, and read from another thread)
-    closures::ClosureState = ClosureState(noted = Dict{Any,Vector{Type}}(k => copy(v) for (k, v) in registered.noted)) # (the types registered before the program: callbacks, and noted types)
+    closures::ClosureState = ClosureState(noted = Dict{Any, Vector{Type}}(k => copy(v) for (k, v) in registered.noted)) # (the types registered before the program: callbacks, and noted types)
     boxes::BoxState = BoxState()
     slots::SlotState = SlotState(settings.slots)
     dispatch::DispatchState = DispatchState()
     objects::ObjectState = ObjectState()
     key::Int = inference_key(target, settings, registered, closures, boxes, slots, objects) # of this pass
     # what passes take from the passes before (passes.jl)
-    inferred::Vector{Tuple{Core.MethodInstance,Any}} = Tuple{Core.MethodInstance,Any}[] # the method instances inferred, with their owners
+    inferred::Vector{Tuple{Core.MethodInstance, Any}} = Tuple{Core.MethodInstance, Any}[] # the method instances inferred, with their owners
     answers::Any = nothing                                            # `PassAnswers` of this pass
     deps_lost::Bool = false                                           # a question was asked outside of any method
-    orphan_deps::IdDict{Any,Dict{Any,Any}} = IdDict{Any,Dict{Any,Any}}() # questions of constant frames that have no caller
+    orphan_deps::IdDict{Any, Dict{Any, Any}} = IdDict{Any, Dict{Any, Any}}() # questions of constant frames that have no caller
     # caches and side effects of the compilation
-    program_objects::IdDict{Any,Any} = IdDict{Any,Any}()              # the objects that are the program's own (see `per_program`), by (type, key)
+    program_objects::IdDict{Any, Any} = IdDict{Any, Any}()              # the objects that are the program's own (see `per_program`), by (type, key)
     nospecializeinfer::Vector{Method} = Method[]                      # methods whose `@nospecializeinfer` is cleared (see `restore_nospecializeinfer!`)
     libraries::Base.RefValue{Runtime.LibraryPlan} = Ref(Runtime.LibraryPlan()) # the libraries that the program calls, once linked
-    closed_subtypes::Dict{Tuple{Any,UInt,Int},Any} = Dict{Tuple{Any,UInt,Int},Any}() # (see `listed_union`)
-    user_modules::Dict{Module,Bool} = Dict{Module,Bool}()             # (see `user_module`)
-    julia_owned::Dict{Module,Bool} = Dict{Module,Bool}()              # (see `julia_owned_module`)
-    warnings::Vector{Pair{Any,String}} = Pair{Any,String}[]           # said when the compilation ends (see `compile_warning!`)
+    closed_subtypes::Dict{Tuple{Any, UInt, Int}, Any} = Dict{Tuple{Any, UInt, Int}, Any}() # (see `listed_union`)
+    user_modules::Dict{Module, Bool} = Dict{Module, Bool}()             # (see `user_module`)
+    julia_owned::Dict{Module, Bool} = Dict{Module, Bool}()              # (see `julia_owned_module`)
+    warnings::Vector{Pair{Any, String}} = Pair{Any, String}[]           # said when the compilation ends (see `compile_warning!`)
 end
 
 Compilation(settings::Settings, registered::Registered = Registered(); target::Target = default_target()) = Compilation(; settings, registered, target)
@@ -343,7 +360,7 @@ new_compilation_id(settings::Settings) = settings.share_cache ? 0 : Int(hash((ti
 function compile_warning!(key, message::AbstractString)
     c = CURRENT_COMPILATION[]
     c === nothing && return nothing
-    any(w -> isequal(first(w), key), c.warnings) || push!(c.warnings, Pair{Any,String}(key, String(message)))
+    any(w -> isequal(first(w), key), c.warnings) || push!(c.warnings, Pair{Any, String}(key, String(message)))
     return nothing
 end
 function say_warnings!(c::Compilation)
@@ -390,9 +407,9 @@ end
 stop_progress(stop::Nothing) = nothing
 stop_progress(stop::Threads.Atomic{Bool}) = (stop[] = true; nothing)
 
-const CURRENT_COMPILATION = Ref{Union{Nothing,Compilation}}(nothing)
+const CURRENT_COMPILATION = Ref{Union{Nothing, Compilation}}(nothing)
 const COMPILATION_LOCK = ReentrantLock()
-const LAST_COMPILATION = Ref{Union{Nothing,Compilation}}(nothing) # (only for looking at what the last compilation found: `slots_report`)
+const LAST_COMPILATION = Ref{Union{Nothing, Compilation}}(nothing) # (only for looking at what the last compilation found: `slots_report`)
 
 program_object(c::Compilation, ::Type{T}, key = T) where {T} = get!(() -> new_program_object(T, c), c.program_objects, (T, key))::T
 
@@ -523,8 +540,12 @@ end
 function objects_hash(o::ObjectState)
     (o.ready && (o.once_wanted || !isempty(o.asked_written) || !isempty(o.asked_fields))) || return UInt(0)
     h = UInt(1)
-    for (S, name) in o.asked_written; h += hash(written_in(o.use_written, S, name), hash(name, S === nothing ? UInt(2) : type_hash(S))); end
-    for (r, name) in o.asked_fields; h += hash(field_answer_hash(field_answer(o.use_stores, o.use_unattributed, o.use_unknown, r, name)), hash(name, objectid(r.x))); end
+    for (S, name) in o.asked_written
+        h += hash(written_in(o.use_written, S, name), hash(name, S === nothing ? UInt(2) : type_hash(S)))
+    end
+    for (r, name) in o.asked_fields
+        h += hash(field_answer_hash(field_answer(o.use_stores, o.use_unattributed, o.use_unknown, r, name)), hash(name, objectid(r.x)))
+    end
     return hash(length(o.asked_written) + length(o.asked_fields), h)
 end
 field_answer_hash(@nospecialize(a)) = a === nothing ? UInt(3) : type_hash(a)
@@ -555,7 +576,7 @@ cache_key(c::Compilation) = c.settings.share_cache ? c.key : hash(c.registered.v
 function purge_inferred!(c::Compilation)
     c.settings.share_cache && return nothing
     isempty(c.trace.precision) || attempt(() -> write_precision_report(c, c.trace.precision))
-    owners = IdDict{Core.MethodInstance,Vector{Any}}()
+    owners = IdDict{Core.MethodInstance, Vector{Any}}()
     for (mi, owner) in c.inferred
         list = get!(Vector{Any}, owners, mi)
         any(o -> o === owner, list) || push!(list, owner)
@@ -610,16 +631,16 @@ end
 
 Base.@kwdef mutable struct InferenceFindings
     functions::Vector{Type} = Type[]
-    cfunctions::Vector{Tuple{DataType,Vector{DataType},DataType,Any}} = Tuple{DataType,Vector{DataType},DataType,Any}[]
-    noted::Vector{Tuple{Any,Type}} = Tuple{Any,Type}[]        # `note_type(kind, T)` and `note_callback(V, f)`
+    cfunctions::Vector{Tuple{DataType, Vector{DataType}, DataType, Any}} = Tuple{DataType, Vector{DataType}, DataType, Any}[]
+    noted::Vector{Tuple{Any, Type}} = Tuple{Any, Type}[]        # `note_type(kind, T)` and `note_callback(V, f)`
     noted_asked::Vector{Symbol} = Symbol[]                    # `call_over_noted(kind, ...)`
-    cases::Vector{Tuple{Symbol,Any}} = Tuple{Symbol,Any}[]    # (function, type) of the calls over the registered types that the method made (dispatch.jl)
-    boxes::Vector{Tuple{Core.CodeInfo,Core.MethodInstance}} = Tuple{Core.CodeInfo,Core.MethodInstance}[] # code that makes boxes, as inferred (for `learn_boxes!`)
+    cases::Vector{Tuple{Symbol, Any}} = Tuple{Symbol, Any}[]    # (function, type) of the calls over the registered types that the method made (dispatch.jl)
+    boxes::Vector{Tuple{Core.CodeInfo, Core.MethodInstance}} = Tuple{Core.CodeInfo, Core.MethodInstance}[] # code that makes boxes, as inferred (for `learn_boxes!`)
     dispatch_requested::Bool = false
     union_used::Bool = false
     callback_call_requested::Bool = false
     box_function_seen::Bool = false
-    deps::Union{Nothing,Dict{Any,Any}} = nothing # questions asked of the compilation's state, with their answers (passes.jl)
+    deps::Union{Nothing, Dict{Any, Any}} = nothing # questions asked of the compilation's state, with their answers (passes.jl)
 end
 
 findings_of(x) = CC.traverse_analysis_results(x) do @nospecialize result

@@ -31,17 +31,17 @@
     # `environ`, the environment that a program that is started has by default, is a variable of the C library: `cglobal` of it is the address of the variable, which the program links to
     # (not on Windows: the variable is POSIX's, and the C libraries there have `_environ`, which is not set until the environment has been used)
     @static if !Sys.iswindows()
-    @eval function process_environ(argc::Int, argv::Ptr{Ptr{UInt8}})
-        e = unsafe_load(cglobal(:environ, Ptr{Ptr{UInt8}}))
-        n = 0
-        while unsafe_load(e, n + 1) != Ptr{UInt8}(0)
-            n += 1
+        @eval function process_environ(argc::Int, argv::Ptr{Ptr{UInt8}})
+            e = unsafe_load(cglobal(:environ, Ptr{Ptr{UInt8}}))
+            n = 0
+            while unsafe_load(e, n + 1) != Ptr{UInt8}(0)
+                n += 1
+            end
+            println(n > 0)
+            return 0
         end
-        println(n > 0)
-        return 0
-    end
-    exe = compile_executable(process_environ, (Int, Ptr{Ptr{UInt8}}), mktempdir(), "process_environ")
-    @test readchomp(`$exe`) == "true"
+        exe = compile_executable(process_environ, (Int, Ptr{Ptr{UInt8}}), mktempdir(), "process_environ")
+        @test readchomp(`$exe`) == "true"
     end
 
     # a program that can not be started (not found, not executable)

@@ -56,7 +56,10 @@ function note_functions_in!(cl::ClosureState, @nospecialize(x), depth::Int = 0, 
     elseif x isa Core.Box
         if isdefined(x, :contents)
             c = x.contents
-            c isa Function && (cl.box_function_seen = true; cl.sink isa InferenceFindings && (cl.sink.box_function_seen = true))
+            if c isa Function
+                cl.box_function_seen = true
+                cl.sink isa InferenceFindings && (cl.sink.box_function_seen = true)
+            end
             note_functions_in!(cl, c, depth + 1, budget)
         end
     elseif depth >= 3 || x isa Type || x isa Module || x isa Symbol || x isa String || x isa Number || x isa Char
@@ -291,7 +294,10 @@ The listeners of the constants of the program that are called with a value of th
 `known_object_keys(compared_listeners, V)`, when compiling: as keys): those that a call is compared with, where the
 observable is not known.
 """
-compared_listeners(@nospecialize(V)) = (c = CURRENT_COMPILATION[]; c === nothing ? () : get(c.closures.listener_objects, V, ()))
+function compared_listeners(@nospecialize(V))
+    c = CURRENT_COMPILATION[]
+    c === nothing ? () : get(c.closures.listener_objects, V, ())
+end
 # (all of them, of any type of value: `known_object_keys(all_compared_listeners, nothing)`, for an observable whose type
 # of value is not known)
 all_compared_listeners(::Nothing) = (c = CURRENT_COMPILATION[]; c === nothing ? () : c.closures.all_listeners)
@@ -409,7 +415,7 @@ function CC.abstract_call_unknown(interp::OverridesInterpreter, @nospecialize(ft
         u = isempty(c.closures.functions) ? nothing : function_union(c, T, arginfo.argtypes)
         if u !== nothing
             c.closures.union_used = true
-                note_flag!(sv, :union_used)
+            note_flag!(sv, :union_used)
             argtypes = copy(arginfo.argtypes)
             argtypes[1] = u
             closed = CC.ArgInfo(arginfo.fargs, argtypes)

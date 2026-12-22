@@ -18,7 +18,7 @@ using JuMP: JuMP
 
 # (only for what an optimizer factory is: a type (`HiGHS.Optimizer`), a function (`() -> HiGHS.Optimizer()`), or an `OptimizerWithAttributes`. JuMP's `Model()` calls
 # `GenericModel{T}(nothing)`, which has to be JuMP's own method: an override is used for every call that it covers entirely)
-@override function JuMP.GenericModel{T}(optimizer_factory::Union{Type,Function,JuMP.MOI.OptimizerWithAttributes}; kwargs...) where {T<:Real}
+@override function JuMP.GenericModel{T}(optimizer_factory::Union{Type, Function, JuMP.MOI.OptimizerWithAttributes}; kwargs...) where {T<:Real}
     return JuMP.direct_generic_model(T, JuMP.MOI.instantiate(optimizer_factory))
 end
 

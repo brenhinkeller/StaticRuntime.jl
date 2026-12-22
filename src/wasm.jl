@@ -32,16 +32,16 @@ startup_prologue(::Target{WebAssembly}) = wasm_stack_top_prologue
 
 # The functions of the C library that the host of a program for wasm64 has (src/runtime/wasm/core.js): a program that uses another is refused when it is made
 host_functions(::WebAssembly) = ["calloc", "malloc", "realloc", "free", "exit", "strlen", "memchr", "memcmp", "bcmp", "memcpy", "memmove", "memset", "write", "fwrite", "fputc", "puts", "printf", "fflush",
-                             # files, directories and the environment (Node's `fs`)
-                             "__errno_location", "strerror", "open", "close", "fopen", "fdopen", "fclose", "fgetc", "ungetc", "fread", "fseek", "ftell", "stat", "lstat", "access", "mkdir", "rmdir", "unlink",
-                             "rename", "chmod", "utimes", "fileno", "ftruncate", "getcwd", "chdir", "realpath", "mkstemp", "mkdtemp", "opendir", "readdir", "closedir",
-                             "getenv", "environ_at", "clock_gettime", "getentropy", "nanosleep", "_setjmp",
-                             # (the system, the time, strings and sorting)
-                             "getpid", "gettimeofday", "time", "gmtime_r", "localtime_r", "setenv", "unsetenv", "gethostname", "sysconf", "symlink", "readlink", "strcmp", "strncmp", "qsort", "bsearch",
-                             # (the math library: the functions that Math has, and the error and gamma functions)
-                             "asinh", "acosh", "atanh", "exp10", "erf", "erfc", "tgamma", "lgamma", "lgamma_r", "erff", "erfcf", "tgammaf", "lgammaf",
-                             # (what the code generator makes of `setjmp` and `longjmp`, with the functions below: these are not imports)
-                             "setjmp", "longjmp"]
+                                 # files, directories and the environment (Node's `fs`)
+                                 "__errno_location", "strerror", "open", "close", "fopen", "fdopen", "fclose", "fgetc", "ungetc", "fread", "fseek", "ftell", "stat", "lstat", "access", "mkdir", "rmdir", "unlink",
+                                 "rename", "chmod", "utimes", "fileno", "ftruncate", "getcwd", "chdir", "realpath", "mkstemp", "mkdtemp", "opendir", "readdir", "closedir",
+                                 "getenv", "environ_at", "clock_gettime", "getentropy", "nanosleep", "_setjmp",
+                                 # (the system, the time, strings and sorting)
+                                 "getpid", "gettimeofday", "time", "gmtime_r", "localtime_r", "setenv", "unsetenv", "gethostname", "sysconf", "symlink", "readlink", "strcmp", "strncmp", "qsort", "bsearch",
+                                 # (the math library: the functions that Math has, and the error and gamma functions)
+                                 "asinh", "acosh", "atanh", "exp10", "erf", "erfc", "tgamma", "lgamma", "lgamma_r", "erff", "erfcf", "tgammaf", "lgammaf",
+                                 # (what the code generator makes of `setjmp` and `longjmp`, with the functions below: these are not imports)
+                                 "setjmp", "longjmp"]
 
 # `try` of Julia is `sigsetjmp` and `throw` is `siglongjmp` (in the runtime of this package). The code generator for WebAssembly makes `setjmp` and `longjmp` (those names) into exceptions of WebAssembly,
 # with these three functions of the C library: `__wasm_setjmp` and `__wasm_setjmp_test` keep which `setjmp` of which call of a function a `jmp_buf` is, and `__wasm_longjmp` throws, with the tag
@@ -128,7 +128,7 @@ end
 # Calls of C functions that were bound when the program runs (`@ccall_name` is a global that is null until the first call looks the function up, and `@jlplt_name_got` the address of a function that does that) are calls of
 # the function that they find: it is the same one every time, and a call through a pointer of WebAssembly has to have the type of the function exactly (the call here is of a function with a varargs type)
 function devirtualize_ccall_slots!(mod::LLVM.Module)
-    slots = Dict{String,LLVM.Function}()
+    slots = Dict{String, LLVM.Function}()
     for g in LLVM.globals(mod)
         name = LLVM.name(g)
         (startswith(name, "ccall_") || startswith(name, "dynccall_")) || continue
@@ -166,8 +166,11 @@ function devirtualize_ccall_slots!(mod::LLVM.Module)
     # (a call that has the type that was guessed for the pointer, now of the function itself: the type of the function. The pointer is the function, or a phi of it that
     # only the two places that it was found at make. A C function that was declared with no arguments and no result, as a placeholder (what the lookup of a library function does),
     # has the type that its calls have: the same for all of them, or it is left alone)
-    site_types = Dict{LLVM.Function,Set{LLVM.FunctionType}}()
-    placeholder(F) = (ft = LLVM.function_type(F); !LLVM.isvararg(ft) && isempty(LLVM.parameters(ft)) && LLVM.return_type(ft) == LLVM.VoidType())
+    site_types = Dict{LLVM.Function, Set{LLVM.FunctionType}}()
+    function placeholder(F)
+        ft = LLVM.function_type(F)
+        !LLVM.isvararg(ft) && isempty(LLVM.parameters(ft)) && LLVM.return_type(ft) == LLVM.VoidType()
+    end
     LLVM.@dispose builder = LLVM.IRBuilder() begin
         for f in LLVM.functions(mod), bb in LLVM.blocks(f), inst in collect(LLVM.instructions(bb))
             inst isa LLVM.CallInst || continue
@@ -479,7 +482,7 @@ function spill_gc_roots!(mod::LLVM.Module)
     defined = [f for f in LLVM.functions(mod) if !LLVM.isdeclaration(f)]
     skip(f) = startswith(LLVM.name(f), "__wasm_") || f in collectors
     # the functions that can reach a collection
-    calls_in = Dict{Ptr{Cvoid},Vector{LLVM.Function}}()   # callee => callers
+    calls_in = Dict{Ptr{Cvoid}, Vector{LLVM.Function}}()   # callee => callers
     allocating = Set{Ptr{Cvoid}}(Ptr{Cvoid}(f.ref) for f in collectors)
     queue = LLVM.Function[]
     for f in defined, bb in LLVM.blocks(f), inst in LLVM.instructions(bb)
@@ -526,10 +529,10 @@ end
 
 function spill_function_roots!(f::LLVM.Function, allocating::Set{Ptr{Cvoid}})
     blocks = collect(LLVM.blocks(f))
-    index = Dict{Ptr{Cvoid},Int}(Ptr{Cvoid}(bb.ref) => i for (i, bb) in enumerate(blocks))
+    index = Dict{Ptr{Cvoid}, Int}(Ptr{Cvoid}(bb.ref) => i for (i, bb) in enumerate(blocks))
     key(v) = Ptr{Cvoid}(v.ref)
     # the calls to spill at
-    sites = Tuple{Int,Int,LLVM.CallInst}[]       # (block, position in it, the call)
+    sites = Tuple{Int, Int, LLVM.CallInst}[]       # (block, position in it, the call)
     insts = [collect(LLVM.instructions(bb)) for bb in blocks]
     for (b, list) in enumerate(insts), (k, inst) in enumerate(list)
         inst isa LLVM.CallInst || continue
@@ -545,22 +548,26 @@ function spill_function_roots!(f::LLVM.Function, allocating::Set{Ptr{Cvoid}})
     isempty(sites) && return (0, 0)
     # liveness of the pointers: what each block defines and uses, and what is alive at its end
     n = length(blocks)
-    candidate = Dict{Ptr{Cvoid},Bool}()
+    candidate = Dict{Ptr{Cvoid}, Bool}()
     is_candidate(v) = get!(() -> heap_pointer_candidate(v), candidate, key(v))
     defs = [Set{Ptr{Cvoid}}() for _ in 1:n]
     gen = [Set{Ptr{Cvoid}}() for _ in 1:n]
     edge = [Set{Ptr{Cvoid}}() for _ in 1:n]      # what the phis of the successors take from the block
-    values = Dict{Ptr{Cvoid},LLVM.Value}()
+    values = Dict{Ptr{Cvoid}, LLVM.Value}()
     for p in LLVM.parameters(f)
         values[key(p)] = p
     end
     for (b, list) in enumerate(insts), inst in list
-        push!(defs[b], key(inst)); values[key(inst)] = inst
+        push!(defs[b], key(inst))
+        values[key(inst)] = inst
     end
     for (b, list) in enumerate(insts), inst in list
         if inst isa LLVM.PHIInst
             for (v, from) in LLVM.incoming(inst)
-                (v isa LLVM.Argument || v isa LLVM.Instruction) && is_candidate(v) && (push!(edge[index[key(from)]], key(v)); values[key(v)] = v)
+                if (v isa LLVM.Argument || v isa LLVM.Instruction) && is_candidate(v)
+                    push!(edge[index[key(from)]], key(v))
+                    values[key(v)] = v
+                end
             end
         else
             for v in LLVM.operands(inst)
@@ -586,12 +593,13 @@ function spill_function_roots!(f::LLVM.Function, allocating::Set{Ptr{Cvoid}})
             if length(out) != length(live_out[b]) || length(inn) != length(live_in[b])
                 changed = true
             end
-            live_out[b] = out; live_in[b] = inn
+            live_out[b] = out
+            live_in[b] = inn
         end
     end
     # the slots, and the stores
     entry = first(blocks)
-    slots = Dict{Ptr{Cvoid},LLVM.AllocaInst}()
+    slots = Dict{Ptr{Cvoid}, LLVM.AllocaInst}()
     stores = 0
     LLVM.@dispose builder = LLVM.IRBuilder() begin
         for (b, k, call) in sites

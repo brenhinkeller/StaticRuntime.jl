@@ -8,7 +8,7 @@ using StaticRuntime: @override
 using ProgressMeter: ProgressMeter, Progress, ncalls, next!
 
 @override function ProgressMeter.progress_map(args...; mapfun = map, progress = Progress(ncalls(mapfun, args...)),
-                                                     channel_bufflen = 0, kwargs...)
+                                              channel_bufflen = 0, kwargs...)
     isempty(args) && return mapfun(; kwargs...)
     f = first(args)
     return mapfun(Base.tail(args)...; kwargs...) do x...

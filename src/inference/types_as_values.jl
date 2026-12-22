@@ -121,7 +121,7 @@ end
 
 @inline type_slot_get(ref, ::Val{U}) where {U} = checked_type_value(Core.memoryrefget(ref, :not_atomic, false), Val{U}())
 
-@inline type_slot_field(x, ::Val{name}, ::Val{U}) where {name,U} = checked_type_value(Core.getfield(x, name), Val{U}())
+@inline type_slot_field(x, ::Val{name}, ::Val{U}) where {name, U} = checked_type_value(Core.getfield(x, name), Val{U}())
 
 # whether the code that is inferred is one of these (what they read is the slot itself, not what is given to it)
 function in_type_slot_read(sv)
@@ -257,7 +257,8 @@ function concretize_type_tuples!(ir::CC.IRCode)
             kinds = type_kinds(ir, a)
             if kinds !== nothing
                 length(kinds) == 1 || (elements = nothing; break)
-                push!(elements, kinds[1]); any_type = true
+                push!(elements, kinds[1])
+                any_type = true
             else
                 W = CC.widenconst(CC.argextype(a, ir))
                 isconcretetype(W) || (elements = nothing; break)

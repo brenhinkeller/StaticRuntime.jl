@@ -49,7 +49,7 @@ function jacobian!(J::Matrix{T}, f::F, x::Vector{T}, how::AutoFiniteDiff) where 
 end
 
 function levenberg_marquardt(f::F, p0::Vector{T}, how, x_tol, g_tol, maxIter, maxTime, lambda::T, lambda_increase,
-        lambda_decrease, min_step_quality, good_step_quality, lower, upper) where {T, F}
+                             lambda_decrease, min_step_quality, good_step_quality, lower, upper) where {T, F}
     n = length(p0)
     (isempty(lower) || length(lower) == n) && (isempty(upper) || length(upper) == n) ||
         throw(ArgumentError("Bounds must either be empty or of the same length as the number of parameters."))
@@ -101,17 +101,17 @@ function levenberg_marquardt(f::F, p0::Vector{T}, how, x_tol, g_tol, maxIter, ma
 end
 
 # (LsqFit takes the names too)
-derivatives(how::Union{AutoForwardDiff,AutoFiniteDiff}) = how
+derivatives(how::Union{AutoForwardDiff, AutoFiniteDiff}) = how
 @inline derivatives(how::Symbol) =
     how === :forward || how === :forwarddiff ? AutoForwardDiff() :
     how === :finite || how === :central ? AutoFiniteDiff(fdjtype = Val(:central)) :
     error("`autodiff` of `curve_fit` has to be forward-mode or finite differences in standalone binaries")
 
 @inline function fit(f::F, p0::AbstractArray, wt::AbstractArray; autodiff = AutoForwardDiff(),
-        x_tol::Real = 1e-8, g_tol::Real = 1e-12, maxIter::Integer = 1000, maxTime::Float64 = Inf, lambda::Real = 10,
-        lambda_increase::Real = 10.0, lambda_decrease::Real = 0.1, min_step_quality::Real = 1e-3,
-        good_step_quality::Real = 0.75, lower::AbstractVector = eltype(p0)[], upper::AbstractVector = eltype(p0)[],
-        show_trace::Bool = false, store_trace::Bool = false) where {F}
+                     x_tol::Real = 1e-8, g_tol::Real = 1e-12, maxIter::Integer = 1000, maxTime::Float64 = Inf, lambda::Real = 10,
+                     lambda_increase::Real = 10.0, lambda_decrease::Real = 0.1, min_step_quality::Real = 1e-3,
+                     good_step_quality::Real = 0.75, lower::AbstractVector = eltype(p0)[], upper::AbstractVector = eltype(p0)[],
+                     show_trace::Bool = false, store_trace::Bool = false) where {F}
     (show_trace || store_trace) && error("`show_trace` and `store_trace` of `curve_fit` are not supported in standalone binaries")
     T = float(eltype(p0))
     trace = LsqFit.LMTrace{LsqFit.LevenbergMarquardt}() # (empty, as LsqFit's is without `store_trace`)

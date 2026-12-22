@@ -176,15 +176,15 @@ calling `f(io)`.
 
 # the flags of `open` of each system (the access is `O_RDONLY` 0, `O_WRONLY` 1 or `O_RDWR` 2)
 @inline o_append() = o_append(program_system())
-@inline o_append(::Union{MacOS,Windows}) = Cint(0x8)
-@inline o_append(::Union{Linux,WebAssembly}) = Cint(0x400)
+@inline o_append(::Union{MacOS, Windows}) = Cint(0x8)
+@inline o_append(::Union{Linux, WebAssembly}) = Cint(0x400)
 @inline o_creat() = o_creat(program_system())
 @inline o_creat(::MacOS) = Cint(0x200)
-@inline o_creat(::Union{Linux,WebAssembly}) = Cint(0x40)
+@inline o_creat(::Union{Linux, WebAssembly}) = Cint(0x40)
 @inline o_creat(::Windows) = Cint(0x100)
 @inline o_trunc() = o_trunc(program_system())
 @inline o_trunc(::MacOS) = Cint(0x400)
-@inline o_trunc(::Union{Linux,WebAssembly,Windows}) = Cint(0x200)
+@inline o_trunc(::Union{Linux, WebAssembly, Windows}) = Cint(0x200)
 
 # The file as Base opens it: the flags are those that Base works out from the keywords (`Base.open_flags`), as `open` of the
 # system takes them, and the stream is made from the descriptor with the mode that its access is (what is there is not
@@ -205,8 +205,8 @@ function open_file_with_flags(path::AbstractString, read::Bool, write::Bool, cre
     return StaticFile(fp)
 end
 
-@override function Base.open(path::AbstractString; lock = true, read::Union{Bool,Nothing} = nothing, write::Union{Bool,Nothing} = nothing,
-                                    create::Union{Bool,Nothing} = nothing, truncate::Union{Bool,Nothing} = nothing, append::Union{Bool,Nothing} = nothing)
+@override function Base.open(path::AbstractString; lock = true, read::Union{Bool, Nothing} = nothing, write::Union{Bool, Nothing} = nothing,
+                             create::Union{Bool, Nothing} = nothing, truncate::Union{Bool, Nothing} = nothing, append::Union{Bool, Nothing} = nothing)
     f = Base.open_flags(; read, write, create, truncate, append)
     return open_file_with_flags(path, f.read, f.write, f.create, f.truncate, f.append)
 end
@@ -368,7 +368,7 @@ end
 The stream `S` with the properties `K` (names) and `V` (their values, as a `Tuple` type of `Val`s) of its context, which are in the type, so that they are known when compiling.
 (Made by `IOContext(io, :name => value, ...)`, as in Base.)
 """
-struct ContextIO{S<:IO,K,V} <: IO
+struct ContextIO{S<:IO, K, V} <: IO
     io::S
 end
 
@@ -424,7 +424,7 @@ Base.get(::ShowStream, key::Symbol, default) = default # (no properties)
 
 # (`S<:IO` as in the type: without it the method is not as specific as one for `Union{..., ContextIO, ...}`, and is not
 # the one that is called)
-@generated function Base.get(io::ContextIO{S,K,V}, key::Symbol, default) where {S<:IO,K,V}
+@generated function Base.get(io::ContextIO{S, K, V}, key::Symbol, default) where {S<:IO, K, V}
     body = :(get(io.io, key, default)) # (what the context does not have, the stream that it is of may: as in Julia, `IOContext(STDERR, :compact => true)` has the color of `STDERR`)
     for i in length(K):-1:1
         # (the value is quoted: one that is a `Symbol` would be the name of a variable in the code)
@@ -433,18 +433,21 @@ Base.get(::ShowStream, key::Symbol, default) = default # (no properties)
     return body
 end
 
-@generated Base.haskey(io::ContextIO{S,K,V}, key::Symbol) where {S<:IO,K,V} = :(key in $K)
+@generated Base.haskey(io::ContextIO{S, K, V}, key::Symbol) where {S<:IO, K, V} = :(key in $K)
 
 Base.getindex(io::ContextIO, key::Symbol) = haskey(io, key) ? get(io, key, nothing) : throw(KeyError(key))
 
-Base.displaysize(io::ContextIO) = haskey(io, :displaysize) ? io[:displaysize]::Tuple{Int,Int} : displaysize(io.io)::Tuple{Int,Int}
+Base.displaysize(io::ContextIO) = haskey(io, :displaysize) ? io[:displaysize]::Tuple{Int, Int} : displaysize(io.io)::Tuple{Int, Int}
 
 # what the context of the stream knows about the type of what is shown: `:typeinfo`, as in Base (`Any` for no
 # information)
 typeinfo_of(io::ShowStream) = get(io, :typeinfo, Any)
 
 # the same, from the type of the stream (for the `@generated` functions)
-typeinfo_type(::Type{<:ContextIO{S,K,V}}) where {S,K,V} = (i = findfirst(==(:typeinfo), K); i === nothing ? Any : V.parameters[i].parameters[1])
+function typeinfo_type(::Type{<:ContextIO{S, K, V}}) where {S, K, V}
+    i = findfirst(==(:typeinfo), K)
+    i === nothing ? Any : V.parameters[i].parameters[1]
+end
 
 typeinfo_type(::Type) = Any
 
@@ -487,7 +490,7 @@ Base.@constprop :aggressive @inline Base.IOContext(io::ShowStream, p::Pair{Symbo
 Base.@constprop :aggressive @inline Base.IOContext(io::ShowStream, p::Pair{Symbol}, ps::Pair{Symbol}...) = IOContext(IOContext(io, p), ps...)
 
 # (the properties of another stream: those of the stream `context`)
-Base.IOContext(io::ShowStream, ::ContextIO{S,K,V}) where {S<:IO,K,V} = ContextIO{typeof(base_io(io)),K,V}(base_io(io))
+Base.IOContext(io::ShowStream, ::ContextIO{S, K, V}) where {S<:IO, K, V} = ContextIO{typeof(base_io(io)), K, V}(base_io(io))
 
 Base.IOContext(io::ShowStream, ::ShowStream) = io
 

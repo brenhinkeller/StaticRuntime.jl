@@ -7,17 +7,17 @@
 # `ObjectiveFunction{F}()` where `F` is one of a few types (MathOptInterface's objective types) is `Core.apply_type`,
 # which needs the runtime. The answer is one of a few types too: the call is inferred as `split_apply_type`, split over
 # the union with a constant type in each case, and written into the code (redirect.jl).
-split_apply_type(::Type{F}, ::Type{A}) where {F,A} = F{A}
+split_apply_type(::Type{F}, ::Type{A}) where {F, A} = F{A}
 
-split_apply_type(::Type{F}, ::Type{A}, ::Type{B}) where {F,A,B} = F{A,B}
+split_apply_type(::Type{F}, ::Type{A}, ::Type{B}) where {F, A, B} = F{A, B}
 
-split_apply_type(::Type{F}, ::Type{A}, ::Type{B}, ::Type{C}) where {F,A,B,C} = F{A,B,C}
+split_apply_type(::Type{F}, ::Type{A}, ::Type{B}, ::Type{C}) where {F, A, B, C} = F{A, B, C}
 
 # `F{flag}` and `F{p,flag}` where `flag` is a `Bool` that is only known when the program runs (`Batch{3,n % 3 == 0}`), and `p` is a
 # constant: the type is one of two, each made with constants (which `@constprop` gives the body of the method, as the constants
 # are what makes them)
 Base.@constprop :aggressive split_apply_flag(::Type{F}, flag::Bool) where {F} = flag ? F{true} : F{false}
-Base.@constprop :aggressive split_apply_flag(::Type{F}, p, flag::Bool) where {F} = flag ? F{p,true} : F{p,false}
+Base.@constprop :aggressive split_apply_flag(::Type{F}, p, flag::Bool) where {F} = flag ? F{p, true} : F{p, false}
 
 # the types that `apply_type` makes of a type and a `Bool` that is not known, with a constant before it or none
 function flag_applied_types(argtypes)
@@ -27,7 +27,7 @@ function flag_applied_types(argtypes)
     flag === Bool || return nothing # (not `Const`, and not what a `Vararg` has)
     length(argtypes) == 3 || (argtypes[3] isa CC.Const && !(argtypes[3].val isa Type)) || return nothing
     F = argtypes[2] isa CC.Const ? argtypes[2].val : Base.type_parameter(argtypes[2])
-    F isa Union{DataType,UnionAll} || return nothing
+    F isa Union{DataType, UnionAll} || return nothing
     made = Any[]
     for value in (true, false)
         R = try
@@ -405,7 +405,7 @@ function CC.abstract_call_known(interp::OverridesInterpreter, f::typeof(Core._ap
     # Julia's own call is inferred first, to find whether it knows the lengths. Not where it can't, for arrays and
     # ranges into a function that folds or prints: what it would infer is the fold of values of any type, which is a
     # call over all of the registered types, and slow to compile
-    if plan[1] === splat_call && all(P -> fixed_tuple(P) || P <: Union{Array,AbstractRange,SubArray}, parts)
+    if plan[1] === splat_call && all(P -> fixed_tuple(P) || P <: Union{Array, AbstractRange, SubArray}, parts)
         return redirect(interp, plan[1], plan[2], plan[3], arginfo, si, vtypes, sv)
     end
     return redirect_after(interp, f, arginfo, si, vtypes, sv, max_methods) do result

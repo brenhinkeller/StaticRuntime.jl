@@ -113,10 +113,16 @@ end
 
 # (the status of each is that of the function of the C library that it stands for: 0 for success, and the error in `errno`)
 
-win_access(path::AbstractString) = (w = wide_cstring(windows_trimmed(path)); GC.@preserve w Cint(@symbolcall _waccess(pointer(w)::Ptr{UInt16}, Int32(0)::Int32)::Int32))
+function win_access(path::AbstractString)
+    w = wide_cstring(windows_trimmed(path))
+    GC.@preserve w Cint(@symbolcall _waccess(pointer(w)::Ptr{UInt16}, Int32(0)::Int32)::Int32)
+end
 
 # (the modes of `_waccess` are 0 (exists), 2 (can be written) and 4 (can be read): there is none for executing)
-win_access(path::AbstractString, mode::Integer) = (w = wide_cstring(windows_trimmed(path)); GC.@preserve w Cint(@symbolcall _waccess(pointer(w)::Ptr{UInt16}, Int32(mode)::Int32)::Int32))
+function win_access(path::AbstractString, mode::Integer)
+    w = wide_cstring(windows_trimmed(path))
+    GC.@preserve w Cint(@symbolcall _waccess(pointer(w)::Ptr{UInt16}, Int32(mode)::Int32)::Int32)
+end
 
 # the times of a file are set to now (`_wutime64` of the C library, with no times)
 # (a function of its own, which is not made until a program for Windows calls it: the host that runs this code does not have `_isatty` by that name)
@@ -130,19 +136,37 @@ win_access(path::AbstractString, mode::Integer) = (w = wide_cstring(windows_trim
     end
 end
 
-win_touch(path::AbstractString) = (w = wide_cstring(path); GC.@preserve w Cint(@symbolcall _wutime64(pointer(w)::Ptr{UInt16}, C_NULL::Ptr{Cvoid})::Int32))
+function win_touch(path::AbstractString)
+    w = wide_cstring(path)
+    GC.@preserve w Cint(@symbolcall _wutime64(pointer(w)::Ptr{UInt16}, C_NULL::Ptr{Cvoid})::Int32)
+end
 
-win_mkdir(path::AbstractString) = (w = wide_cstring(path); GC.@preserve w Cint(@symbolcall _wmkdir(pointer(w)::Ptr{UInt16})::Int32))
+function win_mkdir(path::AbstractString)
+    w = wide_cstring(path)
+    GC.@preserve w Cint(@symbolcall _wmkdir(pointer(w)::Ptr{UInt16})::Int32)
+end
 
-win_rmdir(path::AbstractString) = (w = wide_cstring(path); GC.@preserve w Cint(@symbolcall _wrmdir(pointer(w)::Ptr{UInt16})::Int32))
+function win_rmdir(path::AbstractString)
+    w = wide_cstring(path)
+    GC.@preserve w Cint(@symbolcall _wrmdir(pointer(w)::Ptr{UInt16})::Int32)
+end
 
-win_unlink(path::AbstractString) = (w = wide_cstring(path); GC.@preserve w Cint(@symbolcall _wunlink(pointer(w)::Ptr{UInt16})::Int32))
+function win_unlink(path::AbstractString)
+    w = wide_cstring(path)
+    GC.@preserve w Cint(@symbolcall _wunlink(pointer(w)::Ptr{UInt16})::Int32)
+end
 
-win_chdir(path::AbstractString) = (w = wide_cstring(path); GC.@preserve w Cint(@symbolcall _wchdir(pointer(w)::Ptr{UInt16})::Int32))
+function win_chdir(path::AbstractString)
+    w = wide_cstring(path)
+    GC.@preserve w Cint(@symbolcall _wchdir(pointer(w)::Ptr{UInt16})::Int32)
+end
 
 # (a file can be written, or it is read-only: the only thing that Windows has of the mode)
 windows_chmod_mode(mode::Integer) = Int32(0x100) | ((mode & 0o222) != 0 ? Int32(0x80) : Int32(0))
-win_chmod(path::AbstractString, mode::Integer) = (w = wide_cstring(path); GC.@preserve w Cint(@symbolcall _wchmod(pointer(w)::Ptr{UInt16}, windows_chmod_mode(mode)::Int32)::Int32))
+function win_chmod(path::AbstractString, mode::Integer)
+    w = wide_cstring(path)
+    GC.@preserve w Cint(@symbolcall _wchmod(pointer(w)::Ptr{UInt16}, windows_chmod_mode(mode)::Int32)::Int32)
+end
 
 # a file or a directory is moved to the name, which another file that is there is replaced by (`MOVEFILE_REPLACE_EXISTING`, 1), and that can be on another volume (`MOVEFILE_COPY_ALLOWED`, 2)
 function win_rename(oldpath::AbstractString, newpath::AbstractString)
@@ -275,7 +299,7 @@ function windows_dlopen(name::AbstractString, throw_error::Bool)
     return h
 end
 
-function windows_dlsym(handle::Ptr, name::Union{Symbol,AbstractString}, throw_error::Bool)
+function windows_dlsym(handle::Ptr, name::Union{Symbol, AbstractString}, throw_error::Bool)
     n = String(name)
     p = GC.@preserve n @symbolcall GetProcAddress(Ptr{Cvoid}(handle)::Ptr{Cvoid}, pointer(n)::Ptr{UInt8})::Ptr{Cvoid}
     if p == C_NULL

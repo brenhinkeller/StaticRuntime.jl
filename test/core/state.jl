@@ -58,7 +58,7 @@ struct StateProbe; x::Int; end
     changes = [
         "a function candidate"   => c -> push!(c.closures.functions, typeof(sin)),
         "a callback"             => c -> StaticRuntime.add_noted!(c.closures, Int, typeof(sin)),
-        "a box"                  => c -> (c.boxes.types[(Tuple{typeof(sin),Float64}, 1)] = Int),
+        "a box"                  => c -> (c.boxes.types[(Tuple{typeof(sin), Float64}, 1)] = Int),
         "the type of a slot"     => c -> (c.slots.types[(:elem, Any, nothing)] = Int),
         "the universe"           => c -> push!(c.slots.universe, StateProbe),
         "the mode of the slots"  => c -> (c.slots.mode = :off),
@@ -71,7 +71,7 @@ struct StateProbe; x::Int; end
     # a setting: the check of the reads of the slots is on for a compilation that is `strict`, and not for one that is not
     @test StaticRuntime.inference_key(StaticRuntime.Compilation(StaticRuntime.Settings(; strict = false))) != base
     # (the types of a slot are told apart: `hash` of a `Union` does not)
-    @test key(c -> (c.slots.types[(:elem, Any, nothing)] = Union{Int,String})) != key(c -> (c.slots.types[(:elem, Any, nothing)] = Union{Int,Symbol}))
+    @test key(c -> (c.slots.types[(:elem, Any, nothing)] = Union{Int, String})) != key(c -> (c.slots.types[(:elem, Any, nothing)] = Union{Int, Symbol}))
     # what is registered: a registration is in the key of the compilations that are made after it, and not of one that was made before
     before = StaticRuntime.Compilation()
     StaticRuntime.add_dispatch_candidates!(StateProbe)
@@ -111,7 +111,9 @@ end
     try
         StaticRuntime.clear_assumptions!()
         base = StaticRuntime.Compilation().key
-        push!(R.returns, (Tuple{typeof(sin),Int}, Int)); R.fields[(:field, ClearProbe, :x)] = Int; push!(R.embedded, (:field, ClearProbe, :x))
+        push!(R.returns, (Tuple{typeof(sin), Int}, Int))
+        R.fields[(:field, ClearProbe, :x)] = Int
+        push!(R.embedded, (:field, ClearProbe, :x))
         R.version = StaticRuntime.registry_version(R)
         @test StaticRuntime.Compilation().key != base
         StaticRuntime.clear_assumptions!()
@@ -119,7 +121,9 @@ end
         @test StaticRuntime.Compilation().key == base
     finally
         StaticRuntime.clear_assumptions!()
-        append!(R.returns, saved[1]); merge!(R.fields, saved[2]); union!(R.embedded, saved[3])
+        append!(R.returns, saved[1])
+        merge!(R.fields, saved[2])
+        union!(R.embedded, saved[3])
         R.version = StaticRuntime.registry_version(R)
     end
 end
@@ -145,8 +149,8 @@ const KEY_PROBE = """
     there = read(`$(Base.julia_cmd()) --project=$(Base.active_project()) -e $code`, String)
     @test here == there
     # (and a union is told from another: the `hash` of one is not)
-    @test StaticRuntime.type_hash(Union{Int,String}) != StaticRuntime.type_hash(Union{Int,Symbol})
-    @test StaticRuntime.type_hash(Union{Int,String}) == StaticRuntime.type_hash(Union{String,Int})
+    @test StaticRuntime.type_hash(Union{Int, String}) != StaticRuntime.type_hash(Union{Int, Symbol})
+    @test StaticRuntime.type_hash(Union{Int, String}) == StaticRuntime.type_hash(Union{String, Int})
 end
 
 # The version of the registry is a hash of what it has: the same content is the same version, in any order of registering and in any process (what was inferred for a version is found by every session that has it), and
@@ -206,9 +210,9 @@ end
                             :DISPATCH_STATS, :DISPATCH_STATS_ON, :CRASH_REPORTS, :wrapper_counter, # (diagnostics and the testing helpers)
                             :CRC32C_TABLE],                                                      # (only read)
         "StaticRuntime.Runtime" => [:PROCESS])
-    changeable(v) = v isa Union{Base.RefValue,AbstractDict,AbstractSet,Array,Threads.Atomic,Base.Lockable} && !(v isa Base.ImmutableDict) ||
-                    !(v isa Union{String,Symbol,Type,Module,Function,Core.SimpleVector}) && ismutable(v)
-    function globals(m::Module, seen = Set{Module}(), found = Tuple{String,Symbol}[])
+    changeable(v) = v isa Union{Base.RefValue, AbstractDict, AbstractSet, Array, Threads.Atomic, Base.Lockable} && !(v isa Base.ImmutableDict) ||
+                    !(v isa Union{String, Symbol, Type, Module, Function, Core.SimpleVector}) && ismutable(v)
+    function globals(m::Module, seen = Set{Module}(), found = Tuple{String, Symbol}[])
         m in seen && return found
         push!(seen, m)
         for name in names(m; all = true)
@@ -266,10 +270,10 @@ end
 @testset "No name is defined twice in a module" begin
     # the definitions that the statement `ex` at the top level of `mod` makes, as `(mod, name) => file`; the branches of an `if` are alternatives, so a name that is in several of them counts once
     function definitions(ex, mod, file)
-        none = Pair{Tuple{String,Symbol},String}[]
+        none = Pair{Tuple{String, Symbol}, String}[]
         ex isa Expr || return none
         each(args, mod = mod) = reduce(vcat, (definitions(a, mod, file) for a in args); init = none)
-        ex.head === :module && return each(ex.args[end].args, string(mod, '.', ex.args[end-1]))
+        ex.head === :module && return each(ex.args[end].args, string(mod, '.', ex.args[end - 1]))
         ex.head in (:toplevel, :block, :const, :global) && return each(ex.args)
         ex.head === :macrocall && return each(ex.args[2:end]) # (a documented definition)
         ex.head in (:if, :elseif) && return unique(first, each(ex.args[2:end]))
@@ -285,7 +289,7 @@ end
     scan(file, mod) = definitions(Meta.parseall(read(file, String); filename = file), mod, file)
     found = scan(joinpath(pkgdir(StaticRuntime), "src", "StaticRuntime.jl"), "")
     @test length(found) > 100
-    files = Dict{Tuple{String,Symbol},Vector{String}}()
+    files = Dict{Tuple{String, Symbol}, Vector{String}}()
     foreach(((key, file),) -> push!(get!(Vector{String}, files, key), file), found)
     @test [key => fs for (key, fs) in files if length(fs) > 1] == []
 end
@@ -293,7 +297,7 @@ end
 @testset "The objects of a program are its compilation's own" begin
     S = StaticRuntime
     a, b = S.Compilation(), S.Compilation()
-    T = Vector{Tuple{UInt,Int}}
+    T = Vector{Tuple{UInt, Int}}
     @test S.program_object(a, T, :site) === S.program_object(a, T, :site)
     @test S.program_object(a, T, :site) !== S.program_object(b, T, :site)
     # (the table of the programs of the patterns has what is registered when the compilation starts)

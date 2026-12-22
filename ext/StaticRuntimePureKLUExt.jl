@@ -9,10 +9,10 @@ using PureKLU: PureKLU
 using SparseArrays: SparseMatrixCSC, sparse, nnz
 using LinearAlgebra: LinearAlgebra, Factorization, SingularException, PosDefException, ZeroPivotException, Symmetric, Hermitian, NoPivot, PivotingStrategy, lu, qr, cholesky, ldlt, ldiv!, det, logabsdet, logdet, issuccess, adjoint, transpose, ishermitian, isposdef, Diagonal, triu, tril
 
-const UMFValues = Union{Float64,ComplexF64}
+const UMFValues = Union{Float64, ComplexF64}
 
 # a factorization of KLU, that does what `UmfpackLU` does: a solve with a singular matrix is a `SingularException` (KLU leaves the answer, which is not one, and the status), and `lu(A)` of one is too
-struct SparseLU{Tv,Ti,K<:PureKLU.AbstractKLUFactorization{Tv,Ti}} <: Factorization{Tv}
+struct SparseLU{Tv, Ti, K<:PureKLU.AbstractKLUFactorization{Tv, Ti}} <: Factorization{Tv}
     klu::K
 end
 
@@ -27,10 +27,10 @@ Base.show(io::IO, ::MIME"text/plain", F::SparseLU) = print(io, typeof(F), " of a
 singular(K::PureKLU.AbstractKLUFactorization) = K.common.status == PureKLU.KLU_SINGULAR
 check_singular(F::SparseLU) = singular(getfield(F, :klu)) && throw(SingularException(0))
 
-function static_sparse_lu(S::SparseMatrixCSC{Tv,Ti}; check::Bool = true) where {Tv<:UMFValues,Ti<:Integer}
+function static_sparse_lu(S::SparseMatrixCSC{Tv, Ti}; check::Bool = true) where {Tv<:UMFValues, Ti<:Integer}
     size(S, 1) == size(S, 2) || throw(ArgumentError("`libraries = :replace` has the LU factorization of a sparse matrix that is square: the one of a matrix of another shape is UMFPACK's"))
     K = PureKLU.klu(S; check = false, allowsingular = true)
-    F = SparseLU{Tv,Ti,typeof(K)}(K)
+    F = SparseLU{Tv, Ti, typeof(K)}(K)
     check && check_singular(F)
     return F
 end
@@ -55,7 +55,7 @@ end
 LinearAlgebra.lu!(F::SparseLU, S::SparseMatrixCSC; check::Bool = true, reuse_symbolic::Bool = true) = static_sparse_lu!(F, S; check, reuse_symbolic)
 
 # the solves with the transpose and the adjoint
-const SparseLUAdj = Union{LinearAlgebra.AdjointFactorization{<:Any,<:SparseLU},LinearAlgebra.TransposeFactorization{<:Any,<:SparseLU}}
+const SparseLUAdj = Union{LinearAlgebra.AdjointFactorization{<:Any, <:SparseLU}, LinearAlgebra.TransposeFactorization{<:Any, <:SparseLU}}
 function LinearAlgebra.ldiv!(F::SparseLUAdj, B::StridedVecOrMat)
     parent_F = parent(F)
     check_singular(parent_F)
@@ -117,7 +117,7 @@ end
 # `cholesky` and `ldlt` of a sparse matrix are CHOLMOD's, a C library like UMFPACK. Here they are an LDLᵀ factorization that goes one row at a time (the "up-looking" algorithm of Davis's LDL package): the
 # elimination tree of the matrix gives the pattern of each row, and the rows are made from the ones above them. The matrix is ordered first, by the approximate minimum degree ordering of PureKLU's AMD
 # (the fill is the one that CHOLMOD's AMD gives). The factorization of `cholesky` is `L Lᴴ`, where `L` is the unit factor times the roots of `D`, and fails where `D` is not positive.
-mutable struct SparseCholesky{Tv,Ti<:Integer} <: Factorization{Tv}
+mutable struct SparseCholesky{Tv, Ti<:Integer} <: Factorization{Tv}
     n::Int
     llt::Bool            # `cholesky` (`F.L` has the roots of `D` on its diagonal, and `D` must be positive), and not `ldlt` (`F.L` has a unit diagonal)
     p::Vector{Int}       # the order: the matrix that is factored is `A[p, p]`
@@ -129,9 +129,9 @@ mutable struct SparseCholesky{Tv,Ti<:Integer} <: Factorization{Tv}
     failed::Int          # 0, or the column where the factorization failed
 end
 
-const SparseFloats = Union{Float32,Float64,ComplexF32,ComplexF64}
+const SparseFloats = Union{Float32, Float64, ComplexF32, ComplexF64}
 # (the matrices that CHOLMOD factors: a sparse matrix that is symmetric or Hermitian, or such a wrapper of one)
-const SparseCholeskyMatrix = Union{SparseMatrixCSC{<:SparseFloats},Symmetric{<:Union{Float32,Float64},<:SparseMatrixCSC},Hermitian{<:SparseFloats,<:SparseMatrixCSC}}
+const SparseCholeskyMatrix = Union{SparseMatrixCSC{<:SparseFloats}, Symmetric{<:Union{Float32, Float64}, <:SparseMatrixCSC}, Hermitian{<:SparseFloats, <:SparseMatrixCSC}}
 
 Base.size(F::SparseCholesky) = (F.n, F.n)
 Base.size(F::SparseCholesky, d::Integer) = d <= 2 ? F.n : 1
@@ -199,7 +199,7 @@ function symbolic_ldl(U::SparseMatrixCSC, p::Vector{Int})
     Lp = Vector{Int}(undef, n + 1)
     Lp[1] = 0
     for k in 1:n
-        Lp[k+1] = Lp[k] + lnz[k]
+        Lp[k + 1] = Lp[k] + lnz[k]
     end
     return pinv, parent, Lp
 end
@@ -257,8 +257,8 @@ function numeric_ldl!(F::SparseCholesky{Tv}, U::SparseMatrixCSC, shift::Real, pi
             end
             lc = yi / D[i]          # (the conjugate of the entry of `L`, for a matrix that is Hermitian)
             d -= real(conj(lc) * yi)
-            Li[q2+1] = k
-            Lx[q2+1] = conj(lc)
+            Li[q2 + 1] = k
+            Lx[q2 + 1] = conj(lc)
             lnz[i] += 1
         end
         D[k] = d
@@ -274,7 +274,7 @@ function factor_ldl(A, llt::Bool, shift::Real, perm)
     Tv = float(eltype(U))
     p = perm === nothing ? amd_order(U) : collect(Int, perm)
     pinv, parent, Lp = symbolic_ldl(U, p)
-    F = SparseCholesky{Tv,Int}(n, llt, p, parent, Lp, Vector{Int}(undef, Lp[n+1]), Vector{Tv}(undef, Lp[n+1]), zeros(n), 0)
+    F = SparseCholesky{Tv, Int}(n, llt, p, parent, Lp, Vector{Int}(undef, Lp[n + 1]), Vector{Tv}(undef, Lp[n + 1]), zeros(n), 0)
     F.failed = numeric_ldl!(F, U, shift, pinv)
     return F
 end
@@ -332,9 +332,12 @@ function LinearAlgebra.ldiv!(F::SparseCholesky, B::StridedVecOrMat)
     end
     return B
 end
-LinearAlgebra.ldiv!(X::StridedVecOrMat, F::SparseCholesky, B::StridedVecOrMat) = (X === B || copyto!(X, B); ldiv!(F, X))
+function LinearAlgebra.ldiv!(X::StridedVecOrMat, F::SparseCholesky, B::StridedVecOrMat)
+    X === B || copyto!(X, B)
+    ldiv!(F, X)
+end
 # (the matrix is Hermitian: its adjoint, and its transpose when it is real, is the same matrix)
-const SparseCholeskyAdj = Union{LinearAlgebra.AdjointFactorization{<:Any,<:SparseCholesky},LinearAlgebra.TransposeFactorization{<:Any,<:SparseCholesky}}
+const SparseCholeskyAdj = Union{LinearAlgebra.AdjointFactorization{<:Any, <:SparseCholesky}, LinearAlgebra.TransposeFactorization{<:Any, <:SparseCholesky}}
 LinearAlgebra.ldiv!(F::SparseCholeskyAdj, B::StridedVecOrMat) = ldiv!(parent(F), B)
 
 LinearAlgebra.logdet(F::SparseCholesky) = sum(log, getfield(F, :D))
@@ -353,7 +356,7 @@ end
 # the code of the QR is in a program that has them, where the matrix is not square (a least squares problem): for a program that cannot load a library it says so if it is reached, and is not a library
 # that the program is made to need
 no_sparse_qr(::SparseMatrixCSC, args...; kwargs...) = error("the QR factorization of a sparse matrix is SPQR's, a library that a program for this target cannot load, and `libraries = :replace` has no replacement written in Julia for it. ",
-                                         "(What has one: `lu`, `cholesky`, `ldlt` and `\\` of a square sparse matrix. For a least squares problem, `qr(Matrix(A))` of a dense matrix does.)")
+                                                            "(What has one: `lu`, `cholesky`, `ldlt` and `\\` of a square sparse matrix. For a least squares problem, `qr(Matrix(A))` of a dense matrix does.)")
 
 function __init__()
     # (the sparse matrices that UMFPACK has: the others are made into ones of these by Julia's own `lu`)

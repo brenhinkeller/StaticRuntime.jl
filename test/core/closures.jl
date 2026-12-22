@@ -4,7 +4,7 @@
 cov_adder(k) = x -> x + k
 const COV_ADD3 = cov_adder(3)
 const COV_ANYF = Any[cov_adder(5), sin]
-const COV_DICTF = Dict{String,Function}("a" => cov_adder(1), "b" => cos)
+const COV_DICTF = Dict{String, Function}("a" => cov_adder(1), "b" => cos)
 
 @testset "Closures and functions that are not known" begin
     mutable struct Holder; f::Function; end

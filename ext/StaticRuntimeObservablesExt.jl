@@ -83,13 +83,13 @@ end
 
 # Each listener: compared with each of the ones that are known, in one method (`f` is of the type `Any`: what is called
 # is decided by `===`, and not by its type); any other is of a type that the program said (`note_callback`)
-@generated function notify_listeners(observable::Observable{T}, val, keys::K) where {T,K<:Tuple}
+@generated function notify_listeners(observable::Observable{T}, val, keys::K) where {T, K<:Tuple}
     call = :(call_callback(T, f, val))
     for i in fieldcount(K):-1:1
         call = :(f === StaticRuntime.object_for(keys[$i]) ? call_object(keys[$i], val) : $call)
     end
     return quote
-        for (_, f) in Observables.listeners(observable)::Vector{Pair{Int,Any}}
+        for (_, f) in Observables.listeners(observable)::Vector{Pair{Int, Any}}
             result = $call
             if result isa Observables.Consume && result.x
                 return true # (stop calling the listeners if an event got consumed)
@@ -122,7 +122,10 @@ end
 @generated function call_with_keys(f, keys::K) where {K<:Tuple}
     return Expr(:call, :f, (:(key_value(keys[$i])) for i in 1:fieldcount(K))...)
 end
-key_value(k::StaticRuntime.ObjectKey) = (x = StaticRuntime.object_for(k); x isa Observable ? getfield(x, :val) : to_value(x))
+function key_value(k::StaticRuntime.ObjectKey)
+    x = StaticRuntime.object_for(k)
+    x isa Observable ? getfield(x, :val) : to_value(x)
+end
 
 # whether a function (a closure) has a `Module` among what it took, in what it took (the closures, tuples and references
 # that it has: three deep)
@@ -155,7 +158,7 @@ end
 
 # What a `map!`ed observable and an `onany` call when an observable changes, with the types of the function, the result
 # and the arguments (the callbacks of the package have them as `Any`)
-struct MapCall{F,R,A<:Tuple} <: Function
+struct MapCall{F, R, A<:Tuple} <: Function
     f::F
     result::R
     args::A
@@ -165,7 +168,7 @@ function (c::MapCall)(_)
     return
 end
 
-struct AnyCall{F,A<:Tuple} <: Function
+struct AnyCall{F, A<:Tuple} <: Function
     f::F
     args::A
 end

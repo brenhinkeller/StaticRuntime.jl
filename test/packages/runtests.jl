@@ -20,8 +20,8 @@ const PACKAGE_TEST_HELPERS = Module(:PackageTestHelpers)
 Base.include(PACKAGE_TEST_HELPERS, "../helpers.jl")
 Base.include(PACKAGE_TEST_HELPERS, "common.jl")
 const PACKAGE_TEST_HELPER_NAMES = Symbol[n for n in names(PACKAGE_TEST_HELPERS; all = true)
-                                        if !startswith(string(n), "#") && !(n in (:eval, :include, nameof(PACKAGE_TEST_HELPERS))) &&
-                                           isdefined(PACKAGE_TEST_HELPERS, n) && Base.binding_module(PACKAGE_TEST_HELPERS, n) === PACKAGE_TEST_HELPERS]
+                                         if !startswith(string(n), "#") && !(n in (:eval, :include, nameof(PACKAGE_TEST_HELPERS))) &&
+                                             isdefined(PACKAGE_TEST_HELPERS, n) && Base.binding_module(PACKAGE_TEST_HELPERS, n) === PACKAGE_TEST_HELPERS]
 
 function include_package_test(name::AbstractString)
     m = Module(Symbol("PackageTest_", name))
