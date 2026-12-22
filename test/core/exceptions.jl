@@ -150,3 +150,22 @@ end
 @testset "`showerror` of exceptions of Base" begin
     check_cases([showerror_made])
 end
+
+# An exception that a function that calls itself wraps, in another that has its type as a parameter (`ComputePipeline.ResolveException{E}` of Makie, which `rethrow`s each exception that `resolve!` caught): the types that a `catch` is made
+# over are those that are thrown, which then include the wrapper, which a `catch` wraps again, and so on: one more level of the type at each pass, which never settles (the compilation of a program that reads a graph of Makie, which has
+# `error` somewhere, ran out of its passes: test/packages/makie.jl). A type that has its own type constructor in its parameters is not one that a `catch` is made over, nor one that the program makes: the wrapper of one exception is, and
+# an exception that has been wrapped twice is not
+struct WrapError{E<:Exception} <: Exception
+    cause::E
+end
+
+@testset "An exception type that has itself as a parameter is not made over" begin
+    @test StaticRuntime.nests_itself(WrapError{WrapError{ErrorException}})
+    @test StaticRuntime.nests_itself(WrapError{WrapError{WrapError{ErrorException}}})
+    @test !StaticRuntime.nests_itself(WrapError{CompositeException}) # (a wrapper of an exception of another type)
+    @test !StaticRuntime.nests_itself(WrapError{ErrorException})
+    @test !StaticRuntime.nests_itself(ErrorException)
+    @test !StaticRuntime.nests_itself(TaskFailedException)
+    @test !StaticRuntime.nests_itself(Exception)
+    @test !StaticRuntime.nests_itself(Union{ErrorException, ArgumentError}) # (not a `DataType`)
+end

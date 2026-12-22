@@ -130,12 +130,12 @@ function crash_backtrace(exe, err)
     end
     Sys.iswindows() && return windows_backtrace(exe)
     cmd = if Sys.which("lldb") !== nothing
-        # (`-k` runs when the program crashes: in batch mode, nothing that is given with `-o` runs after it does)
-        `lldb --batch -o run -k bt -k "register read" -k "disassemble --pc --count 40" -k "memory read --force --size 8 --count 16 \$sp" -- $exe`
+        # (`-k` runs when the program crashes: in batch mode, nothing that is given with `-o` runs after it does. The backtrace is the innermost 60 frames: a recursion that does not end has hundreds of thousands)
+        `lldb --batch -o run -k "bt 60" -k "register read" -k "disassemble --pc --count 40" -k "memory read --force --size 8 --count 16 \$sp" -- $exe`
     elseif Sys.which("gdb") !== nothing
         # (the address that the program was reading or writing, and the instructions at and before the one that failed:
         # what the crash was, not only where)
-        `gdb --batch -ex run -ex bt -ex "p/x \$_siginfo._sifields._sigfault.si_addr" -ex "x/8i \$pc" -ex "x/24i \$pc-64" -ex "info registers" -ex "info proc mappings" -ex "x/8gx \$rsp" $exe`
+        `gdb --batch -ex run -ex "bt 60" -ex "p/x \$_siginfo._sifields._sigfault.si_addr" -ex "x/8i \$pc" -ex "x/24i \$pc-64" -ex "info registers" -ex "info proc mappings" -ex "x/8gx \$rsp" $exe`
     else
         return
     end

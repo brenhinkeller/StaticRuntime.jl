@@ -83,8 +83,11 @@ end
 # what `errormonitor` says of a task that failed: the message of an `error`, and the name of the type of another exception (the stack is not known)
 @noinline function report_task_error(t::Task)
     err = getfield(t, :result)
-    if err isa ErrorException
-        print(STDERR, "UNHANDLED TASK ERROR: ", err.msg, "\n")
+    # (the message of an `ErrorException` is an `AbstractString`: printing it as it is a call over the types that one can be, which a program that has more candidate types than the limit does not split, and which then needs the runtime
+    # in any program that has a task. The message that an error makes is a `String`: another kind of string is not shown, and the name of the type is)
+    msg = err isa ErrorException ? err.msg : nothing
+    if msg isa String
+        print(STDERR, "UNHANDLED TASK ERROR: ", msg, "\n")
     else
         print(STDERR, "UNHANDLED TASK ERROR: ", nameof(typeof(err)), "\n")
     end

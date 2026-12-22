@@ -121,10 +121,25 @@ function note_universe!(c::Compilation, @nospecialize(T); force::Bool = false)
     return
 end
 
+# whether the name of a type, `name`, is that of a type in the parameters of `T`, at any depth
+function mentions_typename(@nospecialize(T), name::Core.TypeName)
+    T isa DataType || return false
+    for p in T.parameters
+        p isa DataType && (p.name === name || mentions_typename(p, name)) && return true
+    end
+    return false
+end
+
+# Whether `T` has a type that is the same type constructor in its parameters: `ResolveException{ResolveException{ErrorException}}`. A `catch e` that wraps the exception that it caught in an exception of a type that has the type of that
+# one as a parameter (`rethrow(ResolveException(computed, e))`), in a function that calls itself, is made over the types that are thrown, and what it throws is then one of the types that it is made over, with one more level: each pass
+# has one level more than the one before, and the types of the slots never settle. The exception that was wrapped once is a type that the program makes, and what was wrapped twice is not.
+nests_itself(@nospecialize(T)) = T isa DataType && mentions_typename(T, T.name)
+
 # the type of an exception that is thrown (`throw(x)` with `x` of a concrete type): a `catch e` is made over these
 function note_thrown!(c::Compilation, @nospecialize(T))
     c.settings.universe || return
     isconcretetype(T) && T <: Exception || return
+    nests_itself(T) && return
     s = c.slots
     s.facts_sink === nothing ? push!(s.thrown_seen, T) : push!(s.facts_sink, ((:thrown, T, nothing), Any))
     return
@@ -744,7 +759,7 @@ function replay_slot_facts!(c::Compilation, ci::Core.CodeInstance)
         elseif k === :universe
             push!(s.universe_seen, key[2])
         elseif k === :thrown
-            push!(s.thrown_seen, key[2])
+            nests_itself(key[2]) || push!(s.thrown_seen, key[2])
         elseif k === :truncated
             s.scan_truncated = true
         elseif k === :flowarg
@@ -1004,7 +1019,7 @@ function analyze_slots!(c::Compilation, interp, root)
     # the next
     if c.settings.universe && used
         add_stored_types!(c)
-        new = Any[t for t in s.universe_seen if !(t in s.universe)]
+        new = Any[t for t in s.universe_seen if !(t in s.universe) && !(t <: Exception && nests_itself(t))]
         # (the ones that are kept when there are too many are the first by name: which they are does not depend on the
         # order that they were found in) (each written once: `sort!` with `by = string` writes each type at each
         # comparison, which was a large part of the analysis of a program that has more)
