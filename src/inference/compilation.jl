@@ -727,10 +727,14 @@ end
 # (the names of the tables are what a call that is given one is made over, in the next pass: see "Any function, for each name of a table" in object_calls.jl)
 new_tracked(o::ObjectState) = Any[d for d in o.seen_tables if !(d in o.tracked)]
 
+# The names of a named tuple are the names of its fields, which are generic (`:x`, `:color`): they are tracked only if it holds a page or more of data, as a call
+# is made for each name that is tracked, and a small named tuple would cost more in copies of code than it holds
+const TRACKED_NAMED_TUPLE_MIN_BYTES = 16 * 1024
+
 function adopt_tracked!(o::ObjectState, tables)
     for d in tables
         push!(o.tracked, d)
-        union!(o.tracked_names, keys(d))
+        (d isa NamedTuple && Base.summarysize(d) < TRACKED_NAMED_TUPLE_MIN_BYTES) || union!(o.tracked_names, keys(d))
     end
     h = UInt(0)
     for k in o.tracked_names

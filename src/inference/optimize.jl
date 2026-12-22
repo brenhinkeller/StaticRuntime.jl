@@ -65,7 +65,7 @@ function CC.optimize(interp::OverridesInterpreter, opt::CC.OptimizationState, ca
         elseif (keyed = keyed_replacement(c, called, call, opt.stmt_info[pc], opt.src.ssavaluetypes[pc])) !== nothing
             # (code for each object, and the constants that it has: see object_calls.jl)
             keyed
-        elseif (called === Base.getindex || called === Base.haskey) && length(call.args) == 3 && (found = folded_dict_lookup(opt, called, call, findings)) !== nothing ||
+        elseif (called === Base.getindex || called === Base.haskey || called === Core.getfield || called === Base.getproperty) && length(call.args) == 3 && (found = folded_dict_lookup(opt, called, call, findings)) !== nothing ||
                called === Base.get && length(call.args) == 4 && (found = folded_dict_lookup(opt, called, call, findings)) !== nothing
             # (`table[key]`, `get(table, key, default)` and `haskey(table, key)` of a `Dict` that is a constant and a key that is a constant: the value, so that the program has that and not the table.
             # A quoted constant: a symbol in the code is the name of a variable)
@@ -140,7 +140,23 @@ end
 function folded_dict_lookup(opt::CC.OptimizationState, called, call::Expr, findings)
     table = constant_value_of(opt, call.args[2])
     table === nothing && return nothing
-    table.value isa Dict || return nothing
+    if table.value isa NamedTuple
+        # (a constant named tuple: the field that is read with a name that is known is a constant, which Julia puts in the code only where it is small. A name that is not known here is
+        # tracked, so that a call that is given one has code of its own: see `note_looked_up!`)
+        nt = table.value::NamedTuple
+        key = constant_value_of(opt, call.args[3])
+        if key === nothing
+            findings === nothing || note_looked_up!(findings, nt)
+            return nothing
+        end
+        k = key.value
+        has = k isa Symbol ? hasfield(typeof(nt), k) : (k isa Integer && 1 <= k <= nfields(nt))
+        called === Base.haskey && return ConstantValue(has)
+        has || return nothing
+        v = getfield(nt, k)
+        return (isbitstype(typeof(v)) || v isa Type) ? nothing : ConstantValue(v) # (a value of bits, and a type, are constants to Julia)
+    end
+    (table.value isa Dict && called !== Core.getfield && called !== Base.getproperty) || return nothing
     d = table.value::Dict
     key = constant_value_of(opt, call.args[3])
     if key === nothing
@@ -179,8 +195,9 @@ function julia_hashed(@nospecialize(k))
     return h !== nothing && e !== nothing && h.module === Base && e.module === Base
 end
 
-function note_looked_up!(findings, d::Dict)
-    d isa Dict{Symbol} || return
+function note_looked_up!(findings, d::Union{Dict, NamedTuple})
+    # (a named tuple only if it holds something that is not bits: the others are values in the code, whatever name they are read with)
+    (d isa Dict{Symbol} || (d isa NamedTuple && !all(v -> isbitstype(typeof(v)), d))) || return
     any(t -> t === d, findings.lookups) || push!(findings.lookups, d)
     return
 end

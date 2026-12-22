@@ -512,20 +512,35 @@ table_has_missing() = (println(table_has(:entry7), " ", table_has(:missing)); 0)
     @test first(split(readchomp(`$exe`), '\n')) == "true false"
 end
 
+# The names that a constant named tuple is read with, when it holds data: the field that is read is the only one that the program has
+const THEMES = (light = collect(1.0:5000.0), dark = collect(1.0:5000.0) .+ 1, other = collect(1.0:5000.0) .+ 2)
+theme_pick(name::Symbol) = THEMES[name]
+theme_inner(x::Int; theme::Symbol = :light) = sum(theme_pick(theme)) * x
+theme_outer(x::Int; theme::Symbol = :light) = theme_inner(x + 1; theme)
+theme_lookup() = (println(theme_outer(1; theme = :dark)); 0)
+
+@testset "A name that a constant named tuple is read with is followed to the read" begin
+    exe = compile_main(theme_lookup)
+    @test folded_lookup_output(exe) == string(theme_outer(1; theme = :dark))
+    @test filesize(exe) < 160_000 # (three arrays of 40 kB are 120 kB, and the program is 85 kB without them)
+end
+
 # What a lookup that is folded gives is a constant in the code, whatever it is: a string or a symbol is a value there, and not the name of a variable
 const TEXT_VALUES = Dict(:a => "first", :b => :second)
-text_values_lookup() = (println(TEXT_VALUES[:a], " ", get(TEXT_VALUES, :b, :none)); 0)
+const TEXT_FIELDS = (kind = :abc, label = "hello", names = [:x, :y], big = collect(1.0:5000.0))
+text_values_lookup() = (println(TEXT_VALUES[:a], " ", get(TEXT_VALUES, :b, :none), " ", TEXT_FIELDS.kind, " ", TEXT_FIELDS.label, " ", TEXT_FIELDS[:label], " ", TEXT_FIELDS.names[2]); 0)
 
 @testset "A string or a symbol that a lookup is folded to is a constant of the code" begin
     exe = compile_main(text_values_lookup)
-    @test folded_lookup_output(exe) == "first second"
+    @test folded_lookup_output(exe) == "first second abc hello hello y"
 end
 
 # A type that has a free type variable is a constant that a lookup is made with or gives: the lookup is left as it is, and the program compiles
+const TYPE_FIELDS = (kind = Vector{T} where T<:Integer, big = collect(1.0:5000.0))
 const TYPE_TABLE = Dict(:a => Vector{T} where T<:Integer, :b => Matrix)
-type_values_lookup() = (println(TYPE_TABLE[:a] <: AbstractVector, " ", get(TYPE_TABLE, :b, nothing) === Matrix); 0)
+type_values_lookup() = (println(TYPE_FIELDS.kind <: AbstractVector, " ", TYPE_TABLE[:a] <: AbstractVector, " ", get(TYPE_TABLE, :b, nothing) === Matrix); 0)
 
 @testset "A lookup that gives a type with a free type variable compiles" begin
     exe = compile_main(type_values_lookup)
-    @test folded_lookup_output(exe) == "true true"
+    @test folded_lookup_output(exe) == "true true true"
 end
