@@ -56,7 +56,6 @@ function begin_pass!(c::Compilation)
     c.pass_started = time()
     begin_pass!(c.closures); begin_pass!(c.boxes); begin_pass!(c.slots); begin_pass!(c.dispatch); begin_pass!(c.objects)
     started = time()
-    c.key = inference_key(c)
     c.answers = pass_answers(c)
     invalidate_stale!(c)
     note_time!(:begin_pass, started)
@@ -226,8 +225,7 @@ end
 #   what this pass would answer.
 #
 # A question that can not be given to a method (`deps_lost`: asked where no frame of inference is known) takes them all
-# away at the next pass, as it was before. With `STATIC_RUNTIME_CACHE=1` (a cache that compilations share), the key of
-# each pass is all of the state, as it was (`cache_key`), and nothing is taken away.
+# away at the next pass, as it was before.
 
 # (the answers to the questions about the state that is the same for a whole pass, made once when the pass starts: a
 # number for each, made of what it is)
@@ -301,7 +299,6 @@ method again. `sv === nothing` is a read that is not made for inference (the ana
 """
 function depends!(c::Compilation, @nospecialize(sv), q::Tuple)
     sv === nothing && return
-    c.settings.share_cache && return # (the key of the cache is all of the state)
     f = sv isa InferenceFindings ? sv : deps_findings(sv) # (the optimizer asks for the method that it optimizes: see `folded_dict_lookup`)
     if f === nothing
         # (a constant frame with no known caller, from an inference outside the passes such as the entry check's `code_typed`:
@@ -353,7 +350,7 @@ At the start of a pass: the code instances of the compilation whose answers (see
 taken away, with all that has one of them as an edge. The rest are what this pass infers again from the cache.
 """
 function invalidate_stale!(c::Compilation)
-    (c.settings.share_cache || isempty(c.inferred)) && return
+    isempty(c.inferred) && return
     started = time()
     lost = c.deps_lost || !c.settings.reuse # (`STATIC_RUNTIME_REUSE=0`: nothing is kept)
     c.deps_lost = false

@@ -76,8 +76,6 @@ end
         StaticRuntime.remove_replacement!(:cross, f)
         @test replacement(f, "wasm64-unknown-unknown") === g
         @test replacement(f, "aarch64-unknown-linux-gnu") === nothing
-        @test StaticRuntime.inference_key(StaticRuntime.Compilation(StaticRuntime.Settings(); target = StaticRuntime.cross_target("wasm64-unknown-unknown"))) !=
-              StaticRuntime.inference_key(StaticRuntime.Compilation(StaticRuntime.Settings()))
     finally
         StaticRuntime.remove_replacement!(:wasm, f); StaticRuntime.remove_replacement!(:cross, f)
     end

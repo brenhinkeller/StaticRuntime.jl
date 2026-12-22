@@ -6,8 +6,7 @@
 # object is made a call of a method specialized on the object's key (`ObjectKey{N}`), which reads the object as a
 # constant (`object_for(key)`): recursion over the objects is then an ordinary recursion over methods, as finite as the
 # objects. Extensions choose such methods for some calls (`keyed_method`); for any package function, `object_call`
-# transplants the function's code into a method of its own for the object. Keys are numbered by compilation; with the
-# shared cache (`STATIC_RUNTIME_CACHE=1`) there are none.
+# transplants the function's code into a method of its own for the object. Keys are numbered by compilation.
 
 """
     StaticRuntime.ObjectKey{N}
@@ -49,7 +48,7 @@ known_object_keys(@nospecialize(f), @nospecialize(x)) = nothing # (in inference,
 
 keyless(@nospecialize(x)) = isbits(x) && sizeof(x) > 0
 
-keys_on(c::Compilation) = c.settings.objects && !c.settings.share_cache
+keys_on(c::Compilation) = c.settings.objects
 
 function object_key!(c::Compilation, @nospecialize(x))
     o = c.objects

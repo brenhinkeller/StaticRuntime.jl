@@ -4,9 +4,8 @@
 # The registrations of a process are one value, `REGISTRY`, and they only grow: a type that is registered stays, and a
 # statement of a type that is made again replaces the one before it. The `version` of the registry is a hash of what is
 # in it (not a count of the changes): two states of the registry have the same version if what they have is the same, in
-# whatever order it was registered, and in whatever process, which is what the key of what a compilation infers needs of
-# it (see `inference_key`: what was inferred for a version is found by every session that has it, and a session that has
-# another content has another version).
+# whatever order it was registered, and in whatever process, which is what the key of what a compilation infers (`cache_key`) needs of
+# it.
 #
 # A compilation does not read the registry as it goes (that is the way that what is registered between two compilations
 # can change what the second one is, without the key of what it infers saying so): it takes a `Registered`, a copy of

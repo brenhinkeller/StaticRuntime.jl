@@ -605,7 +605,7 @@ end
 # `analysis_results` of the `CodeInstance`), so they belong to that inference and nothing else. (A method inferred for the
 # constants of a call is not cached; what it stores is part of what the method stores for any arguments.)
 struct SlotFactsResult
-    key::Int                                  # the key of the cache that this was found for (`inference_key`)
+    key::Int                                  # the key of the cache that this was found for (`cache_key`)
     facts::Vector{Tuple{SlotKey, Any}}         # the stores as (slot, type), the types that the code makes, and what it refers to that is not known
     dispatch_used::Bool                       # whether the code of the method made a call over the registered types
 end

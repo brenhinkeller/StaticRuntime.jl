@@ -14,10 +14,9 @@
 # GPUCompiler keeps what it infers apart for each value of the parameters (they are part of the token that owns the code
 # instances, which is the same token if they are the same values), and what it asks of a job for inference
 # (`inference_params`, ...) has to be made of them. So they are all that inference can depend on, and what they hold is
-# all that it does depend on: `key`, a number made of the state of the compilation in the pass that is made (see
-# `inference_key`: the settings, what is registered, and what the passes found), and the limit that is asked for by the
-# job (`split_limit`). Two compilations at the same state have the same parameters, and what is inferred for one is used
-# for the other.
+# all that it does depend on: `key`, a number made of the settings and what is registered (see `cache_key`), the limit that is
+# asked for by the job (`split_limit`), and the `id` of the compilation, so that what is inferred for one compilation is not found
+# by another.
 struct OverridesParams <: GPUCompiler.AbstractCompilerParams
     key::Int
     split_limit::Int

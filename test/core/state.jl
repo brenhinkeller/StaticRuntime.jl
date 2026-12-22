@@ -49,37 +49,16 @@ end
     @test !islocked(StaticRuntime.COMPILATION_LOCK)
 end
 
-# What inference depends on is in the key of what it infers, by what it is: a state that it reads and the key does not have would make a compilation use what another one inferred for something else
+# What is registered is in the version that the cache of a compilation is named by (`cache_key`): a registration changes it for the compilations that are made after it, and not for one that was made before
 struct StateProbe; x::Int; end
-@testset "The key of what is inferred is made of all that it depends on" begin
-    key(f) = (c = StaticRuntime.Compilation(); f(c); StaticRuntime.inference_key(c))
-    base = StaticRuntime.Compilation().key
-    @test key(c -> nothing) == base # (the same state is the same key, in every compilation)
-    changes = [
-        "a function candidate"   => c -> push!(c.closures.functions, typeof(sin)),
-        "a callback"             => c -> StaticRuntime.add_noted!(c.closures, Int, typeof(sin)),
-        "a box"                  => c -> (c.boxes.types[(Tuple{typeof(sin), Float64}, 1)] = Int),
-        "the type of a slot"     => c -> (c.slots.types[(:elem, Any, nothing)] = Int),
-        "the universe"           => c -> push!(c.slots.universe, StateProbe),
-        "the mode of the slots"  => c -> (c.slots.mode = :off),
-    ]
-    for (name, change) in changes
-        @testset "$name" begin
-            @test key(change) != base
-        end
-    end
-    # a setting: the check of the reads of the slots is on for a compilation that is `strict`, and not for one that is not
-    @test StaticRuntime.inference_key(StaticRuntime.Compilation(StaticRuntime.Settings(; strict = false))) != base
-    # (the types of a slot are told apart: `hash` of a `Union` does not)
-    @test key(c -> (c.slots.types[(:elem, Any, nothing)] = Union{Int, String})) != key(c -> (c.slots.types[(:elem, Any, nothing)] = Union{Int, Symbol}))
-    # what is registered: a registration is in the key of the compilations that are made after it, and not of one that was made before
+@testset "A registration is in the key of the compilations after it" begin
     before = StaticRuntime.Compilation()
     StaticRuntime.add_dispatch_candidates!(StateProbe)
     after = StaticRuntime.Compilation()
-    @test after.key != before.key
+    @test after.registered.version != before.registered.version
     @test StateProbe in after.registered.dispatch && !(StateProbe in before.registered.dispatch)
     StaticRuntime.add_dispatch_candidates!(StateProbe) # (again: nothing changes)
-    @test StaticRuntime.Compilation().key == after.key
+    @test StaticRuntime.Compilation().registered.version == after.registered.version
 end
 
 # `clear_dispatch_candidates!` takes away what was registered (the tests of packages clear it between files), and a state that has the same types has the same key as before: what was inferred for it is found again
@@ -92,10 +71,10 @@ struct ClearProbe; x::Int; end
         @test Set(base.registered.dispatch) == Set([Int, String])
         StaticRuntime.add_dispatch_candidates!(ClearProbe)
         added = StaticRuntime.Compilation()
-        @test ClearProbe in added.registered.dispatch && added.key != base.key
+        @test ClearProbe in added.registered.dispatch && added.registered.version != base.registered.version
         StaticRuntime.clear_dispatch_candidates!(Int, String)
         cleared = StaticRuntime.Compilation()
-        @test !(ClearProbe in cleared.registered.dispatch) && cleared.key == base.key
+        @test !(ClearProbe in cleared.registered.dispatch) && cleared.registered.version == base.registered.version
         StaticRuntime.clear_dispatch_candidates!()
         @test isempty(StaticRuntime.Compilation().registered.dispatch)
         @test_throws ArgumentError StaticRuntime.clear_dispatch_candidates!(Real)
@@ -110,15 +89,15 @@ end
     saved = (copy(R.returns), copy(R.fields), copy(R.embedded)) # (what the other tests have registered: put back at the end)
     try
         StaticRuntime.clear_assumptions!()
-        base = StaticRuntime.Compilation().key
+        base = StaticRuntime.Compilation().registered.version
         push!(R.returns, (Tuple{typeof(sin), Int}, Int))
         R.fields[(:field, ClearProbe, :x)] = Int
         push!(R.embedded, (:field, ClearProbe, :x))
         R.version = StaticRuntime.registry_version(R)
-        @test StaticRuntime.Compilation().key != base
+        @test StaticRuntime.Compilation().registered.version != base
         StaticRuntime.clear_assumptions!()
         @test isempty(R.returns) && isempty(R.fields) && isempty(R.embedded)
-        @test StaticRuntime.Compilation().key == base
+        @test StaticRuntime.Compilation().registered.version == base
     finally
         StaticRuntime.clear_assumptions!()
         append!(R.returns, saved[1])
@@ -128,26 +107,8 @@ end
     end
 end
 
-# The key is the same in every process (the `objectid` of a type is not): so what a workload infers when the package is compiled is found by the sessions that load it. The same state, of types that every process has, is made
-# here and in another process, and what its key is made of has to be the same.
-const KEY_PROBE = """
-    using StaticRuntime
-    S = StaticRuntime
-    c = S.Compilation()
-    append!(c.closures.functions, [typeof(sin), typeof(cos), typeof(identity)])
-    StaticRuntime.add_noted!(c.closures, Int, typeof(sin))
-    c.boxes.types[(Tuple{typeof(sin),Float64}, 1)] = Union{Int,String}
-    c.boxes.types[(typeof(sin), :contents)] = Float64
-    c.slots.types[(:elem, Any, nothing)] = Union{Int,String,Vector{Int}}
-    c.slots.types[(:field, Base.RefValue{Any}, :x)] = Float64
-    union!(c.slots.universe, [Vector{Int}, Tuple{Int,Float64}, Dict{Symbol,Any}])
-    join((S.closures_hash(c.closures), S.boxes_hash(c.boxes), S.slots_hash(c.slots)), ",")
-    """
-@testset "The key is the same in every process" begin
-    here = Base.invokelatest(include_string, Module(:KeyProbe), KEY_PROBE)
-    code = string("print(begin\n", KEY_PROBE, "\nend)")
-    there = read(`$(Base.julia_cmd()) --project=$(Base.active_project()) -e $code`, String)
-    @test here == there
+# a union is told from another by `type_hash` (the `hash` of one is not), which the version of the registry is made of
+@testset "type_hash tells unions apart" begin
     # (and a union is told from another: the `hash` of one is not)
     @test StaticRuntime.type_hash(Union{Int, String}) != StaticRuntime.type_hash(Union{Int, Symbol})
     @test StaticRuntime.type_hash(Union{Int, String}) == StaticRuntime.type_hash(Union{String, Int})

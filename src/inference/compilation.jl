@@ -16,8 +16,7 @@ const CC = Base.Compiler # (the compiler's own functions, which inference is ext
 # found, which this pass is inferred with, and what this pass finds, which `begin_pass!` hands to the next.
 #
 # Inference results are cached per compilation (`cache_key`, `Compilation.id`), and passes reuse what is still right
-# (passes.jl). `inference_key`, a hash of all the state that inference reads, is the key when compilations share a cache
-# (`STATIC_RUNTIME_CACHE=1`).
+# (passes.jl).
 
 ## Settings
 
@@ -44,7 +43,6 @@ struct Settings
     split_limit::Int
     dispatch_limit::Int
     slot_limit::Int
-    share_cache::Bool               # `STATIC_RUNTIME_CACHE=1`: compilations share an inference cache (faster, but not independent)
     objects::Bool                   # constant objects are known one by one (objects.jl; `STATIC_RUNTIME_OBJECTS=0`: not)
     reuse::Bool                     # passes reuse what is still right (passes.jl; `STATIC_RUNTIME_REUSE=0`: not)
     replace_libs::Bool              # `libraries = :replace`: the functions of libraries that have a replacement in Julia are replaced by it
@@ -65,7 +63,6 @@ function Settings(; strict::Bool = true, replace_libs::Bool = false, split_limit
                     haskey(ENV, "STATIC_RUNTIME_SLOTS_WHY"),
                     String[s for s in split(get(ENV, "STATIC_RUNTIME_SLOTS_BLIND", ""), ',') if !isempty(s)],
                     split_limit, dispatch_limit, slot_limit,
-                    get(ENV, "STATIC_RUNTIME_CACHE", "0") == "1",
                     get(ENV, "STATIC_RUNTIME_OBJECTS", "1") != "0",
                     get(ENV, "STATIC_RUNTIME_REUSE", "1") != "0",
                     replace_libs, regexes)
@@ -326,7 +323,7 @@ Base.@kwdef mutable struct Compilation
     target::Target = default_target()                                 # what the program is made for
     registered::Registered = Registered()                             # a copy of what is registered (registry.jl)
     trace::Trace = Trace()                                            # what `STATIC_RUNTIME_TRACE` says, read when the compilation starts
-    id::Int = new_compilation_id(settings)                            # the name of this compilation's inference cache (see `purge_inferred!`)
+    id::Int = new_compilation_id()                            # the name of this compilation's inference cache (see `purge_inferred!`)
     pass::Int = 0
     started::Float64 = time()                                         # when the compilation began, and when the pass did (for what is said if it takes long: `progress_report`)
     pass_started::Float64 = time()
@@ -339,7 +336,6 @@ Base.@kwdef mutable struct Compilation
     slots::SlotState = SlotState(settings.slots)
     dispatch::DispatchState = DispatchState()
     objects::ObjectState = ObjectState()
-    key::Int = inference_key(target, settings, registered, closures, boxes, slots, objects) # of this pass
     # what passes take from the passes before (passes.jl)
     inferred::Vector{Tuple{Core.MethodInstance, Any}} = Tuple{Core.MethodInstance, Any}[] # the method instances inferred, with their owners
     answers::Any = nothing                                            # `PassAnswers` of this pass
@@ -358,9 +354,9 @@ end
 Compilation(settings::Settings, registered::Registered = Registered(); target::Target = default_target()) = Compilation(; settings, registered, target)
 
 # The name of a compilation's inference cache: unique (time, process and count, so that code instances made by the
-# precompile workload, in another process, are never found), or `0`, shared by all, with `STATIC_RUNTIME_CACHE=1`.
+# precompile workload, in another process, are never found).
 const COMPILATION_COUNT = Threads.Atomic{Int}(0)
-new_compilation_id(settings::Settings) = settings.share_cache ? 0 : Int(hash((time_ns(), getpid(), Threads.atomic_add!(COMPILATION_COUNT, 1))) >> 1)
+new_compilation_id() = Int(hash((time_ns(), getpid(), Threads.atomic_add!(COMPILATION_COUNT, 1))) >> 1)
 
 # A warning found during inference, said once when the compilation ends (a `@generated` function's code runs during
 # inference, where writing to a terminal would switch tasks, which is not allowed there).
@@ -488,27 +484,6 @@ function type_hash(@nospecialize(T))
     return hash(T)
 end
 
-# what the types of the slots are, and what the universe is (both are sets: the order does not matter)
-function slots_hash(s::SlotState)
-    h = UInt(0)
-    for (k, T) in s.types
-        h += hash(type_hash(T), hash(type_hash(k[2]), hash(k[1], hash(k[3]))))
-    end
-    u = UInt(0)
-    for t in s.universe
-        u += type_hash(t)
-    end
-    return hash(s.mode, hash(length(s.types), hash(h, hash(length(s.universe), u))))
-end
-
-function boxes_hash(b::BoxState)
-    h = UInt(0)
-    for ((k, n), T) in b.types
-        h += hash(type_hash(T), hash(n, type_hash(k)))
-    end
-    return hash(length(b.types), h)
-end
-
 # (the candidate functions, in the order found, which the unions are made in; the types noted by kind (callbacks and the others) and the compared listeners)
 function closures_hash(cl::ClosureState)
     h = foldl((h, T) -> hash(type_hash(T), h), cl.functions; init = UInt(0))
@@ -522,51 +497,13 @@ function closures_hash(cl::ClosureState)
 end
 
 """
-    inference_key(c::Compilation) -> Int
-
-The number that the inference of this pass of the compilation is kept apart by (the parameters of the job: see
-`OverridesParams`): a hash of all that it is made with. Each state that inference reads is in it, by what it *is*, and
-in a way that is the same in every process (`type_hash`).
-"""
-inference_key(c::Compilation) = inference_key(c.target, c.settings, c.registered, c.closures, c.boxes, c.slots, c.objects)
-function inference_key(target::Target, settings::Settings, registered::Registered, closures::ClosureState, boxes::BoxState, slots::SlotState, objects::ObjectState)
-    h = hash(settings)
-    # (what a program is made for decides which code inference reads: the replacements of the registry (`replace_on_target!`), `program_system()`)
-    h = hash((system_symbol(system_of(target)), target.arch, is_cross(target), uses_ucrt(target)), h)
-    h = hash(registered.version, h)
-    h = hash(closures_hash(closures), h)
-    h = hash(boxes_hash(boxes), h)
-    h = hash(slots_hash(slots), h)
-    h = hash(objects_hash(objects), h)
-    h = hash(objects.tracked_hash, h)
-    return h % Int
-end
-
-# (the answers to what inference asked of the object facts, not all of the facts, which change as more code is reached.
-# What is asked only grows, so equal keys mean equal questions with equal answers. Before the facts exist, or if no read
-# could ever use them (`once_wanted`), the objects add nothing to the key.)
-function objects_hash(o::ObjectState)
-    (o.ready && (o.once_wanted || !isempty(o.asked_written) || !isempty(o.asked_fields))) || return UInt(0)
-    h = UInt(1)
-    for (S, name) in o.asked_written
-        h += hash(written_in(o.use_written, S, name), hash(name, S === nothing ? UInt(2) : type_hash(S)))
-    end
-    for (r, name) in o.asked_fields
-        h += hash(field_answer_hash(field_answer(o.use_stores, o.use_unattributed, o.use_unknown, r, name)), hash(name, objectid(r.x)))
-    end
-    return hash(length(o.asked_written) + length(o.asked_fields), h)
-end
-field_answer_hash(@nospecialize(a)) = a === nothing ? UInt(3) : type_hash(a)
-
-"""
     cache_key(c::Compilation) -> Int
 
 The key of the cache of inference of the compilation (the parameters of its jobs, see `OverridesParams`): the same for
 all of its passes, which take from it what is still right (see passes.jl), and made of what is the same for the whole
-compilation (the settings, what is registered). With a cache that compilations share (`STATIC_RUNTIME_CACHE=1`), it is
-the key of the pass, all of the state (`inference_key`), as two compilations take each other's results by it.
+compilation (the settings, what is registered).
 """
-cache_key(c::Compilation) = c.settings.share_cache ? c.key : hash(c.registered.version, hash(c.settings)) % Int
+cache_key(c::Compilation) = hash(c.registered.version, hash(c.settings)) % Int
 
 
 # What a compilation leaves behind is not an input of the next one: no compilation depends on the ones that were made
@@ -579,10 +516,7 @@ cache_key(c::Compilation) = c.settings.share_cache ? c.key : hash(c.registered.v
 # * what inference makes is not found by another compilation: each has the cache of its own (`Compilation.id`, which is
 #   in the parameters of its jobs, and so in the token that owns the code instances), and when it ends the code
 #   instances that it made are invalidated, emptied, and taken out of the lists of their methods (`purge_inferred!`).
-#   `STATIC_RUNTIME_CACHE=1` makes them share the cache: compiling is faster, and what is compiled is then not made of
-#   the program alone.
 function purge_inferred!(c::Compilation)
-    c.settings.share_cache && return nothing
     isempty(c.trace.precision) || attempt(() -> write_precision_report(c, c.trace.precision))
     owners = IdDict{Core.MethodInstance, Vector{Any}}()
     for (mi, owner) in c.inferred
