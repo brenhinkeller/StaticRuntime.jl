@@ -12,6 +12,7 @@ ENV["TERM"] = "xterm-256color"
 using Test, Random, Printf, LinearAlgebra, Libdl, Dates, SparseArrays, Base64, CRC32c, Logging, Statistics
 using SHA, UUIDs, Sockets, Unicode, TOML, Markdown, Mmap
 using LLVM
+using Clang_jll
 using LLVM: @dispose
 if Base.find_package("StaticRuntime") === nothing
     include("../src/StaticRuntime.jl")

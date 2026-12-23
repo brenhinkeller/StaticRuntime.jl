@@ -518,11 +518,14 @@ theme_pick(name::Symbol) = THEMES[name]
 theme_inner(x::Int; theme::Symbol = :light) = sum(theme_pick(theme)) * x
 theme_outer(x::Int; theme::Symbol = :light) = theme_inner(x + 1; theme)
 theme_lookup() = (println(theme_outer(1; theme = :dark)); 0)
+# (the same read with the name known: the program that has only the one array)
+theme_direct() = (println(sum(THEMES.dark) * 2); 0)
 
 @testset "A name that a constant named tuple is read with is followed to the read" begin
     exe = compile_main(theme_lookup)
     @test folded_lookup_output(exe) == string(theme_outer(1; theme = :dark))
-    @test filesize(exe) < 160_000 # (three arrays of 40 kB are 120 kB, and the program is 85 kB without them)
+    # (the size of a program is the platform's: the one array is all that it has more than the program that reads it directly. Three arrays would be 80 kB more)
+    @test filesize(exe) < filesize(compile_main(theme_direct)) + 40_000
 end
 
 # What a lookup that is folded gives is a constant in the code, whatever it is: a string or a symbol is a value there, and not the name of a variable

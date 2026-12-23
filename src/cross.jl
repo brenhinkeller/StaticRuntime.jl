@@ -114,10 +114,31 @@ resolve_target(target::Target) = target
 # of SSE. The definitions that the program has of its own are weak, and the ones of the library that the C compiler links with are not, so the answers were wrong (the `half` program of the cross-compilation matrix,
 # on a Windows host). A target that was given a toolchain is as it was given.
 function host_own_target(target::Target)
-    (host_system() isa Windows && isnothing(target.static.toolchain)) || return target
-    toolchain = cross_toolchain(system_of(target), target.triple, nothing, ``, nothing)
-    toolchain isa StaticCompiler.LLDToolchain || return target # (a triple that has no toolchain: it is as it is)
+    isnothing(target.static.toolchain) || return target
+    toolchain = host_toolchain(host_system(), target)
+    toolchain === nothing && return target # (the default of StaticCompiler: a C compiler)
     return with_static(target, StaticCompiler.StaticTarget(target.static; toolchain))
+end
+
+# How the host's own programs are linked when nothing says so: by `lld` (which Julia's `LLD_jll` has) wherever there is a C library to link with, so that the C compiler of `Clang_jll` (a large download) is not needed.
+# `nothing` is the default of StaticCompiler (the C compiler).
+host_toolchain(::System, target) = nothing
+function host_toolchain(::Windows, target)
+    toolchain = cross_toolchain(system_of(target), target.triple, nothing, ``, nothing)
+    return toolchain isa StaticCompiler.LLDToolchain ? toolchain : nothing # (a triple that has no toolchain: it is as it is)
+end
+# Linux with glibc: the C library of the system if it has the start files (the glibc that the program runs with), and else the one of the `Glibc_jll` artifact (where the extension of StaticCompiler is loaded)
+function host_toolchain(::Linux{:glibc}, target)
+    root = "/"
+    for d in ("lib", "usr/lib", "lib64", "usr/lib64", "usr/lib/$(host_arch())-linux-gnu", "lib/$(host_arch())-linux-gnu")
+        isfile(joinpath(root, d, "crt1.o")) && return StaticCompiler.LLDToolchain(:gnu; sysroot = root)
+    end
+    hasmethod(StaticCompiler.glibc_sysroot, Tuple{StaticCompiler.StaticTarget}) ? StaticCompiler.LLDToolchain(:gnu) : nothing # (`with_default_sysroot` gives it the artifact)
+end
+# macOS: the `clang` of the system, as the programs for macOS are linked on a Mac (Apple's linker and the SDK of Xcode); without one, `lld` with the SDK that is found
+function host_toolchain(::MacOS, target)
+    Sys.which("clang") !== nothing && return StaticCompiler.CCToolchain(`clang`)
+    return Sys.which("xcrun") !== nothing ? StaticCompiler.LLDToolchain(:darwin) : nothing
 end
 
 ## The code generator and the linker (for any target)
@@ -241,10 +262,15 @@ function make_object(f::Function, types, path::String, filenamebase::String; tar
     return generate(funcs, path, "$filenamebase.$(target.triple)"; target = target.static, demangle, main_wrapper, main_prologue, llvm_postprocess, llvm_finalize, kwargs...)
 end
 
-# `lld` links objects and not LLVM IR, so a program that is made through IR (`llvm_to_clang = true`) on a Windows host is linked by the C compiler, with the builtins of the program in it (see `host_own_target`)
-function ir_target(target::HostTarget{<:Windows})
-    target.static.toolchain isa StaticCompiler.LLDToolchain || return target
-    return with_static(target, StaticCompiler.StaticTarget(target.static; toolchain = StaticCompiler.CCToolchain(StaticCompiler.clang(); builtins = true)))
+# `lld` and the system's `clang` link objects and cannot read the LLVM IR of Julia's LLVM (which is newer than the system's), so a program that is made through IR (`llvm_to_clang = true`) is linked by the C compiler of `Clang_jll`,
+# with the builtins of the program in it (see `host_own_target`: where the host's toolchain is the one that it gives, and not one that was given)
+# (`==` of toolchains is `===`, which tells two that are made alike apart where they have a vector: the fields are compared)
+same_toolchain(a, b) = typeof(a) === typeof(b) && all(f -> getfield(a, f) == getfield(b, f), fieldnames(typeof(a)))
+function ir_target(target::HostTarget)
+    tc = target.static.toolchain
+    host = host_toolchain(host_system(), target)
+    (isnothing(tc) || same_toolchain(tc, host)) || return target # (nothing: the host's, which is given when the program is linked; not one that was given: its sysroot and libraries are the user's)
+    return with_static(target, StaticCompiler.StaticTarget(target.static; toolchain = StaticCompiler.CCToolchain(StaticCompiler.clang(); builtins = host isa StaticCompiler.LLDToolchain)))
 end
 ir_target(target::Target) = target
 

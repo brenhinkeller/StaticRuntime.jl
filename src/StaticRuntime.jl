@@ -8,6 +8,7 @@ using InteractiveUtils: subtypes
 # (the libraries of MinGW-w64 that a program for Windows is linked with, which StaticCompiler's extension for them fetches for any host, when both of these are loaded: it is what
 # `cross_target("x86_64-w64-mingw32")` uses, and a Windows host's own programs)
 using Mingw_jll: Mingw_jll
+using Glibc_jll: Glibc_jll # (with `Pkg`, these load the extensions of StaticCompiler that fetch the C libraries of Windows and Linux targets, so that programs link by `lld` by default)
 using Binaryen_jll: Binaryen_jll
 using Pkg: Pkg
 # StaticCompiler's own entry points (and `@override`) are replaced by ones of ours that use our method table
@@ -276,7 +277,10 @@ function with_cpu(target::HostTarget, cpu, product::Symbol)
     check_cpu(cpu)
     cpu === :auto && return product === :executable ? target : cross_target(target.triple)
     cpu === :native && return product === :executable ? target : native_cross_target(target.triple)
-    return cross_target(target.triple; cpu = cpu === :generic ? "generic" : String(cpu))
+    # (the same system as the host: it is linked as the host is, and not as a target for another system is, which has no C library unless it is given one)
+    made = cross_target(target.triple; cpu = cpu === :generic ? "generic" : String(cpu))
+    isnothing(target.static.toolchain) && return made
+    return with_static(made, StaticCompiler.StaticTarget(made.static; toolchain = target.static.toolchain))
 end
 function with_cpu(target::CrossTarget, cpu, product::Symbol)
     check_cpu(cpu)
@@ -466,7 +470,7 @@ end
 Compile `f(types...)` (or each of several functions, `[(f, types), ...]`) to a shared library, and give the path of it. Each function is a symbol of the library that C can call, under its name, and `path` and `name` are as for [`compile_executable`](@ref).
 `types` is a tuple of types (or the type of a tuple), as `(Float64, Int)`.
 
-The keywords are those of [`compile_executable`](@ref), except that a library is made for the host's own system and architecture or for WebAssembly (see [A library for a page](@ref)), and that it has no `output`. The one that differs in what it does is `gc`: a library can be called any number of times, so only what is allocated to stop with an error is
+The keywords are those of [`compile_executable`](@ref), except that a library is made for the host's own system and architecture, for another system (a Linux or Windows library from any host, with its sysroot; a macOS one needs an SDK or a toolchain without one), or for WebAssembly (see [A library for a page](@ref)), and that it has no `output`. The one that differs in what it does is `gc`: a library can be called any number of times, so only what is allocated to stop with an error is
 not counted when `gc = :auto` decides whether it needs the collector, so a library that allocates anywhere else has one (see [Memory and the garbage collector](@ref)).
 """
 function compile_shlib(args...; target = default_target(), kwargs...)

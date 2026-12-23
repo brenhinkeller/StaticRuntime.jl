@@ -33,6 +33,14 @@ ensure_artifact_installed("LLVM_full", meta, toml; platform = Platform("x86_64",
 ENV["STATIC_RUNTIME_CROSS_CLANG"] = joinpath(artifact_path(Base.SHA1(meta["git-tree-sha1"])), "tools", "clang")
 ```
 
+On an x86-64 Windows or Linux host there is no such `llc` from a JLL for AArch64: Julia's LLVM has the host's architecture (and WebAssembly), and every `LLVM_full_jll` build has only its own architecture as well, so a program for AArch64 needs an `llc` from elsewhere. The stock release of llvm-project of the same version as Julia's LLVM has all the targets in one file (the `llc` is about 66 MB), and accepts the IR of Julia's LLVM (reported to work with 23.1.4, which is Julia 1.14's): download that release for the host, and point the environment variable at it, with `STATIC_RUNTIME_CROSS_LLC` (the `llc` itself; a `clang` next to it is `STATIC_RUNTIME_CROSS_CLANG`):
+
+```julia
+ENV["STATIC_RUNTIME_CROSS_LLC"] = "/path/to/llvm-project-23.1.4/bin/llc"
+```
+
+It has to be of the same major version as Julia's LLVM (`Base.libllvm_version`), as the IR of another version is not read, and it has to have the code generator for the architecture (`llc --version` lists them): both are checked, and a message says which is wrong.
+
 ## Linux
 
 A program for Linux needs the C library of the target to link against. `sysroot` is a directory with the `lib` of a glibc (`crt1.o`, `libc.so`, `libm.so`, ...), and the program is linked with the `lld` that Julia has, so nothing but the C library has to be found. The `Glibc_jll` artifact for the platform is one, and can be fetched for any host:
@@ -94,7 +102,7 @@ MSVC (`x86_64-pc-windows-msvc`) is refused. The architecture is x86-64 (the code
 * **The paths are POSIX ones**, whatever the host is: `joinpath("/tmp", "a")` is `/tmp/a` (Windows takes `/` as well as `\\`, and a path that starts with a drive letter and a separator is absolute). Base chooses the separator and the meaning of a drive when it is compiled, for the host's system; on a Windows host `src/overrides/paths.jl` gives a program the paths that Base has on the other hosts, so a program for Linux or WebAssembly that is made on Windows joins its paths as one made anywhere else does.
 
 **What it has not, yet:** pipes between commands (`pipeline(a, b)`), links (`symlink` and `readlink` need a privilege), loading libraries when the program runs, `mmap`, locks, ownership and permissions other than whether a file can be written, and paths that are longer than 260
-characters (they need the prefix `\\?\`). A program that uses them is refused when it is made, with the functions that it uses (`unavailable(::Windows)` in `src/cross.jl`). Shared libraries (`compile_shlib`) are not made for Windows. The code page of the console is not
+characters (they need the prefix `\\?\`). A program that uses them is refused when it is made, with the functions that it uses (`unavailable(::Windows)` in `src/cross.jl`). Shared libraries (`compile_shlib`) are made for Windows as well: a DLL that exports the functions that were asked for. The code page of the console is not
 changed: text that is not ASCII is written as UTF-8, which a console shows as it is set to.
 
 **What has been checked.** The programs are made, linked (against the libraries of MinGW-w64, so every function that they call is one that the libraries have) and, on a Mac, the IR and the code that LLVM makes for the exceptions are looked at; the tests

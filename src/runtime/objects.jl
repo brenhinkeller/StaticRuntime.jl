@@ -56,7 +56,7 @@ end
 
 # throw `EmbedFailure` unless the `n` bytes at `addr` can be read
 function check_readable(addr::UInt, n::Integer)
-    n >= 0 && n < (1 << 28) || throw(EmbedFailure("implausible size"))
+    n >= 0 && n < (1 << 28) || throw(EmbedFailure(string("implausible size: ", n, " bytes at ", string(addr, base = 16))))
     n == 0 && return
     for off in 0:4096:(n - 1)
         safe_load(addr + off) === nothing && throw(EmbedFailure("unreadable memory"))

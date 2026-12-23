@@ -109,16 +109,28 @@ function compile_library_of(@nospecialize(funcs), path::AbstractString = pwd(), 
             define_library_functions!(mod, names, signatures)
             # (a DLL exports what is marked so)
             StaticCompiler.iswindows(static_target(the_target)) && foreach(n -> LLVM.dllstorage!(LLVM.functions(mod)[n], LLVM.API.LLVMDLLExportStorageClass), names)
+            hide_library_internals!(mod, names)
         end
         # (`generate_shlib` is `compile_shlib` without its check of the signature, which warns of the `nothing` that the dispatcher returns)
         StaticCompiler.generate_shlib(entry_args...; job.method_table, job.params, target = static_target(the_target), job.llvm_postprocess, job.strip, merge(options, (; llvm_finalize = finalize))...)
     end
 end
 
-# the target of a native library, which is the host's own
+# The library exports the functions that were asked for, and nothing else: the runtime's own functions (`ijl_throw`, `static_alloc`, ...) are hidden, so that a process that also has libjulia loaded does not bind them to
+# its definitions (a shared object of ELF is bound by the first definition of a name that it finds). Whatever the library keeps, what is called through a pointer (the host's callbacks) is not a definition.
+function hide_library_internals!(mod::LLVM.Module, keep::AbstractVector{<:AbstractString})
+    for g in Iterators.flatten((LLVM.functions(mod), LLVM.globals(mod)))
+        LLVM.isdeclaration(g) && continue
+        LLVM.name(g) in keep && continue
+        LLVM.linkage(g) in (LLVM.API.LLVMInternalLinkage, LLVM.API.LLVMPrivateLinkage) && continue
+        LLVM.visibility!(g, LLVM.API.LLVMHiddenVisibility)
+    end
+    return mod
+end
+
+# the target of a native library (cross-built ones have the linker and the sysroot of the target; the library is loaded on that system)
 function library_target(target::Target)
     target = with_default_sysroot(target)
-    is_foreign(target) && throw(ArgumentError("`compile_shlib` makes a library for the host's own system and architecture, or for WebAssembly: not for `$(target.triple)`"))
     return target
 end
 

@@ -14,4 +14,9 @@ using LinearSolve: LinearSolve
     return Any[], zeros(Int, length(sym.sstart) - 1)
 end
 
+
+# A block-tridiagonal plan (`chain_plan`, an optimization for matrices of that pattern, which the solver tries first) makes the plan for a width that it finds when it runs (`Val(q)` of a number that is not known),
+# and so a factor of a type that the program does not know. With no plan the solver falls back to the supernodal LU, which is the same answer.
+@override LinearSolve.SupernodalLU.chain_plan(::LinearSolve.SparseArrays.SparseMatrixCSC{Float64}) = nothing
+
 end

@@ -36,7 +36,7 @@ end
     # (a triple has the CPU that is asked for, a target that is made already has its own)
     @test StaticRuntime.cross_target_for_cpu("x86_64-unknown-linux-gnu", :auto).static.machine.cpu == "generic"
     @test StaticRuntime.cross_target_for_cpu("x86_64-unknown-linux-gnu", "skylake").static.machine.cpu == "skylake"
-    same, other = StaticRuntime.host_arch() === :x86_64 ? ("x86_64", "aarch64") : ("aarch64", "x86_64") # (the architecture of the host, and another)
+    same, other = StaticRuntime.host_arch() == "x86_64" ? ("x86_64", "aarch64") : ("aarch64", "x86_64") # (the architecture of the host, and another)
     @test_throws ArgumentError StaticRuntime.cross_target_for_cpu(other * "-unknown-linux-gnu", :native)
     @test StaticRuntime.cross_target_for_cpu(same * "-unknown-linux-gnu", :native).static.machine.cpu == StaticRuntime.default_static_target().machine.cpu
     @test_throws ArgumentError StaticRuntime.check_options(:compile_executable, true, StaticRuntime.default_static_target(), nothing, :auto, :executable, "skylake")
@@ -174,9 +174,9 @@ end
     mingw = StaticRuntime.Target(SC.StaticTarget("x86_64-w64-mingw32"; toolchain = SC.LLDToolchain(:mingw)))
     ucrt = StaticRuntime.Target(SC.StaticTarget("x86_64-w64-mingw32"; toolchain = SC.LLDToolchain(:mingw; libs = ["mingw32", "mingwex", "ucrt", "kernel32"])))
     @test !StaticRuntime.uses_ucrt(mingw) && StaticRuntime.uses_ucrt(ucrt) && !StaticRuntime.uses_ucrt(StaticRuntime.cross_target("x86_64-unknown-linux-gnu"))
-    # (and the host's own target links with its own C compiler, with the builtins of the program where that one's are not right: Windows)
+    # (and the host's own target is linked by `lld` where there is a C library to link with, with the builtins of the program, and else by its own C compiler)
     own = StaticRuntime.resolve_target(host_triple)
-    @test SC.uses_builtins(SC.toolchain(own.static)) == Sys.iswindows()
+    @test SC.uses_builtins(SC.toolchain(own.static)) == (SC.toolchain(own.static) isa SC.LLDToolchain) # (`lld` links with the builtins of the program; a C compiler brings its own)
     @test linux.static.machine.cpu == "cortex-a72" && linux.static.machine.features == "+neon" && isnothing(linux.static.llc)
     @test linux.static.toolchain isa SC.LLDToolchain && linux.static.toolchain.flavor === :gnu && linux.static.toolchain.sysroot == "/some/root" && occursin("-lfoo", string(linux.static.toolchain.flags)) # (`cflags` are the linker's flags)
     wasm = StaticRuntime.cross_target("wasm64-unknown-unknown"; cflags = `--max-memory=65536`)
@@ -210,8 +210,8 @@ end
 
 # a Linux target's C library is the glibc of its platform, by the extension of StaticCompiler for `Glibc_jll` (fetched for any host)
 @testset "sysroot = :glibc" begin
-    # (without the extension, which is loaded here (above), the request is refused and says what to load: in a process of its own)
-    code = "using StaticRuntime; try; StaticRuntime.cross_target(\"aarch64-unknown-linux-gnu\"; sysroot = :glibc); print(\"no error\"); catch e; print(e isa ArgumentError && occursin(\"Glibc_jll\", e.msg)); end"
+    # (the extension is loaded where `Pkg` is (it and `Glibc_jll` trigger it); where it is not, the request is refused and says what to load: in a process of its own)
+    code = "using StaticRuntime; SC = StaticRuntime.StaticCompiler; loaded = hasmethod(SC.glibc_sysroot, Tuple{SC.StaticTarget}); r = try; StaticRuntime.cross_target(\"aarch64-unknown-linux-gnu\"; sysroot = :glibc); nothing; catch e; e; end; print(loaded ? isnothing(r) : (r isa ArgumentError && occursin(\"Glibc_jll\", r.msg)))"
     @test read(`$(Base.julia_cmd()) --startup-file=no --project=$(dirname(Base.active_project())) -e $code`, String) == "true"
     t = Base.invokelatest(() -> StaticRuntime.cross_target("aarch64-unknown-linux-gnu"; sysroot = :glibc))
     sysroot = t.static.toolchain.sysroot # (the toolchain that links it has it)
@@ -406,4 +406,43 @@ end
     else
         @test true
     end
+end
+
+# a shared library for another system is linked as that system's linker does (`-shared`), for the host's own system or not,
+@testset "A library for another system" begin
+    lib_inc(x::Int) = x + 1
+    triple = "aarch64-unknown-linux-gnu"
+    # (the object is made by Julia's LLVM, or an `llc`: not every build of Julia has the code generator of the other architecture, as the one for Windows has not)
+    if StaticRuntime.julia_llvm_has(triple)
+        target = Base.invokelatest(() -> StaticRuntime.cross_target(triple; sysroot = :glibc))
+        path = StaticRuntime.compile_shlib([(lib_inc, (Int,))], mktempdir(), "other"; target)
+        bytes = read(path)
+        @test bytes[1:4] == b"\x7fELF" && bytes[17] == 0x03 # (ET_DYN: a shared object)
+        @test occursin("lib_inc", String(bytes))
+    else
+        @test true
+    end
+end
+
+# the host's own programs are not linked by the C compiler of `Clang_jll` (a large download): by `lld` on Linux (with the C library of the system, or the artifact of `Glibc_jll`) and Windows (MinGW-w64), by the system's `clang` on a Mac
+@testset "How the host's programs are linked" begin
+    tc = StaticRuntime.resolve_target(StaticRuntime.default_target()).static.toolchain
+    if Sys.iswindows() || Sys.islinux()
+        @test tc isa StaticRuntime.StaticCompiler.LLDToolchain && tc.flavor === (Sys.iswindows() ? :mingw : :gnu)
+    elseif Sys.isapple() && Sys.which("clang") !== nothing
+        @test tc isa StaticRuntime.StaticCompiler.CCToolchain && tc.cc == `clang`
+    end
+    # (what is the host's, by the toolchain that the target has or by none, is linked through a C compiler where it is made through LLVM IR: `llvm_to_clang`)
+    host = StaticRuntime.default_target()
+    for t in (StaticRuntime.resolve_target(host), StaticRuntime.with_static(host, StaticRuntime.StaticCompiler.StaticTarget(host.static; toolchain = nothing)))
+        @test StaticRuntime.ir_target(t).static.toolchain isa StaticRuntime.StaticCompiler.CCToolchain
+    end
+    # (toolchains that are made alike are the same, though `==` is `===`: an `LLDToolchain` has vectors, which is why the host's was not found on Linux and Windows)
+    LLD = StaticRuntime.StaticCompiler.LLDToolchain
+    @test StaticRuntime.same_toolchain(LLD(:gnu; sysroot = "/"), LLD(:gnu; sysroot = "/")) && !StaticRuntime.same_toolchain(LLD(:gnu; sysroot = "/"), LLD(:gnu; sysroot = "/x"))
+    # (a toolchain that was given is kept)
+    given = StaticRuntime.StaticCompiler.CCToolchain(`mycc`)
+    @test StaticRuntime.ir_target(StaticRuntime.with_static(host, StaticRuntime.StaticCompiler.StaticTarget(host.static; toolchain = given))).static.toolchain === given
+    @test StaticRuntime.ir_target(StaticRuntime.with_static(host, StaticRuntime.StaticCompiler.StaticTarget(host.static; toolchain = StaticRuntime.StaticCompiler.LLDToolchain(:gnu; sysroot = "/opt/sysroot")))).static.toolchain.sysroot == "/opt/sysroot"
+    @test StaticRuntime.resolve_target(StaticRuntime.StaticCompiler.StaticTarget(StaticRuntime.default_target().static; toolchain = given)).static.toolchain === given
 end
