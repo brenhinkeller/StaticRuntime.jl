@@ -692,16 +692,17 @@ end
 
 ## The target of the program, a constant
 
-# `program_system()` and `program_arch()` (see targets.jl): those of the target of the compilation, as constants. They are not `:consistent`: a function that calls them must not be run by the compiler to find its value,
+# `program_system()`, `program_arch()` and `program_nthreads()` (see targets.jl): those of the compilation, as constants. They are not `:consistent`: a function that calls them must not be run by the compiler to find its value,
 # as what it would find is the host's.
 const TARGET_EFFECTS = CC.Effects(CC.EFFECTS_TOTAL; consistent = CC.ALWAYS_FALSE)
-program_constant(::typeof(program_system), target::Target) = system_of(target)
-program_constant(::typeof(program_arch), target::Target) = target.arch
-function CC.abstract_call_known(interp::OverridesInterpreter, f::Union{typeof(program_system), typeof(program_arch)}, arginfo::CC.ArgInfo, si::CC.StmtInfo,
+program_constant(::typeof(program_system), target::Target, settings::Settings) = system_of(target)
+program_constant(::typeof(program_arch), target::Target, settings::Settings) = target.arch
+program_constant(::typeof(program_nthreads), target::Target, settings::Settings) = settings.nthreads
+function CC.abstract_call_known(interp::OverridesInterpreter, f::Union{typeof(program_system), typeof(program_arch), typeof(program_nthreads)}, arginfo::CC.ArgInfo, si::CC.StmtInfo,
                                 vtypes::VTypes, sv::CC.AbsIntState, max_methods::Int = CC.get_max_methods(interp, f, sv))
     if length(arginfo.argtypes) == 1
         c = CURRENT_COMPILATION[]
-        value = program_constant(f, c === nothing ? default_target() : c.target)
+        value = c === nothing ? program_constant(f, default_target(), Settings()) : program_constant(f, c.target, c.settings)
         return CC.Future(CC.CallMeta(CC.Const(value), Union{}, TARGET_EFFECTS, CC.NoCallInfo()))
     end
     return julia_call(interp, f, arginfo, si, vtypes, sv, max_methods)

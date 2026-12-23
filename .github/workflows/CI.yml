@@ -63,6 +63,29 @@ jobs:
       - uses: codecov/codecov-action@v2
         with:
           files: lcov.info
+  stacks:
+    # the whole of Core again, with `nthreads = 1` as the default (`STATIC_RUNTIME_NTHREADS`): the tasks of every program have stacks of their own, and the tests of that (test/core/tasks.jl) are run.
+    # On Linux (x86) only, with the collector in stress mode as above (it has to see the stacks of the tasks that wait).
+    name: Core with nthreads=1 - ubuntu-latest - gc ${{ matrix.gc }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        gc:
+          - '3'
+    steps:
+      - uses: actions/checkout@v7
+      - uses: julia-actions/setup-julia@v3
+        with:
+          version: 'pre'
+          arch: x64
+      - uses: julia-actions/cache@v3
+      - uses: julia-actions/julia-buildpkg@v1
+      - uses: julia-actions/julia-runtest@v1
+        env:
+          GROUP: Core
+          STATIC_RUNTIME_GC: ${{ matrix.gc }}
+          STATIC_RUNTIME_NTHREADS: '1'
   packages:
     # what compiles from the standard libraries and from other packages (Dates, SparseArrays, LinearAlgebra, Distributions.jl, StatsBase.jl, MPI.jl, ...), as programs that give what
     # Julia gives: a survey kept as tests (`test/packages`, the group `Packages`), which takes a few minutes, so it is a job of its own, on one platform of each kind

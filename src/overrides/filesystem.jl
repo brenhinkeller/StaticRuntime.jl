@@ -447,5 +447,17 @@ end
 
 ## `Threads.@threads`: the program has one thread, so the loop runs on it, in order (a loop that has no race gives what it gives with more)
 
-@override Base.Threads.threading_run(fun, static) = (fun(1); nothing)
+# With `nthreads = 1` the loop runs in a task, as in Julia (so it has the random numbers that a task made there has: see `split_rng!`); with `nthreads = 0` there are no stacks for a task, and it runs on the caller's
+@override function Base.Threads.threading_run(fun, static)
+    if program_nthreads() >= 1
+        t = Task(() -> fun(1))
+        schedule(t)
+        Base._wait(t)
+        istaskfailed(t) && throw(CompositeException(Any[TaskFailedException(t)]))
+        return nothing
+    end
+    fun(1)
+    return nothing
+end
+
 @override Base.Threads.threadpoolsize(pool::Symbol = :default) = 1

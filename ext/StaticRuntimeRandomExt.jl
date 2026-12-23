@@ -1,7 +1,8 @@
-# Random numbers, with one state for all tasks.
+# Random numbers: one state for all tasks (`nthreads = 0`), or one for each task (`nthreads = 1`).
 #
 # Julia's default RNG (`Random.default_rng()`, a `TaskLocalRNG`) keeps its xoshiro256++ state in
-# fields of the current task. We keep one state for the program instead (a single stream, as if there were no
+# fields of the current task. With `nthreads = 1` so do we, and a task takes its state from the one that makes it, as in Julia, so seeded numbers are Julia's.
+# With `nthreads = 0` we keep one state for the program instead (a single stream, as if there were no
 # tasks, so seeded numbers differ from Julia's where tasks use them): state in the tasks would need the main
 # task to be a `Task` object, and with it the heap and the collector in a program that does not otherwise allocate, seeded from the operating system's
 # entropy source the first time it is used, as Julia seeds each new process randomly.
@@ -32,7 +33,10 @@ function entropy_state()
     return (s0, s1, s2, s3, s0 + 3s1 + 5s2 + 7s3)
 end
 
+# With `nthreads = 0` there is one state for the program; with `nthreads = 1` each task has its own, in its fields (`rngState0` to `rngState4`), made from its parent's when it is made, as in Julia
+# (`split_rng!`, in src/overrides/tasks.jl), and seeded from the system the first time that it is asked for, if it has none (the main task, or one of a parent that had none).
 @override @inline function Random.getstate(::TaskLocalRNG)
+    StaticRuntime.program_nthreads() >= 1 && return task_state()
     s = random_state().words
     if (s[1] | s[2] | s[3] | s[4]) == 0x0000000000000000
         s = entropy_state()
@@ -42,11 +46,31 @@ end
 end
 
 @override @inline function Random.setstate!(x::TaskLocalRNG, (s0, s1, s2, s3, s4))
+    if StaticRuntime.program_nthreads() >= 1
+        t = current_task()
+        t.rngState0 = s0
+        t.rngState1 = s1
+        t.rngState2 = s2
+        t.rngState3 = s3
+        s4 === nothing || (t.rngState4 = s4)
+        return x
+    end
     old = random_state().words
     # `nothing` leaves the splitmix state as it is
     random_state().words = (s0, s1, s2, s3, s4 === nothing ? old[5] : s4)
     return x
 end
+
+# the state of the task that runs, seeded if it has none
+function task_state()
+    t = current_task()
+    if (t.rngState0 | t.rngState1 | t.rngState2 | t.rngState3) == 0x0000000000000000
+        s = entropy_state()
+        t.rngState0, t.rngState1, t.rngState2, t.rngState3, t.rngState4 = s
+    end
+    return (t.rngState0, t.rngState1, t.rngState2, t.rngState3, t.rngState4)
+end
+
 
 # `seed!(seed)` also records the seed in `task_local_storage()` (an `IdDict` on the current
 # task), for `@testset` to restore. Record it in an object of the program (one for all tasks).

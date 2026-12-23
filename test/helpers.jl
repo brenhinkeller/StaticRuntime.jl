@@ -38,8 +38,8 @@ function stderr_of(f; kwargs...)
 end
 
 # compile `main(argc, argv)`, run it, and return what it prints
-function run_main(main; dir = mktempdir())
-    exe = compile_executable(main, ENTRY_TYPES, dir, string(nameof(main)))
+function run_main(main; dir = mktempdir(), kwargs...)
+    exe = compile_executable(main, ENTRY_TYPES, dir, string(nameof(main)); kwargs...)
     return readchomp(`$exe`)
 end
 

@@ -535,6 +535,73 @@ define linkonce_odr void @static_excstack_leave(i64 %old) {
   ret void
 }
 
+; ---- tasks that have a stack of their own: what a switch keeps of the task that it leaves, and puts back for the one that it goes on with ----
+; The state of a task that is not the runtime's is its handlers (`try` blocks that it is in, and the scope that it had at each), the exceptions that it is handling, how many of those are not its own,
+; and the scope that it has now (the field of the dummy task: see above). `static_task_words` is how many words `static_task_save` writes, for the state as it is now.
+define linkonce_odr i64 @static_task_words() {
+  %nh = load i64, ptr @_static_nhandlers, align 8
+  %ne = load i64, ptr @_static_nexc, align 8
+  %h2 = shl i64 %nh, 1
+  %t = add i64 %h2, %ne
+  %r = add i64 %t, 4
+  ret i64 %r
+}
+
+define linkonce_odr void @static_task_save(ptr %buf) {
+  %nh = load i64, ptr @_static_nhandlers, align 8
+  %ne = load i64, ptr @_static_nexc, align 8
+  %base = load i64, ptr @_static_excbase, align 8
+  %scope = load ptr, ptr getelementptr inbounds ({ [49 x i64], ptr, [16 x i64], i64, [61 x i64] }, ptr @_static_task, i32 0, i32 1), align 8
+  store i64 %nh, ptr %buf, align 8
+  %p1 = getelementptr inbounds i64, ptr %buf, i64 1
+  store i64 %ne, ptr %p1, align 8
+  %p2 = getelementptr inbounds i64, ptr %buf, i64 2
+  store i64 %base, ptr %p2, align 8
+  %p3 = getelementptr inbounds i64, ptr %buf, i64 3
+  store ptr %scope, ptr %p3, align 8
+  %hbytes = shl i64 %nh, 3
+  %ebytes = shl i64 %ne, 3
+  %hdst = getelementptr inbounds i64, ptr %buf, i64 4
+  call void @llvm.memcpy.p0.p0.i64(ptr %hdst, ptr @_static_handlers, i64 %hbytes, i1 false)
+  %sdst = getelementptr inbounds i64, ptr %hdst, i64 %nh
+  call void @llvm.memcpy.p0.p0.i64(ptr %sdst, ptr @_static_scopes, i64 %hbytes, i1 false)
+  %edst = getelementptr inbounds i64, ptr %sdst, i64 %nh
+  call void @llvm.memcpy.p0.p0.i64(ptr %edst, ptr @_static_excstack, i64 %ebytes, i1 false)
+  ret void
+}
+
+define linkonce_odr void @static_task_load(ptr %buf) {
+  %nh = load i64, ptr %buf, align 8
+  %p1 = getelementptr inbounds i64, ptr %buf, i64 1
+  %ne = load i64, ptr %p1, align 8
+  %p2 = getelementptr inbounds i64, ptr %buf, i64 2
+  %base = load i64, ptr %p2, align 8
+  %p3 = getelementptr inbounds i64, ptr %buf, i64 3
+  %scope = load ptr, ptr %p3, align 8
+  store i64 %nh, ptr @_static_nhandlers, align 8
+  store i64 %ne, ptr @_static_nexc, align 8
+  store i64 %base, ptr @_static_excbase, align 8
+  store ptr %scope, ptr getelementptr inbounds ({ [49 x i64], ptr, [16 x i64], i64, [61 x i64] }, ptr @_static_task, i32 0, i32 1), align 8
+  %hbytes = shl i64 %nh, 3
+  %ebytes = shl i64 %ne, 3
+  %hsrc = getelementptr inbounds i64, ptr %buf, i64 4
+  call void @llvm.memcpy.p0.p0.i64(ptr @_static_handlers, ptr %hsrc, i64 %hbytes, i1 false)
+  %ssrc = getelementptr inbounds i64, ptr %hsrc, i64 %nh
+  call void @llvm.memcpy.p0.p0.i64(ptr @_static_scopes, ptr %ssrc, i64 %hbytes, i1 false)
+  %esrc = getelementptr inbounds i64, ptr %ssrc, i64 %nh
+  call void @llvm.memcpy.p0.p0.i64(ptr @_static_excstack, ptr %esrc, i64 %ebytes, i1 false)
+  ret void
+}
+
+; the state of a task that starts: no handlers and no exceptions, in the scope that it was made in
+define linkonce_odr void @static_task_clear(ptr %scope) {
+  store i64 0, ptr @_static_nhandlers, align 8
+  store i64 0, ptr @_static_nexc, align 8
+  store i64 0, ptr @_static_excbase, align 8
+  store ptr %scope, ptr getelementptr inbounds ({ [49 x i64], ptr, [16 x i64], i64, [61 x i64] }, ptr @_static_task, i32 0, i32 1), align 8
+  ret void
+}
+
 ; the code is made for one task, which it addresses the fields of by this pointer: a zeroed dummy task/ptls, the same whichever task of the program runs
 define linkonce_odr ptr @"julia.get_pgcstack"() {
   ret ptr getelementptr inbounds (i8, ptr @_static_task, i64 512)
@@ -810,6 +877,7 @@ const RUNTIME_SHIM_FUNCTIONS = (
     "jl_genericmemory_copyto",
     "ijl_gc_add_ptr_finalizer", "jl_gc_have_pending_finalizers", "jl_gc_run_pending_finalizers", "jl_gc_safe_enter", "jl_gc_safe_leave", "jl_set_precompile_field_replace",
     "ijl_ptr_to_genericmemory", "jl_ptr_to_genericmemory", "static_new_task", "static_excstack_enter", "static_excstack_leave",
+    "static_task_words", "static_task_save", "static_task_load", "static_task_clear", "static_swap_context", "static_thread_register",
 )
 
 # Functions of the C library and of the math library, which every executable links to: a `ccall` to
@@ -822,7 +890,7 @@ const LIBC_FUNCTIONS = (
     "usleep", "nanosleep", "atexit", "clock_gettime", "time", "getentropy", "gettimeofday", "localtime_r", "gmtime_r",
     "utimes", "stat", "lstat", "stat\$INODE64", "lstat\$INODE64", "opendir\$INODE64", "readdir\$INODE64", "access", "mkdir", "rmdir", "unlink", "rename", "opendir", "readdir", "closedir", "getcwd", "chdir", "realpath",
     "mkstemp", "mkdtemp", "fdopen", "getpid", "setenv", "unsetenv", "strerror", "close", "__error", "__errno_location",
-    "open", "lseek", "ftruncate", "mmap", "munmap", "getpagesize", "msync",
+    "open", "lseek", "ftruncate", "mmap", "munmap", "mprotect", "getpagesize", "msync",
     "gethostname", "wcsftime", "strftime", "chmod", "symlink", "readlink", "sysconf", "sysctlbyname", "mach_host_self", "host_statistics",
     "abs", "labs", "llabs", "toupper", "tolower", "isalpha", "isdigit", "isalnum", "isspace", "isupper", "islower", "isprint", "ispunct", "isxdigit", "iscntrl", "isgraph",
     "strcpy", "strncpy", "strcat", "strncat", "strdup", "strcasecmp", "strncasecmp", "strspn", "strcspn", "strpbrk",
@@ -909,4 +977,50 @@ function resolve_lazy_lookups!(mod::LLVM.Module, system::System)
         changed = true
     end
     return changed
+end
+
+
+## The switch between tasks
+#
+# `static_swap_context(save, load)`: the registers that a function has to keep are pushed on the stack that is running, its pointer is written to `*save`, and the stack pointer `load` is the one that runs (the registers
+# that were pushed on it are taken off, and the function that pushed them returns, there). A task that starts has a stack that looks as if a switch had left it: with the address of the function that it begins with where the
+# return address is. A function of no prologue, so that the stack is as the assembly leaves it.
+# (a method for each architecture, and not a table: what is global and can be changed is a state of the process)
+task_switch_ir(::Val{:aarch64}) = raw"""
+define linkonce_odr hidden void @static_swap_context(ptr %save, i64 %load) naked noinline nounwind {
+  call void asm sideeffect "sub sp, sp, #176\0A\09stp x19, x20, [sp, #0]\0A\09stp x21, x22, [sp, #16]\0A\09stp x23, x24, [sp, #32]\0A\09stp x25, x26, [sp, #48]\0A\09stp x27, x28, [sp, #64]\0A\09stp x29, x30, [sp, #80]\0A\09stp d8, d9, [sp, #96]\0A\09stp d10, d11, [sp, #112]\0A\09stp d12, d13, [sp, #128]\0A\09stp d14, d15, [sp, #144]\0A\09mov x2, sp\0A\09str x2, [x0]\0A\09mov sp, x1\0A\09ldp x19, x20, [sp, #0]\0A\09ldp x21, x22, [sp, #16]\0A\09ldp x23, x24, [sp, #32]\0A\09ldp x25, x26, [sp, #48]\0A\09ldp x27, x28, [sp, #64]\0A\09ldp x29, x30, [sp, #80]\0A\09ldp d8, d9, [sp, #96]\0A\09ldp d10, d11, [sp, #112]\0A\09ldp d12, d13, [sp, #128]\0A\09ldp d14, d15, [sp, #144]\0A\09add sp, sp, #176\0A\09ret", ""()
+  unreachable
+}
+; the register that holds the state of the thread for the C library of cosmopolitan (`x28`: its `__get_tls()`): a task that begins on a stack of its own takes the value that the running one has, as the frame that it begins with is zeros and
+; the functions of the library that touch that state (the counter of a cancellation point, `errno`) would read the memory around the address 0
+define linkonce_odr hidden i64 @static_thread_register() nounwind {
+  %v = call i64 asm sideeffect "mov $0, x28", "=r"()
+  ret i64 %v
+}
+"""
+task_switch_ir(::Val{:x86_64}) = raw"""
+define linkonce_odr hidden void @static_swap_context(ptr %save, i64 %load) naked noinline nounwind {
+  call void asm sideeffect "pushq %rbp\0A\09pushq %rbx\0A\09pushq %r12\0A\09pushq %r13\0A\09pushq %r14\0A\09pushq %r15\0A\09movq %rsp, (%rdi)\0A\09movq %rsi, %rsp\0A\09popq %r15\0A\09popq %r14\0A\09popq %r13\0A\09popq %r12\0A\09popq %rbx\0A\09popq %rbp\0A\09retq", ""()
+  unreachable
+}
+; (the state of the thread is in `%fs`, which a switch does not change)
+define linkonce_odr hidden i64 @static_thread_register() nounwind {
+  ret i64 0
+}
+"""
+task_switch_ir(::Val{A}) where {A} = error("tasks that have a stack of their own are not made for $A yet")
+
+# what a task has on its stack when it begins (the words that `static_swap_context` takes off, and the address that it returns to), for the architecture; the number of bytes that it takes of the top of the stack
+function task_initial_frame(arch::AbstractString)
+    arch == "aarch64" && return (frame = 176, return_at = 88, align = 16)
+    arch == "x86_64" && return (frame = 64, return_at = 48, align = 16)
+    error("tasks that have a stack of their own are not made for $arch yet")
+end
+
+# the switch, in `mod`, if it is used (declared), for the architecture that the program is made for (which is not that of the module, until the program is retargeted: the target says)
+function link_task_switch!(mod::LLVM.Module, arch::Symbol)
+    fns = LLVM.functions(mod)
+    haskey(fns, "static_swap_context") && LLVM.isdeclaration(fns["static_swap_context"]) || return false
+    link_ir!(mod, task_switch_ir(Val(arch)))
+    return true
 end

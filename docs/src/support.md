@@ -131,11 +131,9 @@ What is different or not supported: a command that can not be started (not found
 
 ## Tasks
 
-A compiled program here has one thread and one stack. 
-However, in order to allow the broadest range of Julia code to compile, we attempt to provide a serial fallback:
-`@async`, `Threads.@spawn` and `Task` make a task that is put in a queue (`schedule`); 
-while `wait(task)`, `fetch(task)`, `wait(condition)`, `take!` of a `Channel`, `yield()`, `sleep` and the end of a `@sync` are blocking. 
-A block runs the tasks of the queue, one after another, each to its end, until the task that waits can continue. 
+A compiled program here has one thread (`nthreads` of `compile_executable` is 0 or 1: it says how tasks run). `@async`, `Threads.@spawn` and `Task` make a task that is put in a queue (`schedule`); `wait(task)`, `fetch(task)`, `wait(condition)`, `take!` of a `Channel`, `yield()`, `sleep`,
+a `lock` that another task holds and the end of a `@sync` block, and a task that gives the thread to the next one. With `nthreads = 1` (AArch64 and x86-64 programs, but not those for Windows), each task has a stack of its own
+(4 MB of address space, which the system gives as it is used), and the scheduler is that of Julia on one thread: a task that waits is resumed where it was, when it is scheduled again, and the others run in the order of the queue.
 For example:
 
 ```julia
@@ -145,14 +143,26 @@ b = @async push!(log, 2)
 push!(log, 0)
 wait(a); wait(b)
 log   # [0, 1, 2], as in Julia
+
+c = Channel{Int}(1)
+producer = @async (for i in 1:3; put!(c, i); println("put ", i); end; close(c))
+for x in c; println("took ", x); end   # the two take turns, as in Julia: `put!` waits when the channel is full
 ```
+
+`Semaphore`, `Event`, `Threads.@spawn`, `timedwait` and `sleep` work (all but the last two are Julia's own code, over the scheduler). A task that waits, a task that ends and a `sleep` each switch stacks with a few instructions that save the registers on the stack that is left (`static_swap_context`, in assembly, for each architecture). What the runtime keeps of a task is put away
+and back at a switch: the handlers of the `try` blocks that it is in, the exceptions that it is handling, and its scope (`ScopedValue`s). The collector looks at the stacks of the tasks that wait, from where each was left, so what a task that waits
+refers to is kept. A task that has ended gives its stack back, and so does one that nothing refers to any more (a task that waits for a condition that is garbage is garbage: it is freed with its stack, as in Julia). The lowest page of each stack
+can not be touched, so a task that recurses past the end of its stack stops there with a signal (a bus error or a segmentation fault), and not by writing over what is below it; it is not a `StackOverflowError`, which a program can't catch here.
 
 What is the same as in Julia: `current_task()` is a `Task` (the main one has no code), `task_local_storage` is the storage of the current task, the `ScopedValue`s that are set where a task is made are the ones that it has (and `@with` puts them back when it ends, also when it ends in an error), a task that fails gives a `TaskFailedException` to `fetch` and `wait`, and `@sync` gives a `CompositeException` of them.
 
 What is not the same:
-* A task that waits goes on when the tasks that it ran have returned, and **a task that is lower on the stack can't be resumed before the ones above it return**. A program in which tasks hand values to each other many times stops with a message that says so, as does one in which every task waits for something that none gives (a deadlock: in Julia it waits for ever).
-* **A `Channel` never makes `put!` wait**: it holds what is put in it, whatever its size (also with no buffer), and `take!` waits. A producer that is a task runs to its end, and then the one that takes goes on, so what the tasks print is in that order, and not mixed.
-* `sleep` runs the tasks that are scheduled, and then waits; `Timer` and tasks on other threads are not supported.
+* **There is one thread**: a task runs when the one before it waits, ends or `yield`s, and not before (there is no preemption), so a task that does not wait keeps the thread; `Threads.@threads` runs its loop in order.
+* **A deadlock is an error**: where every task waits for something that none gives, and none sleeps, the task that waits last gets an error that says so (in Julia it waits for ever).
+* **`Timer` is not supported** (it is libuv's), nor are tasks on other threads; `sleep` and `timedwait` are (a time that the scheduler waits for when no other task can run). A task that is started with `yieldto` and ends when nothing is scheduled ends the program in Julia, without an error, and is the deadlock error here.
+* **With `nthreads = 0` (the default, and the only choice for WebAssembly and Windows) the tasks run to their end**, on the stack of the one that waits: they run when something waits, in the order that they were scheduled, and a task that waits goes on only when
+  the tasks that it ran have returned. So a program in which tasks hand values to each other many times stops with a message that says so, the order of tasks that `yield` or `sleep` is the reverse of the order in which they stopped, a `Channel`
+  never makes `put!` wait (it holds what is put in it, whatever its size), and a `lock` of a lock that another task holds is an error (a deadlock).
 * **`atexit`**: the functions are run when the program ends, last registered first, by the C library: when `main` returns and when `exit` is called, before the streams are flushed. A function that fails does not stop the others. (`exit(code)` ends the program with that status.)
 
 ## Symbols
@@ -194,7 +204,7 @@ How it works, and what is different from Julia:
 It is replaced by a global xoshiro256++ state, seeded from the operating system (`getentropy`) when first used, 
 as Julia seeds a new process; `Random.seed!(seed)` sets it, so a seeded program gives Julia's numbers. 
 Generators that you construct explicitly (`Xoshiro(1)`, `MersenneTwister(1)`) and `RandomDevice` work as in Julia.
-There is one default generator for the whole program, not one for each task (as there are no real tasks).
+With `nthreads = 0` (the default) there is one default generator for the whole program, not one for each task (the main task is not an object, and the heap and the collector that it needs would be in every program that uses `rand`). With `nthreads = 1` each task has its own state, in the fields of the `Task` as in Julia: a task that is made takes its state from the one that makes it (`Threads.@threads` loops run in a task too), so seeded numbers are Julia's, task by task; the first use of a task that has none (the main one, unseeded) is seeded from the system.
 
 `MersenneTwister` seeds its state and fills its numbers with libdSFMT, a C library. 
 With `libraries = :replace` (the default for WebAssembly and for any system but the host's) 

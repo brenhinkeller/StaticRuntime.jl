@@ -151,7 +151,7 @@ function rename_julia_setjmp!(mod::LLVM.Module)
     return mod
 end
 
-function link_runtime_resolving!(mod::LLVM.Module; system::System = host_system(), strict::Bool = true, stub_errors::Bool = true, allow = (), gc = Sys.isapple() || Sys.islinux() ? :auto : false, libraries::Symbol = :system, bounded::Bool = false, optimize::Bool = false, cfunctions::AbstractVector{CFunctionRoot} = CFunctionRoot[], libraries_used::Base.RefValue{LibraryPlan} = Ref(LibraryPlan()), strip::Bool = false, known_objects::AbstractVector = Any[])
+function link_runtime_resolving!(mod::LLVM.Module; system::System = host_system(), arch::Symbol = Sys.ARCH, nthreads::Int = 0, strict::Bool = true, stub_errors::Bool = true, allow = (), gc = Sys.isapple() || Sys.islinux() ? :auto : false, libraries::Symbol = :system, bounded::Bool = false, optimize::Bool = false, cfunctions::AbstractVector{CFunctionRoot} = CFunctionRoot[], libraries_used::Base.RefValue{LibraryPlan} = Ref(LibraryPlan()), strip::Bool = false, known_objects::AbstractVector = Any[])
     # (`libraries = :error`: what the program calls of libraries is said now, before the lookups are resolved, with where in the Julia code it is)
     if libraries === :error
         calls = library_calls(mod)
@@ -211,6 +211,7 @@ function link_runtime_resolving!(mod::LLVM.Module; system::System = host_system(
         embed_type_numbers!(e)
         define_exception_names!(e) # (the shim reads the tables: see there)
     end
+    linked |= link_task_switch!(mod, arch)
     linked |= link_blas!(mod, blas, system)
     linked |= link_libraries!(mod, library_plan; libraries, system)
     if gc === :auto # (the collector is in the program if it needs it: if something that it allocates is not allocated a finite number of times, or it has finalizers)
@@ -220,7 +221,7 @@ function link_runtime_resolving!(mod::LLVM.Module; system::System = host_system(
             allocation_is_finite(mod; bounded) && (gc = false)
         end
     end
-    linked |= link_heap!(mod; gc, finalizers, system) # (the shim, and the code, call `static_alloc`)
+    linked |= link_heap!(mod; gc, finalizers, system, stacks = nthreads >= 1) # (the shim, and the code, call `static_alloc`)
     haskey(LLVM.functions(mod), "gpu_gc_pool_alloc") && inline_allocation!(mod, gc)
     linked && run!(GlobalDCEPass(), mod)
     inline_internal_functions!(mod; optimize)

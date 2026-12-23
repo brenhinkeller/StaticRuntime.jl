@@ -166,7 +166,7 @@ end
     @test occursin("deadlock: every task waits for something that no task gives", err)
 end
 
-# a task that yields while it holds a lock: the ones that take it can't wait for it (Julia would), and fail without going into it
+# a task that yields while it holds a lock: the ones that take it wait for it, where the tasks have stacks, as in Julia (where they run to completion they can't, and fail without going into it)
 function yield_with_a_lock(step)
     l = ReentrantLock()
     r = Ref(0)
@@ -181,10 +181,119 @@ function yield_with_a_lock(step)
     println(r[], " ", islocked(l))
 end
 @eval task_contended_lock(argc::Int, argv::Ptr{Ptr{UInt8}}) = (yield_with_a_lock(argc); 0)
-@testset "A lock that is held by a task that waits is an error" begin
-    lines = split(run_main(task_contended_lock), '\n')
+# whether the host's programs can have tasks that have a stack of their own (`nthreads = 1`)
+const STACKS_HERE = StaticRuntime.can_switch_stacks(StaticRuntime.program_arch(), StaticRuntime.program_system())
+# whether the tasks that these tests compile have stacks of their own, by default: `STATIC_RUNTIME_NTHREADS=1` (the Core job of CI on Linux sets it, and so can you) runs all of the tests with `nthreads = 1`; the tests of tasks
+# that have stacks are those of that run, and the ones of tasks that run to their end say `nthreads = 0`
+const STACK_TASKS = STACKS_HERE && get(ENV, "STATIC_RUNTIME_NTHREADS", "") == "1"
+
+@testset "A lock that is held by a task that waits" begin
+    # (`nthreads = 0`: the tasks run to their end, so the holder is lower on the stack than the one that takes the lock, and is not resumed before it returns)
+    lines = split(run_main(task_contended_lock; nthreads = 0), '\n')
     @test count(startswith("deadlock: a lock is held"), lines) == 2
     @test lines[end] == "1 false"
+    # (`nthreads = 1`: each task has a stack, and the ones that take the lock wait for the holder, as in Julia)
+    if STACK_TASKS
+        lines = split(run_main(task_contended_lock), '\n')
+        @test count(startswith("deadlock: a lock is held"), lines) == 0
+        @test lines[end] == "3 false" # (each took it in turn)
+    end
+end
+
+# `nthreads`: 0 or 1; the program is told which (a constant), and a program without stacks has no code of them
+@testset "nthreads" begin
+    @test StaticRuntime.program_nthreads() == 0 # (outside of a compilation)
+    count_threads() = (println(StaticRuntime.program_nthreads()); 0)
+    @test compiled_stdout(count_threads; nthreads = 0) == "0\n0\n"
+    STACKS_HERE && @test compiled_stdout(count_threads; nthreads = 1) == "1\n0\n"
+    @test compiled_stdout(count_threads) == (STACK_TASKS ? "1\n0\n" : "0\n0\n") # (the default)
+    @test_throws ArgumentError compile_main(count_threads; nthreads = 2)
+    @test_throws ArgumentError compile_main(count_threads; nthreads = -1)
+    @test_throws ArgumentError compile_main(count_threads; nthreads = 1, target = "wasm64-unknown-unknown")
+end
+
+# Tasks that have a stack of their own (where the program can switch stacks): what they do is what they do in Julia, the order included. They are made to wait, resumed where they were, to hand values to each other and to wait
+# for locks and timers, with handlers (`try`) and scopes that are theirs while others run, and with the collector running while they wait (`gc = 3` collects at every third allocation and poisons what it frees, so that a stack that is not looked at
+# shows). Where the tasks run to completion (WebAssembly, Windows) these are not the same, and are not tried.
+const TASK_SCOPE = Base.ScopedValues.ScopedValue(0)
+task_stack_cases() = [
+    "yield order"           => () -> (log = Int[]; ts = [@async (push!(log, i); yield(); push!(log, 10i)) for i in 1:3]; foreach(wait, ts); println(log); 0),
+    "an unbuffered channel" => () -> (c = Channel{Int}(0); t = @async (for i in 1:4; put!(c, i); println("put ", i); end; close(c)); for x in c; println("took ", x); end; 0),
+    "a channel of one"      => () -> (c = Channel{Int}(1); t = @async (for i in 1:3; put!(c, i); println("put ", i); end; close(c)); for x in c; println("took ", x); end; 0),
+    "try across a switch"   => () -> (t = @async (try; yield(); error("boom"); catch e; println("caught ", e.msg); end; 7); r = try; yield(); fetch(t); catch e; println("outer ", e); -1; end; println(r); 0),
+    "nested try, two tasks" => () -> (a = @async (try; try; yield(); throw(ArgumentError("a")); catch e; println("a inner ", typeof(e)); yield(); rethrow(); end; catch e; println("a outer ", typeof(e)); end); b = @async (try; yield(); error("b"); catch e; println("b ", e.msg); end); wait(a); wait(b); 0),
+    "scoped values"         => () -> (t = Base.ScopedValues.@with TASK_SCOPE => 5 @async (println("in task ", TASK_SCOPE[]); yield(); println("after yield ", TASK_SCOPE[]); TASK_SCOPE[]); println("main ", TASK_SCOPE[]); r = Base.ScopedValues.@with TASK_SCOPE => 9 (yield(); TASK_SCOPE[]); println(fetch(t)::Int, " ", r); 0),
+    "500 tasks"             => () -> (s = Ref(0); ts = [@async (yield(); s[] += i) for i in 1:500]; foreach(wait, ts); println(s[]); 0),
+    "sleep order"           => () -> (log = Int[]; a = @async (sleep(0.03); push!(log, 1)); b = @async (sleep(0.01); push!(log, 2)); c = @async (sleep(0.02); push!(log, 3)); wait(a); wait(b); wait(c); println(log); 0),
+    "a lock that waits"     => () -> (l = ReentrantLock(); log = Int[]; lock(l); t = @async (lock(l); push!(log, 2); unlock(l)); yield(); push!(log, 1); unlock(l); wait(t); println(log); 0),
+    "fetch of a failure"    => () -> (t = @async error("oops"); r = try; fetch(t); catch e; e isa TaskFailedException ? "failed: " * e.task.result.msg : "other"; end; println(r); 0),
+    "a condition"           => () -> (c = Condition(); log = Int[]; t = @async (wait(c); push!(log, 2)); yield(); push!(log, 1); notify(c); wait(t); println(log); 0),
+    "1000 hand-offs"        => () -> (c = Channel{Int}(1); p = @async (for i in 1:1000; put!(c, i); end; close(c)); s = 0; for x in c; s += x; end; println(s); 0),
+    "the collector, with tasks that wait" => () -> (ts = [@async (v = [string(i, "-", j) for j in 1:50]; yield(); GC.gc(); yield(); sum(length, v)) for i in 1:40]; println(sum(t -> fetch(t)::Int, ts)); GC.gc(); 0),
+    "allocating across switches" => () -> (c = Channel{String}(2); p = @async (for i in 1:300; put!(c, repeat("x", i % 17 + 1)); end; close(c)); n = 0; for s in c; n += length(s); end; println(n); 0),
+    "@sync"                 => () -> (log = Int[]; @sync begin; for i in 1:3; @async (yield(); push!(log, i)); end; end; println(sort(log)); 0),
+    "a Semaphore"           => () -> (s = Base.Semaphore(2); log = Int[]; ts = [@async (Base.acquire(s); push!(log, i); yield(); Base.release(s)) for i in 1:5]; foreach(wait, ts); println(sort(log)); 0),
+    "an Event"              => () -> (e = Base.Event(); log = Int[]; t = @async (wait(e); push!(log, 2)); yield(); push!(log, 1); notify(e); wait(t); println(log); 0),
+    "Threads.@spawn"        => () -> (t = Threads.@spawn sum(1:100); println(fetch(t)); 0),
+    "timedwait"             => () -> (x = Ref(false); @async (sleep(0.01); x[] = true); println(timedwait(() -> x[], 1.0; pollint = 0.005), " ", timedwait(() -> false, 0.02; pollint = 0.005)); 0),
+]
+@testset "Tasks that have a stack" begin
+    if STACK_TASKS
+        check_cases(task_stack_cases())
+        @testset "the collector at every third allocation" begin
+            check_cases(task_stack_cases(); gc = 3)
+        end
+    else
+        @test true
+    end
+end
+
+# The random numbers of a task are Julia's (with `nthreads = 1`): a task takes its state from the one that makes it, and seeded numbers are the same task by task
+function threaded_rng()
+    Random.seed!(5)
+    r = zeros(2)
+    Threads.@threads for i in 1:2
+        r[i] = rand()
+    end
+    println(r)
+    println(rand())
+    return 0
+end
+task_rng_cases() = [
+    "a task, and its parent after it"   => () -> (Random.seed!(1); t = @async rand(3); println(fetch(t)); println(rand(3)); 0),
+    "tasks of tasks, with a yield"      => () -> (Random.seed!(7); ts = [@async (u = @async rand(2); yield(); (rand(2), fetch(u)::Vector{Float64})) for _ in 1:3]; for t in ts; println(fetch(t)); end; println(rand()); 0),
+    "many numbers"                      => () -> (Random.seed!(3); t = @async rand(1000); println(sum(fetch(t))); println(sum(rand(1000))); 0),
+    "integers and a shuffle"            => () -> (Random.seed!(11); t = @async (rand(1:100, 5), Random.shuffle(1:6)); println(fetch(t)); println(rand(UInt8, 4)); 0),
+    "Threads.@threads"                  => threaded_rng,
+    "tasks that are not seeded differ"  => () -> (a = fetch(@async rand(UInt64)); b = fetch(@async rand(UInt64)); println(a != b); 0),
+    "a task is seeded by itself"        => () -> (t = @async (Random.seed!(2); rand(2)); println(fetch(t)); Random.seed!(2); println(rand(2)); 0),
+]
+@testset "The random numbers of tasks" begin
+    if STACK_TASKS
+        check_cases(task_rng_cases())
+    else
+        @test true
+    end
+end
+
+# The stack of a task is freed when the task has ended, and when nothing refers to the task (a task that waits for what nothing else can give: it is garbage, as it is in Julia), and the stack of one that is referred to is kept, and looked at
+# by the collector. (The number of stacks is what the program says: the table of them is the program's.)
+task_abandoned() = (for round in 1:20; for i in 1:50; c = Condition(); @async wait(c); end; yield(); GC.gc(); end; println(StaticRuntime.task_stack_count() < 200); 0)
+task_kept() = (c = Condition(); log = Int[]; ts = [@async (wait(c); push!(log, i)) for i in 1:30]; yield(); GC.gc(); GC.gc(); notify(c); foreach(wait, ts); println(sort(log) == collect(1:30)); println(StaticRuntime.task_stack_count() < 5); 0)
+task_deep(n::Int) = n == 0 ? 0 : 1 + task_deep(n - 1)
+@testset "The stacks of tasks are freed, and guarded" begin
+    if STACK_TASKS
+        @test split(compiled_stdout(task_abandoned)) == ["true", "0"]
+        @test split(compiled_stdout(task_kept)) == ["true", "true", "0"]
+        @test split(compiled_stdout(task_kept; gc = 3)) == ["true", "true", "0"]
+        # (a task that goes past the end of its stack stops on the page that is not there, and does not write below it. The program is run as it is, and not by `static_status`: the crash is what is expected here, and `static_status` shows
+        # where a program crashed, with the whole of its backtrace, which for a recursion that does not end is hundreds of thousands of frames)
+        exe = compile_main(() -> (t = @async task_deep(Base.inferencebarrier(300_000_000)); println(fetch(t)); 0))
+        p = run(pipeline(ignorestatus(`$exe`); stdout = devnull, stderr = devnull))
+        @test !success(p) && p.termsignal != 0
+    else
+        @test true
+    end
 end
 
 # what the tasks of a program write to the standard error: `errormonitor`, and the log

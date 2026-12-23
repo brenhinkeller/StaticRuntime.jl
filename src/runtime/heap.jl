@@ -35,6 +35,10 @@ const COLLECT, LIVE_BYTES, COLLECTIONS, HEAP_BYTES, DISABLE, ENABLE = -1, -2, -3
 # (a finalizer is given in two commands: the function, and then the object; a command has one argument, which is the
 # `kind` of an allocation)
 const FINALIZER_FUNCTION, FINALIZER_OBJECT, FINALIZER_SITE = -7, -8, -9 # (a C function, the object that it is for, or the number of a site of `finalizer(f, x)`: see `overrides/gc.jl`)
+# the stacks of the tasks (see `overrides/tasks.jl`): the address of a table, `{ number of entries, (saved stack pointer, base of the stack, the task that owns it, the memory that it is in, its size, a mark)... }`, where an entry
+# whose pointer is 0 is a stack that is not in use or is the one that runs; the base of the stack that runs (0 for that of the thread); and the base of the stack of the thread. A stack is looked at when its task has been reached
+# (that of the thread has no task: it always is), and is freed, with the entry, when it has not been
+const TASK_STACKS, CURRENT_BASE, THREAD_BASE = -10, -11, -12
 const FINALIZER_PRESSURE = UInt(1024)
 
 const CHUNK_SIZE = 1 << 20 # for `alloc_nogc`
@@ -66,6 +70,7 @@ const S_XROOTS, S_XROOTS_N, S_STRESS, S_STRESS_LEFT, S_SCAN_STACK = 25, 26, 27, 
 const S_FIN, S_FIN_N, S_FIN_CAP, S_FIN_PENDING, S_FIN_KIND = 125, 126, 127, 128, 129 # the finalizers: (object, function or site, kind) triples
 const S_PEND, S_PEND_N, S_PEND_CAP, S_FINALIZING = 130, 131, 132, 133 # objects that wait for their finalizer to run: (object, site)
 const S_DISABLED = 31 # (collections are off: `GC.enable(false)`)
+const S_TASKSTACKS, S_CURBASE = 134, 135 # the stacks of the tasks that are not running (a table: see `TASK_STACKS`), and the base of the stack that is (0: that of the thread)
 const S_EXT_SORTED = 30 # (how many of the extents, from the first, are in order: see `sort_extents!`)
 const S_REGS = 192 # (64 words from here: where the registers are saved, while the stack is scanned)
 const S_CUR = 32 # per kind and class: the block that is allocated from (2 * NCLASSES words)
@@ -244,6 +249,7 @@ end
     (sz == COLLECT || sz == LIVE_BYTES || sz == COLLECTIONS) && return UInt(0)
     (sz == DISABLE || sz == ENABLE) && return UInt(1)
     (sz == FINALIZER_FUNCTION || sz == FINALIZER_OBJECT || sz == FINALIZER_SITE) && return UInt(0) # (nothing is freed, so nothing is finalized)
+    (sz == TASK_STACKS || sz == CURRENT_BASE || sz == THREAD_BASE) && return UInt(0) # (the stacks of tasks are looked at by a collector: there is none)
     out_of_memory()
     return UInt(0)
 end
@@ -477,6 +483,16 @@ end
         was = sget(S_DISABLED) == 0 ? UInt(1) : UInt(0)
         sset(S_DISABLED, sz == DISABLE ? UInt(1) : UInt(0))
         return was
+    end
+    if sz == TASK_STACKS
+        sset(S_TASKSTACKS, arg % UInt)
+        return UInt(0)
+    elseif sz == CURRENT_BASE
+        sset(S_CURBASE, arg % UInt)
+        return UInt(0)
+    elseif sz == THREAD_BASE
+        sget(S_INIT) == 0 && init!()
+        return sget(S_STACK_BASE)
     end
     if sz == FINALIZER_FUNCTION || sz == FINALIZER_SITE
         sset(S_FIN_PENDING, arg % UInt)
@@ -986,6 +1002,82 @@ end
     return
 end
 
+# whether the object that the address `p` is in has been reached (a cell of a block, or a large object)
+@inline function is_reached(p::UInt)
+    (p < sget(S_LO) || p > sget(S_HI)) && return false
+    e = find_extent(p)
+    e > 0 || return false
+    ext = sget(S_EXT)
+    p <= ld(ext, 3 * (e - 1) + 1) || return false
+    h = ld(ext, 3 * (e - 1) + 2)
+    if ld(h, B_TYPE) == TYPE_BLOCK
+        data = h + HEADER
+        p >= data || return false
+        return bitmap_get(h, B_MARK, ((p - data) ÷ ld(h, B_CELL)) % Int)
+    end
+    return ld(h, L_MARK) != 0
+end
+
+const TASK_ENTRY = 6 # (words of an entry of the table of the stacks of the tasks)
+
+# The stacks of the tasks that are not running, each from where it was left (the registers of the task are on it: the switch pushed them there) to its base: those of the tasks that have been reached, and what they refer to,
+# which can be other tasks (so it goes on until no stack is new). The stack of the thread has no task (0), and is always looked at.
+@noinline function scan_task_stacks()
+    table = sget(S_TASKSTACKS)
+    table == 0 && return
+    n = ld(table, 0) % Int
+    progress = true
+    while progress
+        progress = false
+        i = 0
+        while i < n
+            w = 1 + TASK_ENTRY * i
+            sp = ld(table, w)
+            base = ld(table, w + 1)
+            owner = ld(table, w + 2)
+            if sp != 0 && base > sp && ld(table, w + 5) == 0 && (owner == 0 || is_reached(owner))
+                st(table, w + 5, UInt(1))
+                scan(sp, base)
+                drain()
+                progress = true
+            end
+            i += 1
+        end
+    end
+    i = 0
+    while i < n
+        st(table, 6 + TASK_ENTRY * i, UInt(0)) # (the marks are taken away)
+        i += 1
+    end
+    return
+end
+
+# The stacks of the tasks that were not reached are freed (the task that owns one is garbage, and what is on the stack, with it), and their entries are free for another
+@noinline function free_dead_stacks()
+    table = sget(S_TASKSTACKS)
+    table == 0 && return
+    n = ld(table, 0) % Int
+    i = 0
+    while i < n
+        w = 1 + TASK_ENTRY * i
+        owner = ld(table, w + 2)
+        if owner != 0 && ld(table, w) != 0 && !is_reached(owner)
+            alloc = ld(table, w + 3)
+            if alloc != 0 # (the guard can be touched again: it is the memory of `free`)
+                @symbolcall mprotect(Ptr{UInt8}(alloc)::Ptr{UInt8}, UInt(16384)::UInt, Int32(3)::Int32)::Int32
+                @symbolcall free(Ptr{UInt8}(alloc)::Ptr{UInt8})::Nothing
+            end
+            j = 0
+            while j < TASK_ENTRY
+                st(table, w + j, UInt(0))
+                j += 1
+            end
+        end
+        i += 1
+    end
+    return
+end
+
 # Free what nothing refers to. `scan_stack`: whether the stack and the registers are looked at, which the program needs
 # (and a test of the collector, which has the roots it chooses, does not).
 @noinline function collect(scan_stack::Bool)
@@ -996,8 +1088,9 @@ end
         # another stack (a library called from a task of Julia, which has a stack of its own, or from a coroutine) has
         # references there that can't be found, so nothing is freed: it is not known which of the objects are in use.
         sp = stack_pointer()
-        base = stack_base()
-        if !(sp < base && base - sp <= stack_size())
+        # (the stack of a task that runs is its own: its base is what the switch to it said, and the thread's `stack_size` is not its size)
+        base = sget(S_CURBASE) != 0 ? sget(S_CURBASE) : stack_base()
+        if !(sp < base && (sget(S_CURBASE) != 0 || base - sp <= stack_size()))
             sset(S_SINCE, UInt(0))
             return
         end
@@ -1012,10 +1105,14 @@ end
         buffer = (state() + (S_REGS - 1) * 8 + 15) & ~UInt(15)
         save_registers(buffer)
         scan(buffer, buffer + 512)
-        scan(stack_pointer(), stack_base()) # (the base of the stack of the thread that is collecting, where that is known: a library may be called from other threads than that of the first allocation)
+        scan(stack_pointer(), sget(S_CURBASE) != 0 ? sget(S_CURBASE) : stack_base()) # (the base of the stack of the thread that is collecting, where that is known: a library may be called from other threads than that of the first allocation)
     end
     drain()
     sget(S_FIN_N) != 0 && run_finalizers()
+    if scan_stack
+        scan_task_stacks() # (after what the finalizers keep: it can refer to tasks)
+        free_dead_stacks()
+    end
     live = sweep()
     sset(S_LIVE, live)
     sset(S_COLLECTIONS, sget(S_COLLECTIONS) + 1)

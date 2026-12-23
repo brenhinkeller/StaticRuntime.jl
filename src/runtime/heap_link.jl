@@ -290,7 +290,8 @@ stack_system(target::System) = system_symbol(target)
 stack_system(::Linux{:cosmo}) = :cosmo
 
 # a program for another system than the host's: the functions of the heap that ask the system for the stack are the ones of that system
-function replace_stack_functions!(heap::LLVM.Module, target::System)
+function replace_stack_functions!(heap::LLVM.Module, target::System, stacks::Bool)
+    stacks || drop_task_stack_code!(heap)
     system = stack_system(target)
     # (the heap has the code of the system that it is compiled on for macOS and Linux; for any other target, and on a Windows host, the functions are those of `stack_functions_ir`)
     system === host_system_symbol() && system in (:macos, :linux) && return
@@ -305,6 +306,35 @@ function replace_stack_functions!(heap::LLVM.Module, target::System)
     return
 end
 
+# a function with nothing in it, instead of `fn` (of a type that returns nothing)
+function empty_function!(heap::LLVM.Module, fn::LLVM.Function)
+    name = LLVM.name(fn)
+    empty = LLVM.Function(heap, name * ".empty", LLVM.function_type(fn))
+    # (the calling convention of the function that it stands for: a call with another than the function's is undefined, and LLVM makes it `unreachable`)
+    LLVM.callconv!(empty, LLVM.callconv(fn))
+    LLVM.linkage!(empty, LLVM.linkage(fn))
+    LLVM.@dispose builder = LLVM.IRBuilder() begin
+        LLVM.position!(builder, LLVM.at_end(LLVM.BasicBlock(empty, "entry")))
+        LLVM.ret!(builder)
+    end
+    LLVM.replace_uses!(fn, empty)
+    LLVM.erase!(fn)
+    LLVM.name!(empty, name)
+    return empty
+end
+
+# The tasks of a program have stacks of their own only with `nthreads = 1` (and where `have_stacks()`, src/overrides/tasks.jl: not on WebAssembly or Windows). A program without them has no table of stacks, so the
+# code of the collector that looks at the stacks of tasks (`scan_task_stacks`), and the one that frees those of tasks that are garbage (`free_dead_stacks`, which gives the page that guards a stack back before it
+# is freed: `mprotect`, which not every host has) have nothing to do, and are left out
+function drop_task_stack_code!(heap::LLVM.Module)
+    for fn in collect(LLVM.functions(heap))
+        name = LLVM.name(fn)
+        (LLVM.isdeclaration(fn) || !(startswith(name, "julia_free_dead_stacks_") || startswith(name, "julia_scan_task_stacks_"))) && continue
+        empty_function!(heap, fn)
+    end
+    return
+end
+
 function heap_ir(gc::Bool, finalizers::Bool = true)
     key = (gc, gc && finalizers)
     haskey(process_cache().heap_ir, key) && return process_cache().heap_ir[key]
@@ -314,16 +344,7 @@ function heap_ir(gc::Bool, finalizers::Bool = true)
         if gc && !finalizers
             for fn in collect(LLVM.functions(heap))
                 (LLVM.isdeclaration(fn) || !any(prefix -> startswith(LLVM.name(fn), prefix), FINALIZER_FUNCTIONS)) && continue
-                # (a function with nothing in it, instead of this one)
-                name = LLVM.name(fn)
-                empty = LLVM.Function(heap, name * ".empty", LLVM.function_type(fn))
-                LLVM.@dispose builder = LLVM.IRBuilder() begin
-                    LLVM.position!(builder, LLVM.at_end(LLVM.BasicBlock(empty, "entry")))
-                    LLVM.ret!(builder)
-                end
-                LLVM.replace_uses!(fn, empty)
-                LLVM.erase!(fn)
-                LLVM.name!(empty, name)
+                empty_function!(heap, fn)
             end
         end
         for fn in LLVM.functions(heap)
@@ -376,7 +397,7 @@ function define_gc_stress!(mod::LLVM.Module, interval::Integer)
 end
 
 # Define `static_alloc` (the allocation of the shim), if the code needs it; whether it did
-function link_heap!(mod::LLVM.Module; gc = false, finalizers = true, system::System = host_system())
+function link_heap!(mod::LLVM.Module; gc = false, finalizers = true, system::System = host_system(), stacks::Bool = false)
     fns = LLVM.functions(mod)
     haskey(fns, "static_alloc") && LLVM.isdeclaration(fns["static_alloc"]) || return false
     collect_garbage = gc !== false
@@ -395,7 +416,7 @@ function link_heap!(mod::LLVM.Module; gc = false, finalizers = true, system::Sys
             end
         end
     end
-    link_ir!(mod, heap_ir(collect_garbage, finalizers); adjust! = heap -> collect_garbage && replace_stack_functions!(heap, system))
+    link_ir!(mod, heap_ir(collect_garbage, finalizers); adjust! = heap -> collect_garbage && replace_stack_functions!(heap, system, stacks))
     return true
 end
 

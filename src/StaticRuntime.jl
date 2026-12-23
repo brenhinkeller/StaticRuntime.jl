@@ -20,7 +20,7 @@ include("registry.jl")
 
 # What a program is made for: the systems and the targets, as types
 include("targets.jl")
-public System, MacOS, Linux, Windows, WebAssembly, Posix, program_system, program_arch
+public System, MacOS, Linux, Windows, WebAssembly, Posix, program_system, program_arch, program_nthreads
 
 # The runtime that is linked into programs (a module of its own), our method table, and our LLVM passes
 include("runtime/runtime.jl")
@@ -120,6 +120,25 @@ end
 
 # what `gc` can be: `true` (the collector is always in the program), `false` (never), `:auto` (it is if the program
 # needs it), or a number of allocations (the collector is always in, and runs that often)
+# `nthreads`: how the tasks of the program run. 0: each runs to its end, on the stack of the one that waits (the default: no stacks, no table for the collector, the smallest programs). 1: each has a stack of its own and
+# switches with the others on one thread (where the program can switch stacks: see `can_switch_stacks`). More threads are not made yet.
+function check_nthreads(nthreads, target::Target)
+    (nthreads isa Integer && nthreads >= 0) || throw(ArgumentError("`nthreads` is 0 or 1, not `$(repr(nthreads))`"))
+    nthreads <= 1 || throw(ArgumentError("`nthreads` is 0 (each task runs to its end, on one stack) or 1 (each task has a stack of its own, on one thread): programs with more threads are not made yet"))
+    nthreads == 0 || can_switch_stacks(target.arch, system_of(target)) || throw(ArgumentError("`nthreads = 1` (tasks that have a stack of their own) is not made for `$(target.triple)` (AArch64 and x86-64, except Windows): use `nthreads = 0`"))
+    return Int(nthreads)
+end
+
+# `nthreads = nothing` (the default) is 0, or what the environment variable `STATIC_RUNTIME_NTHREADS` says (for running all the tests, or any program that is compiled, with tasks that have stacks) where the target
+# can switch stacks, and 0 where it can not (a Windows host, WebAssembly): the variable is a default, and not a request that a target would refuse
+function resolve_nthreads(nthreads::Nothing, target::Target)
+    setting = get(ENV, "STATIC_RUNTIME_NTHREADS", "")
+    wanted = isempty(setting) ? 0 : tryparse(Int, setting)
+    wanted in (0, 1) || throw(ArgumentError("`STATIC_RUNTIME_NTHREADS` is `0` or `1`, not `$(repr(setting))`"))
+    return wanted == 1 && can_switch_stacks(target.arch, system_of(target)) ? 1 : 0
+end
+resolve_nthreads(nthreads, target::Target) = check_nthreads(nthreads, target)
+
 check_gc(gc) = (gc isa Bool || gc === :auto || gc isa Integer) ||
     throw(ArgumentError("`gc` is `true`, `false`, `:auto`, or a number of allocations, not `$(repr(gc))`"))
 
@@ -214,7 +233,7 @@ end
 # What the keywords say, checked, and the target that the code is made for (`made_for`) and the one that it is made with (`target`: the host's, for what is
 # made for another by retargeting). `libraries` is what the program does with the libraries that it calls (`:system`, `:bundle`, `:error`) and `replace_libs`
 # whether those with a replacement in Julia are replaced.
-function check_options(name::Symbol, foreign::Bool, target, libraries, gc, product, cpu = :auto)
+function check_options(name::Symbol, foreign::Bool, target, libraries, gc, product, cpu = :auto, nthreads = nothing)
     libraries === nothing || libraries in (:system, :bundle, :replace, :error) || throw(ArgumentError("`libraries` is `:system`, `:bundle`, `:replace` or `:error`, not `$(repr(libraries))`"))
     # (a cosmopolitan target is a program for the architecture that it is of, which `compile_executable` makes, and merges with those of the others, in one file: a library, or the code of a program, is not made for it)
     name === :compile_executable || !(target === :cosmopolitan || target isa Union{AbstractVector, Tuple} || is_cosmopolitan(target)) ||
@@ -242,7 +261,8 @@ function check_options(name::Symbol, foreign::Bool, target, libraries, gc, produ
     # (the libraries that are not replaced are bundled, where there are some for the program to load)
     replace_libs && (libraries = can_load_libraries(made_for) ? :bundle : :system)
     check_gc(gc)
-    return (; target, made_for, libraries, replace_libs)
+    nthreads = resolve_nthreads(nthreads, made_for)
+    return (; target, made_for, libraries, replace_libs, nthreads)
 end
 
 # The CPU that a program is made for (`cpu` of `compile_executable` and the others): `:auto` is the host's own CPU, with all of its instructions and vector widths, for a program that is made for the host
@@ -281,7 +301,7 @@ end
 # The code keeps its debug information until it has been accepted, which is what says where in the Julia code the calls of the runtime that it refuses are:
 # `link_runtime!` removes it then, as `strip` says. (The code was made without it, and made again with it when it was refused: that was twice the time of what is
 # refused.) `inspect_llvm`, for the tests, is given the module as it is before the runtime is linked to it, and does not change it (see `input_dependent_cases` in testing.jl).
-function link_step(; bounded, strict, stub_errors, allow, gc, libraries, optimize, merge_functions, strip, replace_libs, inspect_llvm)
+function link_step(; bounded, strict, stub_errors, allow, gc, libraries, optimize, merge_functions, strip, replace_libs, inspect_llvm, nthreads)
     return function (mod)
         comp = compilation()
         report_registered_dispatch(comp)
@@ -291,7 +311,7 @@ function link_step(; bounded, strict, stub_errors, allow, gc, libraries, optimiz
         merge_functions && Runtime.merge_functions!(mod)
         replace_libs && register_regex_constants!(mod, comp)
         started = time()
-        linked = link_runtime!(mod; system = system_of(comp.target), strict, stub_errors, allow, gc, libraries, optimize, strip, bounded,
+        linked = link_runtime!(mod; system = system_of(comp.target), arch = comp.target.arch, nthreads, strict, stub_errors, allow, gc, libraries, optimize, strip, bounded,
                                cfunctions = comp.closures.cfunction_roots, libraries_used = comp.libraries,
                                known_objects = vcat(comp.objects.keyed_objects, collect(Any, keys(comp.slots.scan_cache))))
         note_time!(:link_runtime, started)
@@ -304,21 +324,21 @@ end
 function front_end(make, name::Symbol, @nospecialize(args...); program::Bool = false, foreign::Bool = false, bounded::Bool = false, product::Symbol = :executable,
                    method_table = method_table, params = nothing, strict::Bool = true, stub_errors::Bool = true, allow = (), gc = default_gc(), target = default_target(),
                    libraries::Union{Symbol, Nothing} = nothing, small::Bool = false, optimize::Union{Bool, Symbol} = default_optimize(), merge_functions::Bool = true, strip::Bool = true, llvm_postprocess = nothing, inspect_llvm = nothing,
-                   split_limit::Int = DEFAULT_SPLIT_LIMIT, dispatch_limit::Int = DEFAULT_DISPATCH_LIMIT, slot_limit::Int = DEFAULT_SLOT_LIMIT, regexes = (), cpu::Union{Symbol, AbstractString} = :auto, kwargs...)
+                   split_limit::Int = DEFAULT_SPLIT_LIMIT, dispatch_limit::Int = DEFAULT_DISPATCH_LIMIT, slot_limit::Int = DEFAULT_SLOT_LIMIT, regexes = (), cpu::Union{Symbol, AbstractString} = :auto, nthreads::Union{Nothing, Integer} = nothing, kwargs...)
     # (before the target is looked at: what the toolchain is says which C library a program for Windows has)
     get(kwargs, :llvm_to_clang, false) === true && target isa Target && (target = ir_target(target))
-    (; target, made_for, libraries, replace_libs) = check_options(name, foreign, target, libraries, gc, product, cpu)
+    (; target, made_for, libraries, replace_libs, nthreads) = check_options(name, foreign, target, libraries, gc, product, cpu, nthreads)
     register_custom_deepcopy!() # (this can change the registry, which the compilation takes a copy of when it starts)
     # With a postprocess of the caller's, the code is given to it as `strip` says.
     stages = optimize_stages(optimize)
     ours = llvm_postprocess === nothing
-    postprocess = ours ? link_step(; bounded, strict, stub_errors, allow, gc, libraries, optimize = stages.llvm, merge_functions, strip, replace_libs, inspect_llvm) : llvm_postprocess
+    postprocess = ours ? link_step(; bounded, strict, stub_errors, allow, gc, libraries, optimize = stages.llvm, merge_functions, strip, replace_libs, inspect_llvm, nthreads) : llvm_postprocess
     kw = NamedTuple(kwargs)
     # (the closures below take the arguments from `entry`: a closure has the types of what it captures, so that one that captured the function of the program would be compiled again
     # for each program, and `Ref{Any}` is the same type for all of them)
     entry = Ref{Any}(args)
     regex_keys = regex_keys_of(regexes) # (the patterns that the program makes when it runs: of this compilation, and of no other)
-    result, c = compile_passes(; target = made_for, strict, replace_libs, split_limit, dispatch_limit, slot_limit, regexes = regex_keys) do c
+    result, c = compile_passes(; target = made_for, strict, replace_libs, split_limit, dispatch_limit, slot_limit, regexes = regex_keys, nthreads) do c
         job_params = params === nothing ? OverridesParams(c) : params
         entry_args = rooted_arguments(c, entry[])
         # (in the latest world once more: `rooted_arguments` defines the functions that the `@cfunction`s of the program call, which are what the code of this pass is made of)
@@ -397,6 +417,8 @@ The argument `types` may be specified as a tuple of types, or as the equivalent 
   in Julia for those that have them (and `:system` or `:bundle` for the rest), the default for the targets that can't load a library (WebAssembly, another system or architecture than the host's), or `:error`, which allows none and fails with a [`LibraryCallError`](@ref) (see [Libraries: `BigInt`, `BigFloat`, `Regex`, JLLs and libraries of your own](@ref)).
 * `regexes` is a collection of the patterns (strings, `Regex`es or `(pattern, options)`) of the `Regex`es that the program makes when it runs, for `libraries = :replace`, which makes a program for each pattern when it compiles: the ones that are constants of the program need no mention (see [Regex without PCRE2](@ref)). It is for this compilation, and for no other.
 * `gc` says whether the program has a garbage collector: `:auto` (the default, where the collector is available) has one only if the program needs it, `true` always, `false` never, and a number (`gc = 100`) is `true` that also collects every that many allocations, for finding bugs in the collector (see [Memory and the garbage collector](@ref)).
+* `nthreads` says how the tasks of the program run: `0` (the default; the environment variable `STATIC_RUNTIME_NTHREADS` is for running all the tests with another) each task runs to its end, on the stack of the one that waits, with no stacks and the smallest programs; `1`, each task has a stack of its own and the scheduler is that of Julia on one thread (AArch64 and x86-64 programs, not for Windows). More threads are not made yet (see [Tasks](@ref)).
+* `cpu` is the CPU that the program is made for: `:auto` (the default) is the host's own for a program for the host, and the generic one of the architecture for any other target and for `output = :object` and `:llvmir`; `:native` is the host's CPU for those too, `:generic` the generic CPU, and a name (`"skylake"`) that CPU (see [The CPU that a program is made for](@ref)). It is not for a target that was made already (`cross_target(triple; cpu = ...)`).
 * `optimize = true` optimizes the program once more after it is linked, which can make recursion and allocation faster, and for WebAssembly has `wasm-opt` of [Binaryen](https://github.com/WebAssembly/binaryen) optimize the module too (see [WebAssembly](@ref)). `optimize = :llvm` is the first only, and `optimize = :wasm` the second only (it does not change the order of the sums of a reduction, as the first can). And `small = true` makes a smaller file, by leaving out what the program does not look at (see [Binary size](@ref)).
 * `merge_functions` (`true` by default; `false` leaves them) merges the functions that are the same code before the runtime is linked (LLVM's `MergeFunctions`): the specializations of one method for types that are laid out alike (`print` of each kind of number) become one. A program that prints and shows many types is up to a fifth smaller; one that does not is as it was.
 * `method_table` is the table of overrides that is compiled with ([`StaticRuntime.method_table`](@ref) by default, see [`@override`](@ref)).

@@ -1,16 +1,13 @@
 # Overrides for the system: time, `sleep`, locks, exit and `atexit`, the paths of libraries, `OncePerProcess`, signals,
 # and deprecation warnings.
 
-# `sleep` is a timer of libuv, which needs the event loop. Here it is the tasks that are scheduled, run, and then
-# `nanosleep` (started again with the time that is left if a signal interrupts it)
-@override function Base.sleep(sec::Real)
-    sec >= 0 || throw(ArgumentError("sleep time must be nonnegative, got $sec"))
-    isnan(sec) && throw(ArgumentError("sleep time must not be NaN"))
-    yield() # (the tasks that are scheduled run while the program sleeps: see `tasks.jl`)
-    whole = floor(min(Float64(sec), 1e15))
-    nanos = round(Int64, (min(Float64(sec), 1e15) - whole) * 1e9)
-    whole_s = Int64(whole)
-    nanos >= 1_000_000_000 && (whole_s += 1; nanos -= 1_000_000_000)
+# `sleep` is a timer of libuv, which needs the event loop. Here a task that sleeps is put in the list of timers of the scheduler, and goes on when its time has come, when the others that are scheduled have run or are waiting
+# (the thread sleeps, `nap`, when no task can run and one sleeps); where the tasks run to completion it is the tasks that are scheduled, run, and then `nap`
+
+# the thread sleeps for `ns` nanoseconds (started again with the time that is left if a signal interrupts it)
+function nap(ns::Int64)
+    whole_s = ns ÷ 1_000_000_000
+    nanos = ns % 1_000_000_000
     if program_system() isa Windows # (`Sleep` takes milliseconds, 32 bits of them: a longer time is some of them; what is left over a millisecond is slept)
         milliseconds = whole_s * 1000 + (nanos + 999_999) ÷ 1_000_000
         while milliseconds > 0
@@ -28,10 +25,23 @@
     return nothing
 end
 
-# Locks. There is one thread, but there are tasks (see `tasks.jl`), and a task that holds a lock can `yield` to one that
-# takes it. A lock keeps which task holds it, and how many times. Taking a lock that another task holds can't wait: the
-# holder is lower on the stack than the task that runs, and is not resumed before that one returns. So it is an error.
-# (Base's `lock` pulls in the whole task scheduler, to wait.)
+@override function Base.sleep(sec::Real)
+    sec >= 0 || throw(ArgumentError("sleep time must be nonnegative, got $sec"))
+    isnan(sec) && throw(ArgumentError("sleep time must not be NaN"))
+    ns = round(Int64, min(Float64(sec), 9.0e9) * 1e9) # (more than 285 years is as long)
+    if have_stacks()
+        sleep_until!(scheduler(), current_task(), Base.time_ns() + UInt64(ns))
+        wait()
+        return nothing
+    end
+    yield() # (the tasks that are scheduled run while the program sleeps: see `tasks.jl`)
+    nap(ns)
+    return nothing
+end
+
+# Locks. There is one thread, but there are tasks (see `tasks.jl`), and a task that holds a lock can `yield` to one that takes it. A lock keeps which task holds it, and how many times. A task that takes a lock that another holds waits
+# for it (a `Condition` of the lock, as Julia's has) where the tasks have stacks; where they run to completion it can't: the holder is lower on the stack than the task that runs, and is not resumed before that one returns, and it is an error.
+# (Base's `lock` is not used: it is made of the atomics and the scheduling of many threads.)
 @override function Base.trylock(l::ReentrantLock)
     task = current_task()
     holder = @atomic :monotonic l.locked_by
@@ -47,7 +57,18 @@ end
 end
 
 @override function Base.lock(l::ReentrantLock)
-    trylock(l) || error("deadlock: a lock is held by a task that can't go on before the one that takes it returns (the tasks of a program run one at a time, each to its end)")
+    trylock(l) && return nothing
+    have_stacks() || error("deadlock: a lock is held by a task that can't go on before the one that takes it returns (the tasks of a program run one at a time, each to its end)")
+    # (a task that waits for the lock is woken by the one that unlocks it, and tries again: another may have taken it first)
+    c = l.cond_wait
+    while !trylock(l)
+        lock(c)
+        try
+            wait(c)
+        finally
+            unlock(c)
+        end
+    end
     return nothing
 end
 
@@ -55,7 +76,18 @@ end
     (@atomic :monotonic l.locked_by) === current_task() ||
         error(l.reentrancy_cnt == 0x00000000 ? "unlock count must match lock count" : "unlock from wrong thread")
     l.reentrancy_cnt -= 0x00000001
-    l.reentrancy_cnt == 0x00000000 && @atomic :monotonic l.locked_by = nothing
+    if l.reentrancy_cnt == 0x00000000
+        @atomic :monotonic l.locked_by = nothing
+        c = l.cond_wait
+        if !isempty(c.waitq) # (a task that waits for the lock goes on)
+            lock(c)
+            try
+                notify(c, nothing, false, false)
+            finally
+                unlock(c)
+            end
+        end
+    end
     return nothing
 end
 
