@@ -56,12 +56,12 @@ end
 
 # throw `EmbedFailure` unless the `n` bytes at `addr` can be read
 function check_readable(addr::UInt, n::Integer)
-    n >= 0 && n < (1 << 28) || throw(EmbedFailure(string("implausible size: ", n, " bytes at ", string(addr, base = 16))))
+    n >= 0 && n < (1 << 28) || throw(not_an_object(string("implausible size: ", n, " bytes at ", string(addr, base = 16))))
     n == 0 && return
     for off in 0:4096:(n - 1)
-        safe_load(addr + off) === nothing && throw(EmbedFailure("unreadable memory"))
+        safe_load(addr + off) === nothing && throw(not_an_object("unreadable memory"))
     end
-    safe_load(addr + max(n - 8, 0)) === nothing && throw(EmbedFailure("unreadable memory"))
+    safe_load(addr + max(n - 8, 0)) === nothing && throw(not_an_object("unreadable memory"))
     return
 end
 
@@ -341,13 +341,19 @@ end
 # `SphericalHe` is 392 bytes)
 const MAX_INTERIOR = 2048
 
-function find_objects(addr::UInt)
+function find_objects(addr::UInt; fallback::Bool = false)
     candidates = Tuple{UInt, Int}[]
     # an address that is the start of an object (a type, say) is that object: an object that has it in its data, nearer
     # or farther, would be another that something that looks like one found (the tag of the next, or a number in a
-    # field)
-    addr % 16 == 0 && object_type(addr) !== nothing && return [(addr, 0)]
-    for delta in Int(addr % 8):8:MAX_INTERIOR # (objects are aligned: `addr` may be in the middle of the data of one)
+    # field). Except for the code that tries each in turn (`fallback`), which then tries the objects that have it in
+    # their data after it: a number in a field can be the small tag of a type (the `267` of a `(267,)` is that of `GlobalRef`), and the
+    # field that follows it was taken for an object of that type, whose contents are not valid, and so is not embedded
+    start = addr % 16 == 0 && object_type(addr) !== nothing
+    if start
+        push!(candidates, (addr, 0))
+        fallback || return candidates
+    end
+    for delta in (start ? 8 : Int(addr % 8)):8:MAX_INTERIOR # (objects are aligned: `addr` may be in the middle of the data of one)
         base = addr - delta
         T = object_type(base)
         T === nothing && continue

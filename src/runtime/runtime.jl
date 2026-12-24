@@ -78,7 +78,7 @@ function attempt(f, default = nothing)
     end
 end
 
-using ..StaticRuntime: System, Linux, Windows, WebAssembly, host_system, host_system_symbol, system_symbol
+using ..StaticRuntime: System, MacOS, Linux, Windows, WebAssembly, host_system, host_system_symbol, system_symbol
 
 # What this module finds out about the process that it is in, as it is first asked for: the addresses of its objects and the tags of its types, which are different in every process, and the IR of the heap and of
 # the loader, which refers to them. One value, which `forget_process_state!` replaces, so that no part of it can be left behind.
@@ -204,7 +204,7 @@ function link_runtime_resolving!(mod::LLVM.Module; system::System = host_system(
     linked = !isempty(needed)
     if linked
         well_known_object!(e, "jl_nothing", nothing) # (the shim refers to it, from the task)
-        link_ir!(mod, shim_ir())
+        link_ir!(mod, shim_ir(nthreads))
         # (the tags that the shim writes, of `Float32` and of the types that have no small tag, are the addresses of the
         # types in this process: the objects of the types that the code compares them with are in the binary, so they
         # are the numbers of those)
@@ -212,6 +212,8 @@ function link_runtime_resolving!(mod::LLVM.Module; system::System = host_system(
         define_exception_names!(e) # (the shim reads the tables: see there)
     end
     linked |= link_task_switch!(mod, arch)
+    nthreads >= 2 && gc !== false && declare_heap_sync!(mod) # (the heap, which is linked below, waits and wakes with them)
+    linked |= link_thread_sync!(mod, system, arch)
     linked |= link_blas!(mod, blas, system)
     linked |= link_libraries!(mod, library_plan; libraries, system)
     if gc === :auto # (the collector is in the program if it needs it: if something that it allocates is not allocated a finite number of times, or it has finalizers)
@@ -221,10 +223,24 @@ function link_runtime_resolving!(mod::LLVM.Module; system::System = host_system(
             allocation_is_finite(mod; bounded) && (gc = false)
         end
     end
-    linked |= link_heap!(mod; gc, finalizers, system, stacks = nthreads >= 1) # (the shim, and the code, call `static_alloc`)
+    nthreads >= 2 && gc !== false && wrap_blocking_calls!(mod) # (before the heap is linked: the calls that it makes are not wrapped)
+    linked |= link_heap!(mod; gc, finalizers, system, stacks = nthreads >= 1, threads = nthreads >= 2)
+    nthreads >= 2 && (linked |= link_thread_sync!(mod, system, arch)) # (again: the heap, which was linked now, waits and wakes with them) # (the shim, and the code, call `static_alloc`)
     haskey(LLVM.functions(mod), "gpu_gc_pool_alloc") && inline_allocation!(mod, gc)
     linked && run!(GlobalDCEPass(), mod)
     inline_internal_functions!(mod; optimize)
+    hide_shared_definitions!(mod)
+    return mod
+end
+
+# What the program defines as a weak or common symbol (the functions of the shims, which every module has its own of) is hidden: a library that is loaded with another one in a process is bound by the loader to
+# the definition of the first, if the symbol is one that can be shared, and its strings, its exceptions and its allocator would be those of the other library.
+function hide_shared_definitions!(mod::LLVM.Module)
+    shared = (LLVM.API.LLVMLinkOnceAnyLinkage, LLVM.API.LLVMLinkOnceODRLinkage, LLVM.API.LLVMWeakAnyLinkage, LLVM.API.LLVMWeakODRLinkage, LLVM.API.LLVMCommonLinkage)
+    for g in Iterators.flatten((LLVM.functions(mod), LLVM.globals(mod)))
+        LLVM.isdeclaration(g) && continue
+        LLVM.linkage(g) in shared && LLVM.visibility!(g, LLVM.API.LLVMHiddenVisibility)
+    end
     return mod
 end
 

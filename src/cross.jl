@@ -129,10 +129,8 @@ function host_toolchain(::Windows, target)
 end
 # Linux with glibc: the C library of the system if it has the start files (the glibc that the program runs with), and else the one of the `Glibc_jll` artifact (where the extension of StaticCompiler is loaded)
 function host_toolchain(::Linux{:glibc}, target)
-    root = "/"
-    for d in ("lib", "usr/lib", "lib64", "usr/lib64", "usr/lib/$(host_arch())-linux-gnu", "lib/$(host_arch())-linux-gnu")
-        isfile(joinpath(root, d, "crt1.o")) && return StaticCompiler.LLDToolchain(:gnu; sysroot = root)
-    end
+    startfiles = ("lib", "usr/lib", "lib64", "usr/lib64", "usr/lib/$(host_arch())-linux-gnu", "lib/$(host_arch())-linux-gnu")
+    any(d -> isfile(joinpath("/", d, "crt1.o")), startfiles) && return StaticCompiler.LLDToolchain(:gnu; sysroot = "/")
     hasmethod(StaticCompiler.glibc_sysroot, Tuple{StaticCompiler.StaticTarget}) ? StaticCompiler.LLDToolchain(:gnu) : nothing # (`with_default_sysroot` gives it the artifact)
 end
 # macOS: the `clang` of the system, as the programs for macOS are linked on a Mac (Apple's linker and the SDK of Xcode); without one, `lld` with the SDK that is found
@@ -405,6 +403,8 @@ end
 renames(::Linux) = ["__stdoutp" => "stdout", "__stderrp" => "stderr", "__stdinp" => "stdin", "sigsetjmp" => "__sigsetjmp"]
 # (cosmopolitan has `sigsetjmp` as a function, as macOS does: glibc has the macro of `__sigsetjmp`)
 renames(::Linux{:cosmo}) = ["__stdoutp" => "stdout", "__stderrp" => "stderr", "__stdinp" => "stdin", "__sigsetjmp" => "sigsetjmp"]
+# (the heap and the loader of libraries give up the processor with `sched_yield` while they wait for a lock: Windows has `SwitchToThread` for that, with the same arguments and result)
+renames(::Windows) = ["sched_yield" => "SwitchToThread"]
 renames(::MacOS) = ["stdout" => "__stdoutp", "stderr" => "__stderrp", "stdin" => "__stdinp", "__sigsetjmp" => "sigsetjmp"]
 
 # what only macOS has, and what only Linux has: the other does not have it, and a program that calls it is refused

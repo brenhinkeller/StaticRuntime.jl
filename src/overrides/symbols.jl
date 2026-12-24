@@ -111,9 +111,10 @@ symbol_hash(q::Ptr{UInt8}, n::Int) = murmur(i -> unsafe_load(Ptr{UInt64}(q + i))
 
 # the root of the tree of the symbols made by the program (the address of the first symbol, or 0)
 mutable struct SymbolTree
-    root::UInt
+    root::UInt # (first: `dynamic_symbol` follows links from the address of the object)
+    const lock::Memory{UInt} # (a word: with threads two that make a symbol of the same name would make two, which are not `===`)
 end
-SymbolTree() = SymbolTree(0)
+SymbolTree() = SymbolTree(0, lock_words())
 symbol_tree() = per_program(SymbolTree)
 
 # a new symbol, outside of the heap that is collected (symbols are not freed), as { header (the type tag), left, right,
@@ -129,7 +130,9 @@ function new_symbol(q::Ptr{UInt8}, n::Int, h::UInt64)
 end
 
 # the symbol of the tree with this name, made if there is none
-function dynamic_symbol(q::Ptr{UInt8}, n::Int)
+dynamic_symbol(q::Ptr{UInt8}, n::Int) = with_lock_word(() -> dynamic_symbol_unlocked(q, n), symbol_tree().lock)
+
+function dynamic_symbol_unlocked(q::Ptr{UInt8}, n::Int)
     h = symbol_hash(q, n)
     slot = UInt(pointer_from_objref(symbol_tree())) # (where the link to the next is: the root, and then `left` or `right` of a node)
     while true

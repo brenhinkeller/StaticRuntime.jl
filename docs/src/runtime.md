@@ -49,7 +49,7 @@ collection, and how many collections there have been.
     in a register, or in memory of the heap, is seen.
 
 !!! warning "One thread"
-    The heap is not thread-safe: a compiled program, or a library made with `compile_shlib`, must allocate from one thread at a
+    The heap is thread-safe for the threads of a program that has `nthreads >= 2`, but a library made with `compile_shlib` must allocate from one thread at a
     time (a library that is called from several needs a lock around its calls: `gc = false` does not help; the non-freeing allocator 
     is not thread-safe either). The collector looks at the stack of the thread that calls it, from the base of that stack (on Linux, 
     that of the main thread). If the library is called on a stack that is not that, for instance from a task of Julia running on another

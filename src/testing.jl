@@ -135,7 +135,7 @@ function crash_backtrace(exe, err)
     elseif Sys.which("gdb") !== nothing
         # (the address that the program was reading or writing, and the instructions at and before the one that failed:
         # what the crash was, not only where)
-        `gdb --batch -ex run -ex "bt 60" -ex "p/x \$_siginfo._sifields._sigfault.si_addr" -ex "x/8i \$pc" -ex "x/24i \$pc-64" -ex "info registers" -ex "info proc mappings" -ex "x/8gx \$rsp" $exe`
+        `gdb --batch -ex run -ex "bt 60" -ex "p/x \$_siginfo._sifields._sigfault.si_addr" -ex "x/8i \$pc" -ex "x/24i \$pc-64" -ex "info registers" -ex "info proc mappings" -ex "x/8gx \$sp" $exe`
     else
         return
     end
@@ -148,6 +148,23 @@ function crash_backtrace(exe, err)
         rethrow_interrupt(err)
         @info "The program failed. Backtrace not available." err
     end
+    return
+end
+
+# A program that crashes now and then (a race of threads) is run under the debugger until it does, and the backtrace is the one of that run (`attempts` runs at most; `gdb` on Linux)
+function crash_backtrace_repeated(exe; attempts::Int = 40)
+    gdb = Sys.which("gdb")
+    gdb === nothing && return @info "No backtrace: there is no gdb on the PATH"
+    cmd = `$gdb --batch -ex run -ex "bt 60" -ex "p/x \$_siginfo._sifields._sigfault.si_addr" -ex "x/8i \$pc" -ex "x/24i \$pc-64" -ex "info registers" -ex "info threads" -ex "thread apply all bt 12" -ex "info proc mappings" -ex "x/8gx \$sp" $exe`
+    for attempt in 1:attempts
+        said = read(ignorestatus(pipeline(cmd; stderr = devnull)), String)
+        if occursin("received signal", said)
+            @info "The program crashed under the debugger" exe attempt
+            println(stderr, said)
+            return
+        end
+    end
+    @info "The program did not crash in $attempts runs under the debugger" exe
     return
 end
 

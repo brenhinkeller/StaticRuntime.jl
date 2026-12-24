@@ -14,11 +14,14 @@
 # `sleep`s goes on only when those that it ran have returned (so the order of the tasks that wait is the reverse of the order in which they stopped, a `Channel` holds all that is put in it, and a lock that is held by a task that waits
 # can not be waited for). A program in which tasks hand values to each other many times stops with a message that says so, as does one in which every task waits for something that none gives (a deadlock).
 #
-# (`Task` has fields for what Julia's scheduler keeps in them: `last_started_running_at` says that it was started, here, and `sticky` that it was woken by a `schedule` while it waited; `invoked`, which is for the runtime of
+# (`Task` has fields for what Julia's scheduler keeps in them: `last_started_running_at` says that it was started, here, and `sticky` that it stays on the thread that schedules it (`@async`; `Threads.@spawn` makes a task that is not); `invoked`, which is for the runtime of
 # Julia, keeps the `TaskContext` of a task that has a stack.)
 
 # whether a program for the architecture and the system can switch stacks: the registers that a function keeps are those of AArch64 and of the System V ABI of x86-64 (a program for Windows has another)
 can_switch_stacks(arch::Symbol, system::System) = (arch === :aarch64 || arch === :x86_64) && !(system isa Windows)
+
+# whether a program for the architecture and the system can have threads: those that can switch stacks, with the threads of the library of the system (cosmopolitan has its own)
+can_start_threads(arch::Symbol, system::System) = can_switch_stacks(arch, system) && !(system isa Linux{:cosmo})
 
 # whether a task has a stack of its own: `nthreads = 1` was asked for (`program_nthreads()`), and the program can switch stacks. Without it the tasks run to completion (`nested_wait`)
 have_stacks() = program_nthreads() >= 1 && can_switch_stacks(program_arch(), program_system())
@@ -36,16 +39,37 @@ end
 mutable struct Scheduler
     const runqueue::Vector{Task}
     current::Union{Nothing, Task}
-    const monitored::Vector{Task} # (those of `errormonitor` that have not ended)
     main::Union{Nothing, Task}
     const timers::Vector{Tuple{UInt64, Task}} # (when a task that `sleep`s goes on, in the order of the times)
     table::Ptr{UInt}     # { number of entries, (saved stack pointer or 0, base of the stack)... } (what the collector is given)
     capacity::Int
     const free::Vector{Int}
     dying::Union{Nothing, TaskContext} # (the stack of a task that has ended: freed by the one that runs next)
+    # with threads (`nthreads >= 2`) each thread has a scheduler of its own: the tasks that other threads schedule for it are put in its inbox
+    const inbox::Vector{Task}
+    const sync::Memory{UInt} # the lock of the inbox (a word), the count of what is put in it (a 32-bit word: what a thread that has nothing to run waits on), and whether the thread is idle (1: nothing to run, no timer, inbox empty)
+    idle::Union{Nothing, Task} # the task that runs when there is none that can: it waits for work (made when it is first needed)
+    rr::Int                  # (where the next task that is not sticky is put)
+    started::Bool            # (the thread is running: the first is, the others are started when the first task is put on them)
 end
-Scheduler() = Scheduler(Task[], nothing, Task[], nothing, Tuple{UInt64, Task}[], Ptr{UInt}(0), 0, Int[], nothing)
-scheduler() = per_program(Scheduler)
+Scheduler() = Scheduler(Task[], nothing, nothing, Tuple{UInt64, Task}[], Ptr{UInt}(0), 0, Int[], nothing, Task[], lock_words(3), nothing, 0, false)
+
+# the schedulers of the threads of a program that has some: one for each (what a program that has one thread keeps in a `Scheduler` of its own, which is a constant)
+struct Schedulers
+    list::Vector{Scheduler}
+end
+new_program_object(::Type{Schedulers}, c) = Schedulers([Scheduler() for _ in 1:max(c.settings.nthreads, 1)])
+
+# the tasks that `errormonitor` watches and that have not ended: a task ends on the thread that runs it, which is not the one that was asked to watch it
+struct MonitoredTasks
+    list::Vector{Task}
+    lock::Memory{UInt}
+end
+MonitoredTasks() = MonitoredTasks(Task[], lock_words())
+monitored_tasks() = per_program(MonitoredTasks)
+
+@inline scheduler() = have_threads() ? per_program(Schedulers).list[Threads.threadid()] : per_program(Scheduler)
+@inline scheduler(thread::Int) = per_program(Schedulers).list[thread]
 
 # a `Task` of the function `f` that runs in the scope `scope` (`new` of `Task` is refused, as it has fields of the
 # runtime of Julia: the object is made zero, by the runtime of this package, and given the fields that it has)
@@ -59,12 +83,14 @@ function make_task(f, scope, donenotify)
     setfield!(t, :scope, scope)
     setfield!(t, :code, f)
     setfield!(t, :invoked, nothing)
+    setfield!(t, :sticky, true) # (a task is, as in Julia: `Threads.@spawn` says that it is not)
     return t
 end
 
 @noinline function main_task()
     t = make_task(nothing, nothing, Base.ThreadSynchronizer())
     set_started!(t)
+    have_threads() && set_task_thread!(t, Threads.threadid()) # (the main task of a thread is on it)
     sch = scheduler()
     sch.current = t
     sch.main = t
@@ -84,13 +110,18 @@ const SPLIT_MUL = (0xaef17502108ef2d9, 0xf34026eeb86766af, 0x38fd70ad58dd9fbb, 0
     c *= mult
     return c ⊻ (c >> 43)
 end
+# the parent has made a task: its counter goes on (the number that it had, or `nothing` for a parent that was not seeded yet)
+function advance_rng!(parent::Task)
+    (parent.rngState0 | parent.rngState1 | parent.rngState2 | parent.rngState3) == 0x0000000000000000 && return nothing
+    x = parent.rngState4
+    parent.rngState4 = x * 0xd1342543de82ef95 + 0x0000000000000001
+    return x
+end
 function split_rng!(child::Task, parent::Task)
     s0, s1, s2, s3 = parent.rngState0, parent.rngState1, parent.rngState2, parent.rngState3
-    (s0 | s1 | s2 | s3) == 0x0000000000000000 && return child # (a parent that was not seeded yet: the child seeds itself the same way, from the system, when it first asks)
-    x = parent.rngState4
-    next = x * 0xd1342543de82ef95 + 0x0000000000000001
-    parent.rngState4 = next
-    child.rngState4 = next
+    x = advance_rng!(parent)
+    x === nothing && return child # (a parent that was not seeded yet: the child seeds itself the same way, from the system, when it first asks)
+    child.rngState4 = parent.rngState4
     child.rngState0 = split_word(s0, x ⊻ SPLIT_ADD[1], SPLIT_MUL[1])
     child.rngState1 = split_word(s1, x ⊻ SPLIT_ADD[2], SPLIT_MUL[2])
     child.rngState2 = split_word(s2, x ⊻ SPLIT_ADD[3], SPLIT_MUL[3])
@@ -121,8 +152,168 @@ set_started!(t::Task) = (@atomic :release t.last_started_running_at = UInt64(1);
 # scheduling: the task waits in the queue; one that is woken is the one that waits in `wait()` below
 @override function Base.enq_work(t::Task)
     (task_state(t) === 0x00) || error("schedule: Task not runnable")
+    have_threads() && return enq_work_on_thread(t)
     push!(scheduler().runqueue, t)
     return t
+end
+
+## Threads: where a task runs, and how it gets there
+
+# The thread that runs a task is the one that it was first scheduled on, and stays there (a task that waits has a stack, and what it kept of the thread: it does not move). `priority`, which the scheduler of
+# Julia keeps for other things and this one does not, is that thread: 0 until the task is scheduled. A task that is `sticky` (`@async`) is put on the thread that schedules it, and one that is not (`Threads.@spawn`)
+# on the next of the threads, in turn, starting from the one after this.
+task_thread(t::Task) = Int(getfield(t, :priority)) # (the field that Julia has for the priority of a task: here the thread, as the shim `ijl_set_task_tid` has it)
+set_task_thread!(t::Task, thread::Int) = (setfield!(t, :priority, UInt16(thread)); nothing)
+
+function choose_thread!(sch::Scheduler, t::Task)
+    getfield(t, :sticky) && return Threads.threadid()
+    n = program_nthreads()
+    sch.rr = sch.rr % n + 1
+    return (Threads.threadid() - 1 + sch.rr) % n + 1
+end
+
+function enq_work_on_thread(t::Task)
+    sch = scheduler()
+    target = task_thread(t)
+    if target == 0
+        target = choose_thread!(sch, t)
+        set_task_thread!(t, target)
+    end
+    if target == Threads.threadid()
+        push!(sch.runqueue, t)
+    else
+        send_task!(target, t)
+    end
+    return t
+end
+
+# the task `t` goes in the inbox of the thread `target`, and the thread is woken (and started, if it is not running yet)
+function send_task!(target::Int, t::Task)
+    other = scheduler(target)
+    start = with_lock_word(sync_lock(other)) do
+        push!(other.inbox, t)
+        unsafe_store!(sync_count(other), unsafe_load(sync_count(other)) + UInt32(1))
+        start = target != 1 && !other.started # (the first thread is running)
+        other.started = true
+        unsafe_store!(sync_idle(other), UInt(0)) # (it has something to do: no deadlock is found while this is on its way)
+        start
+    end
+    start && start_scheduler_thread(target)
+    wake(sync_count(other))
+    return nothing
+end
+
+@inline sync_lock(sch::Scheduler) = Ptr{UInt}(pointer(sch.sync))
+@inline sync_count(sch::Scheduler) = Ptr{UInt32}(pointer(sch.sync) + 8)
+@inline sync_idle(sch::Scheduler) = Ptr{UInt}(pointer(sch.sync) + 16)
+
+# the tasks that other threads put in the inbox are scheduled here, in the order that they came
+function drain_inbox!(sch::Scheduler)
+    isempty(sch.inbox) && return nothing
+    with_lock_word(sync_lock(sch)) do
+        for t in sch.inbox
+            push!(sch.runqueue, t)
+        end
+        empty!(sch.inbox)
+    end
+    return nothing
+end
+
+# where a thread that is not the first begins: its main task (the thread's own stack) waits for ever, and the tasks that are put on the thread run from its idle task
+function worker_entry(arg::Ptr{Cvoid})::Ptr{Cvoid}
+    current_task()
+    while true
+        wait()
+    end
+    return C_NULL
+end
+
+start_scheduler_thread(id::Int) = start_thread(@cfunction(worker_entry, Ptr{Cvoid}, (Ptr{Cvoid},)), C_NULL, id)
+
+# the task that runs when none can: it waits (for the inbox, and for the first timer) until one can, and runs it
+function idle_loop()::Cvoid
+    sch = scheduler()
+    me = sch.idle::Task
+    while true
+        t = wait_for_work!(sch)
+        switch_to!(sch, me, t)
+    end
+end
+
+function idle_task(sch::Scheduler)
+    t = sch.idle
+    t === nothing || return t
+    note_callback(Tuple{}, idle_loop)
+    t = make_task(idle_loop, nothing, nothing)
+    sch.idle = t
+    return t
+end
+
+function wait_for_work!(sch::Scheduler)
+    while true
+        seen = unsafe_load(sync_count(sch)) # (before the inbox is looked at: what comes after it is not missed)
+        drain_inbox!(sch)
+        t = pick_ready!(sch)
+        t === nothing || return t
+        if isempty(sch.timers)
+            # nothing to run and nothing to wait for but the others: idle, and if all the threads are, nothing will ever run again
+            lock_word!(sync_lock(sch))
+            if isempty(sch.inbox)
+                unsafe_store!(sync_idle(sch), UInt(1))
+                unlock_word!(sync_lock(sch))
+                all_idle() && report_deadlock!()
+                park(sync_count(sch), seen)
+                lock_word!(sync_lock(sch))
+                unsafe_store!(sync_idle(sch), UInt(0))
+            end
+            unlock_word!(sync_lock(sch))
+        else
+            now = Base.time_ns() # (once: a deadline that passes between two readings would make the wait wrap around)
+            deadline = sch.timers[1][1]
+            park(sync_count(sch), seen, deadline > now ? deadline - now : UInt64(1))
+        end
+    end
+end
+
+# whether every thread that runs is idle (the inboxes are looked at with their locks held, in order, so that what is on its way is seen: a thread that is sent a task is no longer idle)
+function all_idle()
+    n = program_nthreads()
+    for i in 1:n
+        lock_word!(sync_lock(scheduler(i))) # (all of them: `started` is only known with the lock, which `send_task!` has when it starts a thread)
+    end
+    idle = true
+    for i in 1:n
+        s = scheduler(i)
+        (i == 1 || s.started) && unsafe_load(sync_idle(s)) == UInt(0) && (idle = false)
+    end
+    # (the thread that reports is the one that finds this, and only one does: the main task, which is sent the error, is no longer idle)
+    idle && scheduler(1).main !== nothing && unsafe_store!(sync_idle(scheduler(1)), UInt(0))
+    for i in n:-1:1
+        unlock_word!(sync_lock(scheduler(i)))
+    end
+    return idle
+end
+
+# every task waits for something that no task gives: the main task, which waits, goes on with the error (as when there is one thread)
+function report_deadlock!()
+    main = scheduler(1).main
+    main === nothing || send_task!(1, fail_deadlock!(main))
+    return nothing
+end
+
+# the main task goes on with the error of a deadlock, when it is next run
+function fail_deadlock!(main::Task)
+    setfield!(main, :result, ErrorException(DEADLOCK_MESSAGE))
+    setfield!(main, :_isexception, true)
+    return main
+end
+
+# the task that goes on, with threads: the first that is ready, or the idle task
+function pick_task!(sch::Scheduler)
+    have_threads() || return pick_next!(sch)
+    drain_inbox!(sch)
+    t = pick_ready!(sch)
+    return t === nothing ? idle_task(sch) : t
 end
 
 # what `errormonitor` says of a task that failed: the message of an `error`, and the name of the type of another exception (the stack is not known)
@@ -131,25 +322,31 @@ end
     # (the message of an `ErrorException` is an `AbstractString`: printing it as it is a call over the types that one can be, which a program that has more candidate types than the limit does not split, and which then needs the runtime
     # in any program that has a task. The message that an error makes is a `String`: another kind of string is not shown, and the name of the type is)
     msg = err isa ErrorException ? err.msg : nothing
-    if msg isa String
-        print(STDERR, "UNHANDLED TASK ERROR: ", msg, "\n")
-    else
-        print(STDERR, "UNHANDLED TASK ERROR: ", nameof(typeof(err)), "\n")
-    end
+    # (one write: the threads that report at the same time would otherwise mix what they say, a piece each)
+    text = msg isa String ? string("UNHANDLED TASK ERROR: ", msg, "\n") : string("UNHANDLED TASK ERROR: ", nameof(typeof(err)), "\n")
+    print(STDERR, text)
     return nothing
 end
 
-function finish_task!(t::Task)
-    monitored = scheduler().monitored
+# whether `t` was in the list of the tasks that are watched, which it is no longer
+function unwatch!(list::Vector{Task}, t::Task)
+    found = false
     i = 1
-    while i <= length(monitored)
-        if monitored[i] === t
-            deleteat!(monitored, i)
-            task_state(t) === 0x02 && report_task_error(t)
+    while i <= length(list)
+        if list[i] === t
+            deleteat!(list, i)
+            found = true
         else
             i += 1
         end
     end
+    return found
+end
+
+function finish_task!(t::Task)
+    monitors = monitored_tasks()
+    watched = with_lock_word(() -> unwatch!(monitors.list, t), monitors.lock)
+    watched && task_state(t) === 0x02 && report_task_error(t)
     donenotify = t.donenotify
     if donenotify isa Base.ThreadSynchronizer
         lock(donenotify)
@@ -240,7 +437,8 @@ function context(sch::Scheduler, t::Task)::TaskContext
     c isa TaskContext && return c
     slot = new_slot!(sch)
     if getfield(t, :code) === nothing # (the main task: it runs on the stack of the thread, and its base is the thread's)
-        base = UInt(heap_command(Runtime.Heap.THREAD_BASE))
+        # (a heap that does not collect says 0: the entry of the table is free when its base is 0, and the thread's stack is not, so it is 1 then. Nothing looks at it)
+        base = max(UInt(heap_command(Runtime.Heap.THREAD_BASE)), UInt(1))
         c = TaskContext(slot, base, UInt(0), Ptr{UInt8}(0), Any[])
         unsafe_store!(slot_sp(sch, slot), UInt(0))
         unsafe_store!(slot_base(sch, slot), base)
@@ -357,14 +555,20 @@ end
 # the task that goes on: the first of the queue (the thread waits for the first timer, if there is nothing to run and a task sleeps); `nothing` if no task can go on
 function pick_next!(sch::Scheduler)
     while true
+        t = pick_ready!(sch)
+        t === nothing || return t
+        isempty(sch.timers) && return nothing
+        now = Base.time_ns()
+        deadline = sch.timers[1][1]
+        deadline > now && nap(Int64(deadline - now))
+    end
+end
+
+# the first task of the queue that can go on, or `nothing` (without waiting for a timer)
+function pick_ready!(sch::Scheduler)
+    while true
         wake_sleepers!(sch)
-        if isempty(sch.runqueue)
-            isempty(sch.timers) && return nothing
-            now = Base.time_ns()
-            deadline = sch.timers[1][1]
-            deadline > now && nap(Int64(deadline - now))
-            continue
-        end
+        isempty(sch.runqueue) && return nothing
         t = popfirst!(sch.runqueue)
         task_state(t) !== 0x00 && continue # (it has ended: it was scheduled twice)
         if !task_started(t) && getfield(t, :_isexception)
@@ -381,7 +585,7 @@ const DEADLOCK_MESSAGE = "deadlock: every task waits for something that no task 
 function switching_wait()
     sch = scheduler()
     me = current_task()
-    t = pick_next!(sch)
+    t = pick_task!(sch)
     t === nothing && error(DEADLOCK_MESSAGE)
     t === me || switch_to!(sch, me, t)
     return task_result!(me)
@@ -408,12 +612,9 @@ end
 
 # the task has ended: the thread goes on with another, and the stack of this one is freed by it (it is not given back: the pointer that is saved is of no use)
 function leave_for_good!(sch::Scheduler, t::Task)
-    next = pick_next!(sch)
+    next = pick_task!(sch)
     if next === nothing # (no task can go on: the main task, which waits for something, is told)
-        main = sch.main::Task
-        setfield!(main, :result, ErrorException(DEADLOCK_MESSAGE))
-        setfield!(main, :_isexception, true)
-        next = main
+        next = fail_deadlock!(sch.main::Task)
     end
     c = context(sch, t)
     sch.dying = c
@@ -447,11 +648,12 @@ end
 # run, in order, until it is one of them: the value that it was scheduled with is what `wait` gives (or the error, if it
 # was scheduled with one)
 function nested_wait()
+    sch = scheduler()
     me = current_task()
     skipped = 0
     while true
-        isempty(scheduler().runqueue) && error("deadlock: every task waits for something that no task gives (the tasks of a program run one at a time, each to its end)")
-        t = popfirst!(scheduler().runqueue)
+        isempty(sch.runqueue) && error("deadlock: every task waits for something that no task gives (the tasks of a program run one at a time, each to its end)")
+        t = popfirst!(sch.runqueue)
         if t === me
             result = getfield(me, :result)
             setfield!(me, :result, nothing)
@@ -473,9 +675,9 @@ function nested_wait()
             end
         else
             # a task that waits lower on the stack was woken: it goes on when the tasks above it have returned
-            push!(scheduler().runqueue, t)
+            push!(sch.runqueue, t)
             skipped += 1
-            skipped > length(scheduler().runqueue) && error("a task that waits was woken, but it is lower on the stack than the one that is running, and goes on only when this one returns: the tasks of a program run one at a time, each to its end")
+            skipped > length(sch.runqueue) && error("a task that waits was woken, but it is lower on the stack than the one that is running, and goes on only when this one returns: the tasks of a program run one at a time, each to its end")
         end
     end
 end
@@ -534,26 +736,38 @@ end
 
 # `errormonitor`: the error of a task that fails is said when it ends (or now, if it has)
 @override function Base.errormonitor(t::Task)
-    state = task_state(t)
-    if state === 0x00
-        push!(scheduler().monitored, t)
-    elseif state === 0x02
-        report_task_error(t)
+    # (Julia's makes a task to watch for the end of `t`, which takes its random state from the task that is running, and so moves the counter of that on: the numbers that follow are the same only if this does too, and there is no task to make for it)
+    program_nthreads() >= 1 && advance_rng!(current_task())
+    monitors = monitored_tasks()
+    # (the state is looked at with the lock: a task that ends meanwhile is either seen to have ended here, or finds itself in the list there)
+    state = with_lock_word(monitors.lock) do
+        state = task_state(t)
+        state === 0x00 && push!(monitors.list, t)
+        state
     end
+    state === 0x02 && report_task_error(t)
     return t
 end
 
 # (there is one thread, and a task is on it: the code of Base that sticks a task to the thread of the task that made it
 # is not reached, and is not compiled)
-@override Base.Threads.threadid(::Task) = 1
+@override Base.Threads.threadid(t::Task) = have_threads() ? task_thread(t) : 1
 @override Base.GC.in_finalizer() = false
 
 # (a spin lock may not be held across a `yield`, so it is never contended and does nothing; Base's disables the finalizers,
 # with a field of the thread that the tasks here do not have)
-@override Base.lock(::Base.Threads.SpinLock) = nothing
-@override Base.unlock(::Base.Threads.SpinLock) = nothing
-@override Base.trylock(::Base.Threads.SpinLock) = true
-@override Base.islocked(::Base.Threads.SpinLock) = false
+# (a spin lock is a lock of threads: with one it has nothing to do. With more it is what it is in Julia, a word that is 1 while it is held)
+@override function Base.lock(l::Base.Threads.SpinLock)
+    have_threads() || return nothing
+    spin_until(() -> (@atomicreplace :acquire :monotonic l.owned 0 => 1).success) # (the thread that holds it may be stopped by a collection, which waits for this one: `spin_until` looks)
+    return nothing
+end
+@override function Base.unlock(l::Base.Threads.SpinLock)
+    have_threads() && (@atomic :release l.owned = 0)
+    return nothing
+end
+@override Base.trylock(l::Base.Threads.SpinLock) = !have_threads() || (@atomicreplace :acquire :monotonic l.owned 0 => 1).success
+@override Base.islocked(l::Base.Threads.SpinLock) = have_threads() && (@atomic :monotonic l.owned) != 0
 @override Base.assert_havelock(::Base.Threads.SpinLock) = nothing
 @override Base.GC.disable_finalizers() = nothing
 @override Base.GC.enable_finalizers() = nothing

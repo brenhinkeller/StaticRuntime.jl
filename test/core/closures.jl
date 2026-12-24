@@ -71,6 +71,9 @@ cov_cmp_counting(a::Ptr{Cint}, b::Ptr{Cint})::Cint = (cov_cmp_count[] += 1; cov_
 const cov_flag = Ref(0)
 cov_set_flag(x::Cint)::Cvoid = (cov_flag[] = x; nothing)
 cov_inc(x::Cint)::Cint = x + Cint(1)
+cov_cmp_zero(a::Ptr{Cint}, b::Ptr{Cint})::Cint = Cint(0) # (a result that is always the same: see `cfunction_result`)
+cov_null(a::Ptr{Cvoid})::Ptr{Cvoid} = C_NULL
+cov_forever(a::Ptr{Cint}, b::Ptr{Cint})::Cint = (while true; cov_flag[] += 1; end; Cint(0)) # (never returns: the callback of a thread that is for ever)
 
 @testset "@cfunction" begin
     qsorted(v::Vector{Cint}, f) = (ccall(:qsort, Cvoid, (Ptr{Cint}, Csize_t, Csize_t, Ptr{Cvoid}), v, length(v), 4, f); v)
@@ -82,6 +85,9 @@ cov_inc(x::Cint)::Cint = x + Cint(1)
         "qsort of many"             => () -> (v = Cint[mod(i * 7919, 1000) for i in 1:500]; qsorted(v, @cfunction(cov_cmp_ints, Cint, (Ptr{Cint}, Ptr{Cint}))); Int(issorted(v)) + Int(v[1]) + Int(v[end])),
         "a callback that allocates" => () -> digits3(qsorted(Cint[9, 7, 8], @cfunction(cov_cmp_alloc, Cint, (Ptr{Cint}, Ptr{Cint})))),
         "a callback that counts"    => () -> (cov_cmp_count[] = 0; qsorted(Cint[5, 4, 3, 2, 1], @cfunction(cov_cmp_counting, Cint, (Ptr{Cint}, Ptr{Cint}))); Int(cov_cmp_count[] > 0)),
+        "a callback of a constant"   => () -> Int(sum(qsorted(Cint[9, 7, 8], @cfunction(cov_cmp_zero, Cint, (Ptr{Cint}, Ptr{Cint}))))),
+        "a callback of a pointer"    => () -> Int(sum(qsorted(Cint[9, 7, 8], @cfunction(cov_null, Ptr{Cvoid}, (Ptr{Cvoid},))))),
+        "a callback that never returns, and another" => () -> (qsorted(Cint[1], @cfunction(cov_forever, Cint, (Ptr{Cint}, Ptr{Cint}))); digits3(qsorted(Cint[3, 1, 2], @cfunction(cov_cmp_ints, Cint, (Ptr{Cint}, Ptr{Cint}))))),
         "two callbacks"             => () -> (a = qsorted(Cint[3, 1, 2], @cfunction(cov_cmp_ints, Cint, (Ptr{Cint}, Ptr{Cint}))); b = qsorted(Cint[1, 3, 2], @cfunction(cov_cmp_alloc, Cint, (Ptr{Cint}, Ptr{Cint}))); digits3(a) + digits3(b)),
         "bsearch"                   => () -> (v = Cint[1, 3, 5, 7]; key = Ref(Cint(5)); p = ccall(:bsearch, Ptr{Cint}, (Ref{Cint}, Ptr{Cint}, Csize_t, Csize_t, Ptr{Cvoid}), key, v, 4, 4, @cfunction(cov_cmp_ints, Cint, (Ptr{Cint}, Ptr{Cint}))); Int(p - pointer(v)) ÷ 4),
         "called from Julia"         => () -> (f = @cfunction(cov_inc, Cint, (Cint,)); Int(ccall(f, Cint, (Cint,), 41))),

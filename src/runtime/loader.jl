@@ -18,7 +18,8 @@ module Loader
 using StaticTools: StaticTools, calloc, free, fflush, fwrite, strlen, dlerror, dladdr, @symbolcall, @c_str, executable_path!, parent_directory!
 
 const RTLD_NOW = Int32(2)
-const S_HANDLES, S_SYMBOLS, S_DIRECTORY, S_LBT = 1, 2, 3, 4 # (S_LBT: whether libblastrampoline has been told what to forward to) # the handles of the libraries, the functions that were found, the folder of the program (a C string; 1 if not known)
+# the words of the state: the handles of the libraries, the functions that were found, the folder of the program (a C string; 1 if not known), whether libblastrampoline has been told what to forward to, and the lock of the loader (the fifth, which `try_lock` and `unlock_loader` name by its place)
+const S_HANDLES, S_SYMBOLS, S_DIRECTORY, S_LBT = 1, 2, 3, 4
 
 @inline table() = Base.llvmcall(("""
     @_static_libs = external hidden global i64
@@ -37,6 +38,61 @@ const S_HANDLES, S_SYMBOLS, S_DIRECTORY, S_LBT = 1, 2, 3, 4 # (S_LBT: whether li
 @inline ld(p::UInt, i::Int) = unsafe_load(Ptr{UInt}(p), i + 1)
 @inline st(p::UInt, i::Int, v::UInt) = unsafe_store!(Ptr{UInt}(p), v, i + 1)
 @inline byte(p::UInt, i::Int) = unsafe_load(Ptr{UInt8}(p), i + 1)
+
+# one thread at a time opens libraries and looks for functions (the tables are shared by the threads of the program)
+@inline try_lock() = Base.llvmcall(("""
+    define i64 @try_lock(i64 %base) alwaysinline {
+      %p = inttoptr i64 %base to ptr
+      %g = getelementptr i64, ptr %p, i64 4
+      %r = cmpxchg ptr %g, i64 0, i64 1 acquire monotonic
+      %ok = extractvalue { i64, i1 } %r, 1
+      %z = zext i1 %ok to i64
+      ret i64 %z
+    }""", "try_lock"), UInt, Tuple{UInt}, state()) != 0
+@inline unlock_loader() = Base.llvmcall(("""
+    define void @unlock_loader(i64 %base) alwaysinline {
+      %p = inttoptr i64 %base to ptr
+      %g = getelementptr i64, ptr %p, i64 4
+      store atomic i64 0, ptr %g release, align 8
+      ret void
+    }""", "unlock_loader"), Cvoid, Tuple{UInt}, state())
+@inline function lock_loader()
+    while !try_lock()
+        @symbolcall sched_yield()::Int32
+    end
+    return
+end
+
+# a word of the tables, read and written so that what was written before it is seen with it (the functions that were found are read by a thread without the lock)
+# (a word of the state: the global is named in the code, as an address that is a sum with it would be taken for a pointer to an object of Julia)
+@inline load_state_acquire(i::Int) = Base.llvmcall(("""
+    @_static_library_state = linkonce_odr hidden global [8 x i64] zeroinitializer, align 16
+    define i64 @load_state(i64 %i) alwaysinline {
+      %k = sub i64 %i, 1
+      %p = getelementptr i64, ptr @_static_library_state, i64 %k
+      %v = load atomic i64, ptr %p acquire, align 8
+      ret i64 %v
+    }""", "load_state"), UInt, Tuple{Int}, i)
+@inline store_state_release(i::Int, v::UInt) = Base.llvmcall(("""
+    @_static_library_state = linkonce_odr hidden global [8 x i64] zeroinitializer, align 16
+    define void @store_state(i64 %i, i64 %v) alwaysinline {
+      %k = sub i64 %i, 1
+      %p = getelementptr i64, ptr @_static_library_state, i64 %k
+      store atomic i64 %v, ptr %p release, align 8
+      ret void
+    }""", "store_state"), Cvoid, Tuple{Int, UInt}, i, v)
+@inline load_acquire(addr::UInt) = Base.llvmcall(("""
+    define i64 @load_acquire(i64 %a) alwaysinline {
+      %p = inttoptr i64 %a to ptr
+      %v = load atomic i64, ptr %p acquire, align 8
+      ret i64 %v
+    }""", "load_acquire"), UInt, Tuple{UInt}, addr)
+@inline store_release(addr::UInt, v::UInt) = Base.llvmcall(("""
+    define void @store_release(i64 %a, i64 %v) alwaysinline {
+      %p = inttoptr i64 %a to ptr
+      store atomic i64 %v, ptr %p release, align 8
+      ret void
+    }""", "store_release"), Cvoid, Tuple{UInt, UInt}, addr, v)
 
 @inline cstring_length(p::UInt) = strlen(Ptr{UInt8}(p))
 
@@ -224,6 +280,12 @@ end
 
 # the function number `i` (from 0) of the table, found when it is first needed
 function symbol(i::Int)
+    cache = load_state_acquire(S_SYMBOLS)
+    if cache != 0
+        f = load_acquire(UInt(cache) + UInt(8i))
+        f != 0 && return Ptr{UInt8}(f)
+    end
+    lock_loader() # (a thread that is late finds what the first has found)
     cache = sget(S_SYMBOLS)
     if cache == 0
         tbl = table()
@@ -232,21 +294,23 @@ function symbol(i::Int)
         cache = UInt(calloc(max(nsyms, 1), 8))
         (handles == 0 || cache == 0) && out_of_memory()
         sset(S_HANDLES, handles)
-        sset(S_SYMBOLS, cache)
+        store_state_release(S_SYMBOLS, cache) # (after the tables are made)
     end
     f = ld(cache, i)
-    f != 0 && return Ptr{UInt8}(f)
-    tbl = table()
-    nlibs = ld(tbl, 0) % Int
-    entry = 2 + 4nlibs + 2i
-    h = open_library(ld(tbl, entry) % Int)
-    name = ld(tbl, entry + 1)
-    f = UInt(@symbolcall dlsym(Ptr{UInt8}(h)::Ptr{UInt8}, Ptr{UInt8}(name)::Ptr{UInt8})::Ptr{Cvoid})
     if f == 0
-        what = c"has no function"
-        GC.@preserve what fail(UInt(pointer(what)), name)
+        tbl = table()
+        nlibs = ld(tbl, 0) % Int
+        entry = 2 + 4nlibs + 2i
+        h = open_library(ld(tbl, entry) % Int)
+        name = ld(tbl, entry + 1)
+        f = UInt(@symbolcall dlsym(Ptr{UInt8}(h)::Ptr{UInt8}, Ptr{UInt8}(name)::Ptr{UInt8})::Ptr{Cvoid})
+        if f == 0
+            what = c"has no function"
+            GC.@preserve what fail(UInt(pointer(what)), name)
+        end
+        store_release(UInt(cache) + UInt(8i), f)
     end
-    st(cache, i, f)
+    unlock_loader()
     return Ptr{UInt8}(f)
 end
 

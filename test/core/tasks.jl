@@ -183,9 +183,14 @@ end
 @eval task_contended_lock(argc::Int, argv::Ptr{Ptr{UInt8}}) = (yield_with_a_lock(argc); 0)
 # whether the host's programs can have tasks that have a stack of their own (`nthreads = 1`)
 const STACKS_HERE = StaticRuntime.can_switch_stacks(StaticRuntime.program_arch(), StaticRuntime.program_system())
-# whether the tasks that these tests compile have stacks of their own, by default: `STATIC_RUNTIME_NTHREADS=1` (the Core job of CI on Linux sets it, and so can you) runs all of the tests with `nthreads = 1`; the tests of tasks
+# whether the tasks that these tests compile have stacks of their own, by default: `STATIC_RUNTIME_NTHREADS=1` or more (the Core jobs of CI on Linux set it, and so can you) runs all of the tests with `nthreads = 1`; the tests of tasks
 # that have stacks are those of that run, and the ones of tasks that run to their end say `nthreads = 0`
-const STACK_TASKS = STACKS_HERE && get(ENV, "STATIC_RUNTIME_NTHREADS", "") == "1"
+const ENV_NTHREADS = something(tryparse(Int, get(ENV, "STATIC_RUNTIME_NTHREADS", "")), 0)
+const STACK_TASKS = STACKS_HERE && ENV_NTHREADS >= 1
+# the threads that a program has by default (`STATIC_RUNTIME_NTHREADS` of 2 or more is that many, where programs can start threads)
+const DEFAULT_NTHREADS = ENV_NTHREADS >= 2 && StaticRuntime.can_start_threads(StaticRuntime.program_arch(), StaticRuntime.program_system()) ? ENV_NTHREADS : STACK_TASKS ? 1 : 0
+# (what compares a program with Julia, which has one thread here: the programs that have more are not the same, and these are made with tasks that have stacks and no threads)
+const ONE_THREAD = DEFAULT_NTHREADS >= 2 ? (; nthreads = STACKS_HERE ? 1 : 0) : (;)
 
 @testset "A lock that is held by a task that waits" begin
     # (`nthreads = 0`: the tasks run to their end, so the holder is lower on the stack than the one that takes the lock, and is not resumed before it returns)
@@ -201,13 +206,38 @@ const STACK_TASKS = STACKS_HERE && get(ENV, "STATIC_RUNTIME_NTHREADS", "") == "1
 end
 
 # `nthreads`: 0 or 1; the program is told which (a constant), and a program without stacks has no code of them
+@testset "The state of a thread is thread-local only with threads" begin
+    # (the IR that the runtime links is the same as it was with no threads, unless there are two or more)
+    shim = StaticRuntime.Runtime.shim_ir
+    @test shim() == shim(0) == shim(1)
+    @test !occursin("thread_local", shim(1)) && !occursin("{{", shim(1))
+    @test count("thread_local", shim(2)) == 9 # (the exceptions and the dummy task: 8, and the number of the thread)
+    # (what else it has: the thread state is set by the first use in a thread, and the function that gives the state to the collector)
+    multi = shim(2)
+    @test occursin("define hidden ptr @static_tls_roots", multi) && occursin("%ptls.slot", multi)
+    multi = replace(multi, "thread_local " => "")
+    multi = replace(multi, r"define hidden ptr @static_tls_roots.*?\n}\n"s => "")
+    multi = replace(multi, r"  %ptls.slot = [^\n]*\n  store i64 ptrtoint \(ptr @_static_ptls to i64\), ptr %ptls.slot, align 8\n" => "")
+    multi = replace(multi, "i64 0, [61 x i64]" => "i64 ptrtoint (ptr @_static_ptls to i64), [61 x i64]")
+    @test multi == shim(0)
+    LLVM = StaticRuntime.Runtime.LLVM
+    LLVM.Context() do _
+        for n in (0, 2)
+            mod = parse(LLVM.Module, shim(n))
+            @test LLVM.verify(mod) === nothing
+        end
+    end
+end
+
 @testset "nthreads" begin
     @test StaticRuntime.program_nthreads() == 0 # (outside of a compilation)
     count_threads() = (println(StaticRuntime.program_nthreads()); 0)
     @test compiled_stdout(count_threads; nthreads = 0) == "0\n0\n"
     STACKS_HERE && @test compiled_stdout(count_threads; nthreads = 1) == "1\n0\n"
-    @test compiled_stdout(count_threads) == (STACK_TASKS ? "1\n0\n" : "0\n0\n") # (the default)
-    @test_throws ArgumentError compile_main(count_threads; nthreads = 2)
+    @test compiled_stdout(count_threads) == "$DEFAULT_NTHREADS\n0\n" # (the default)
+    # (the tasks of a program with no collector: the table of stacks is not looked at by one, and its entries still have to tell the one that is in use from one that is free)
+    STACKS_HERE && @test compiled_stdout(() -> (t1 = @async 1; t2 = @async 2; println(fetch(t1) + fetch(t2)); 0); nthreads = 1, gc = false) == "3\n0\n"
+    StaticRuntime.can_start_threads(StaticRuntime.program_arch(), StaticRuntime.program_system()) && @test compile_main(count_threads; nthreads = 2) isa String # (a collector as well: the threads are stopped for it)
     @test_throws ArgumentError compile_main(count_threads; nthreads = -1)
     @test_throws ArgumentError compile_main(count_threads; nthreads = 1, target = "wasm64-unknown-unknown")
 end
@@ -236,7 +266,21 @@ task_stack_cases() = [
     "an Event"              => () -> (e = Base.Event(); log = Int[]; t = @async (wait(e); push!(log, 2)); yield(); push!(log, 1); notify(e); wait(t); println(log); 0),
     "Threads.@spawn"        => () -> (t = Threads.@spawn sum(1:100); println(fetch(t)); 0),
     "timedwait"             => () -> (x = Ref(false); @async (sleep(0.01); x[] = true); println(timedwait(() -> x[], 1.0; pollint = 0.005), " ", timedwait(() -> false, 0.02; pollint = 0.005)); 0),
+    "a Timer that is waited for" => () -> (t = Timer(0.02); a = isopen(t); wait(t); wait(t); println(a, " ", isopen(t)); 0),
+    "a Timer that has an interval" => () -> (t = Timer(0.01; interval = 0.01); for _ in 1:3; wait(t); end; println(isopen(t)); close(t); println(isopen(t)); 0),
+    "a Timer that is closed while it is waited for" => () -> (t = Timer(30); @async (sleep(0.01); close(t)); r = try; wait(t); "set"; catch e; e isa EOFError ? "closed" : "other"; end; println(r); 0),
+    "a Timer with a function" => () -> (n = Ref(0); t = Timer(_ -> n[] += 1, 0.01; interval = 0.01); sleep(0.3); close(t); println(n[] >= 3, " ", isopen(t)); 0),
 ]
+# (what Julia says on the standard error of a timer function that fails has the stack of the error, which a program does not have: the message, and that the function is not called again, are what is the same)
+timer_function_that_fails() = (n = Ref(0); t = Timer(_ -> (n[] += 1; error("stop")), 0.01; interval = 0.01); sleep(0.1); close(t); println(n[]); 0)
+@testset "A function of a Timer that fails" begin
+    if STACK_TASKS
+        @test compiled_stdout(timer_function_that_fails) == "1\n0\n"
+        @test startswith(stderr_of(timer_function_that_fails), "Error in Timer: stop\n")
+    else
+        @test true
+    end
+end
 @testset "Tasks that have a stack" begin
     if STACK_TASKS
         check_cases(task_stack_cases())
@@ -267,10 +311,11 @@ task_rng_cases() = [
     "Threads.@threads"                  => threaded_rng,
     "tasks that are not seeded differ"  => () -> (a = fetch(@async rand(UInt64)); b = fetch(@async rand(UInt64)); println(a != b); 0),
     "a task is seeded by itself"        => () -> (t = @async (Random.seed!(2); rand(2)); println(fetch(t)); Random.seed!(2); println(rand(2)); 0),
+    "errormonitor makes a task"          => () -> (Random.seed!(4); t = @async 1; errormonitor(t); wait(t); println(rand(2)); 0),
 ]
 @testset "The random numbers of tasks" begin
     if STACK_TASKS
-        check_cases(task_rng_cases())
+        check_cases(task_rng_cases(); ONE_THREAD...)
     else
         @test true
     end
@@ -360,5 +405,5 @@ end
         "@threads"              => () -> (s = Threads.Atomic{Int}(0); threads_sum(s)),
         "OncePerThread"         => @opaque(() -> sum(once_thread()) + length(once_thread())),
         "OncePerProcess"        => @opaque(() -> sum(once_process()) + length(once_process())),
-    ], folded_ok = ("nthreads",)) # (the number of threads is the same for the whole run: a constant)
+    ]; folded_ok = ("nthreads",), ONE_THREAD...) # (the number of threads is the same for the whole run: a constant)
 end

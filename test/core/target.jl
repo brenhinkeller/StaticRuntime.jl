@@ -360,6 +360,23 @@ end
     end
 end
 
+# The loader of libraries waits for the lock of another thread with `sched_yield`, which Windows does not have: the program for Windows defines it (with `SwitchToThread`), and is not refused for it
+@testset "A program for Windows that has a library" begin
+    mktempdir() do dir
+        for triple in ("x86_64-pc-windows-msvc", "x86_64-w64-mingw32")
+            t = StaticRuntime.cross_target(triple)
+            f() = Int(ccall((:crc32, "libz"), Culong, (Culong, Ptr{UInt8}, Cuint), 0, C_NULL, 0))
+            @test try
+                StaticRuntime.compile_executable(f, (), dir, "w"; target = t, output = :llvmir)
+                true
+            catch err
+                @info "not compiled" triple err
+                false
+            end
+        end
+    end
+end
+
 # The paths of a program made on a Windows host are POSIX ones (src/overrides/paths.jl): the functions are Base's own for the other systems, so on the hosts that have those they are the same as Base's.
 @testset "Paths of a program for any host" begin
     SR = StaticRuntime

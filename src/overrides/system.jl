@@ -19,9 +19,11 @@ function nap(ns::Int64)
     end
     request = Ref((whole_s, nanos))
     left = Ref((Int64(0), Int64(0)))
+    have_threads() && safe_enter() # (asleep: a collection does not wait for this thread)
     while ccall(:nanosleep, Cint, (Ref{NTuple{2, Int64}}, Ref{NTuple{2, Int64}}), request, left) != 0
         request[] = left[]
     end
+    have_threads() && safe_exit()
     return nothing
 end
 
@@ -44,9 +46,9 @@ end
 # (Base's `lock` is not used: it is made of the atomics and the scheduling of many threads.)
 @override function Base.trylock(l::ReentrantLock)
     task = current_task()
-    holder = @atomic :monotonic l.locked_by
+    # (taken by one of the threads: the swap says which. Only the task that holds it changes the count)
+    holder = (@atomicreplace :acquire :monotonic l.locked_by nothing => task).old
     if holder === nothing
-        @atomic :monotonic l.locked_by = task
         l.reentrancy_cnt = 0x00000001
     elseif holder === task
         l.reentrancy_cnt += 0x00000001
@@ -61,15 +63,16 @@ end
     have_stacks() || error("deadlock: a lock is held by a task that can't go on before the one that takes it returns (the tasks of a program run one at a time, each to its end)")
     # (a task that waits for the lock is woken by the one that unlocks it, and tries again: another may have taken it first)
     c = l.cond_wait
-    while !trylock(l)
+    while true
         lock(c)
         try
+            # (looked at again with the lock of the condition held: the task that unlocks takes it to wake the ones that wait, so it is either seen to be free here, or the wake comes after this task is in the queue)
+            trylock(l) && return nothing
             wait(c)
         finally
             unlock(c)
         end
     end
-    return nothing
 end
 
 @override function Base.unlock(l::ReentrantLock)
@@ -77,9 +80,10 @@ end
         error(l.reentrancy_cnt == 0x00000000 ? "unlock count must match lock count" : "unlock from wrong thread")
     l.reentrancy_cnt -= 0x00000001
     if l.reentrancy_cnt == 0x00000000
-        @atomic :monotonic l.locked_by = nothing
+        @atomic :release l.locked_by = nothing
         c = l.cond_wait
-        if !isempty(c.waitq) # (a task that waits for the lock goes on)
+        # (with threads the queue is looked at with the lock of the condition held: see `lock`)
+        if have_threads() || !isempty(c.waitq) # (a task that waits for the lock goes on)
             lock(c)
             try
                 notify(c, nothing, false, false)
@@ -116,9 +120,9 @@ end
 
 @override Base.time() = StaticTools.realtime_ns() / 1e9
 
-# There is one thread
-@override Base.Threads.nthreads() = 1
-@override Base.Threads.maxthreadid() = 1 # (`OncePerThread`, and a package's per-thread scratch with it, asks)
+# There are `program_nthreads()` threads (one, if that is less)
+@override Base.Threads.nthreads() = max(program_nthreads(), 1)
+@override Base.Threads.maxthreadid() = max(program_nthreads(), 1) # (`OncePerThread`, and a package's per-thread scratch with it, asks)
 
 # A program has no backtraces (they are made of the frames of the stack of Julia, and of its tables of the code): the ones that are asked for are empty, as the
 # backtrace of an uncaught exception is (see `docs/src/limits.md`), so that `catch_backtrace()` and `stacktrace()` of a program that logs them compile
@@ -176,8 +180,9 @@ struct AtExit end
 mutable struct AtExitState
     const hooks::Vector{Any}
     installed::Bool # (the function of the C library that runs them is registered)
+    const lock::Memory{UInt} # (of the list, with threads)
 end
-AtExitState() = AtExitState(Any[], false)
+AtExitState() = AtExitState(Any[], false, lock_words())
 atexit_state() = per_program(AtExitState)
 
 
@@ -199,13 +204,21 @@ end
     return nothing
 end
 
+function add_atexit_hook!(f)
+    state = atexit_state()
+    with_lock_word(state.lock) do
+        push!(state.hooks, f)
+        install_atexit_runner()
+    end
+    return nothing
+end
+
 @generated function static_atexit(f::F) where {F}
     parent = parentmodule(F)
     standard = parent in (Base, Core) || nameof(parent) in (:LibSuiteSparse, :SparseArrays, :CHOLMOD, :UMFPACK, :SPQR)
     return standard ? :(nothing) : quote
         note_callback(AtExit, f)
-        push!(atexit_state().hooks, f)
-        install_atexit_runner()
+        add_atexit_hook!(f)
         return nothing
     end
 end

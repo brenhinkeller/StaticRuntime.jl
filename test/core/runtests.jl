@@ -59,6 +59,7 @@ run_group("Symbols") do; @testset verbose=true "Symbols" include_timed("symbols.
 run_group("Containers") do; @testset verbose=true "Containers" include_timed("containers.jl"); end
 run_group("Tuples") do; @testset verbose=true "Tuples" include_timed("tuples.jl"); end
 run_group("Tasks") do; @testset verbose=true "Tasks" include_timed("tasks.jl"); end
+run_group("Threads") do; @testset verbose=true "Threads" include_timed("threads.jl"); end
 run_group("Processes") do; @testset verbose=true "Processes" include_timed("process.jl"); end
 run_group("Filesystem") do; @testset verbose=true "Filesystem" include_timed("files.jl"); end
 

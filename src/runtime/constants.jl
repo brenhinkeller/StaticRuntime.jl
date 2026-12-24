@@ -523,7 +523,7 @@ function embed_constants_with_tags!(e::ObjectEmbedder; known_objects::AbstractVe
     MAX_KNOWN_EXTENT = isempty(known) ? 0 : maximum(last, known) # (no object that starts farther back than the longest one is long has the address in it)
     for (addr, ops) in consts
         replacement = nothing
-        candidates = find_objects(addr)
+        candidates = find_objects(addr; fallback = true)
         # (the objects that it is in: found in the list in order of address, which is long for a program of many constants)
         k = searchsortedlast(known_bases, addr)
         while k >= 1 && addr - known_bases[k] < MAX_KNOWN_EXTENT
@@ -532,10 +532,12 @@ function embed_constants_with_tags!(e::ObjectEmbedder; known_objects::AbstractVe
             k -= 1
         end
         for (base, delta) in candidates
+            final = false # (the object at the address itself was refused, and is one: what contains it is not looked for, see `EmbedFailure`)
             # embedding may fail halfway, leaving globals behind that nothing refers to
             replacement = try
                 embed_ref!(e, base, delta)
             catch err
+                final = base == addr && !(err isa EmbedFailure && err.junk)
                 if err isa EmbedFailure
                     isempty(err.reason) || @debug "Cannot embed an object" reason = err.reason
                     # (`STATIC_RUNTIME_TRACE=embed`: the whole path, from what can not be copied to the object that was
@@ -553,6 +555,7 @@ function embed_constants_with_tags!(e::ObjectEmbedder; known_objects::AbstractVe
                 note_root!(e, base, ops)
                 break
             end
+            final && break
         end
         replacement === nothing && continue
         @debug "Embedded the object of an address constant" address = string(addr, base = 16) objects = [(string(b, base = 16), d, object_type(b)) for (b, d) in find_objects(addr)]

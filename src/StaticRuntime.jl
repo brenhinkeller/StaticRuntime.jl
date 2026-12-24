@@ -49,6 +49,8 @@ include("overrides/process.jl")    # Starting other programs: run, success, read
 include("overrides/logging.jl")    # @warn, @info and @error, to the standard error
 include("overrides/gc.jl")         # The garbage collector, from the program, and finalizers
 include("overrides/tasks.jl")      # Tasks that run to completion: @async, Channel, wait, fetch
+include("overrides/threads.jl")    # OS threads: `start_thread`, `threadid`
+include("overrides/timers.jl")     # `Timer`: a task that sleeps until the time, and wakes those that wait
 
 # Inference: what the compiler does with what Julia's inference leaves to the runtime. The state of a compilation, and
 # the interpreter, come first: the others extend them.
@@ -122,10 +124,11 @@ end
 # what `gc` can be: `true` (the collector is always in the program), `false` (never), `:auto` (it is if the program
 # needs it), or a number of allocations (the collector is always in, and runs that often)
 # `nthreads`: how the tasks of the program run. 0: each runs to its end, on the stack of the one that waits (the default: no stacks, no table for the collector, the smallest programs). 1: each has a stack of its own and
-# switches with the others on one thread (where the program can switch stacks: see `can_switch_stacks`). More threads are not made yet.
+# switches with the others on one thread (where the program can switch stacks: see `can_switch_stacks`). 2 or more: there are that many threads, where the program can start them (see `can_start_threads`; a program, not a library), the collector
+# stops them for a collection, and each has a scheduler of its own (see `Schedulers` in overrides/tasks.jl).
 function check_nthreads(nthreads, target::Target)
-    (nthreads isa Integer && nthreads >= 0) || throw(ArgumentError("`nthreads` is 0 or 1, not `$(repr(nthreads))`"))
-    nthreads <= 1 || throw(ArgumentError("`nthreads` is 0 (each task runs to its end, on one stack) or 1 (each task has a stack of its own, on one thread): programs with more threads are not made yet"))
+    (nthreads isa Integer && nthreads >= 0) || throw(ArgumentError("`nthreads` is a number of threads (0 or 1: how the tasks run on one thread), not `$(repr(nthreads))`"))
+    nthreads <= 1 || can_start_threads(target.arch, system_of(target)) || throw(ArgumentError("`nthreads = $nthreads` (threads) is not made for `$(target.triple)` (AArch64 and x86-64 on macOS and Linux, except cosmopolitan): use `nthreads = 1`"))
     nthreads == 0 || can_switch_stacks(target.arch, system_of(target)) || throw(ArgumentError("`nthreads = 1` (tasks that have a stack of their own) is not made for `$(target.triple)` (AArch64 and x86-64, except Windows): use `nthreads = 0`"))
     return Int(nthreads)
 end
@@ -135,8 +138,10 @@ end
 function resolve_nthreads(nthreads::Nothing, target::Target)
     setting = get(ENV, "STATIC_RUNTIME_NTHREADS", "")
     wanted = isempty(setting) ? 0 : tryparse(Int, setting)
-    wanted in (0, 1) || throw(ArgumentError("`STATIC_RUNTIME_NTHREADS` is `0` or `1`, not `$(repr(setting))`"))
-    return wanted == 1 && can_switch_stacks(target.arch, system_of(target)) ? 1 : 0
+    (wanted isa Int && wanted >= 0) || throw(ArgumentError("`STATIC_RUNTIME_NTHREADS` is the number of threads (`0`, `1`, or more), not `$(repr(setting))`"))
+    # (as many as the target can have: threads where it can start them, else tasks that have stacks, else none)
+    wanted >= 2 && can_start_threads(target.arch, system_of(target)) && return Int(wanted)
+    return wanted >= 1 && can_switch_stacks(target.arch, system_of(target)) ? 1 : 0
 end
 resolve_nthreads(nthreads, target::Target) = check_nthreads(nthreads, target)
 
@@ -262,7 +267,13 @@ function check_options(name::Symbol, foreign::Bool, target, libraries, gc, produ
     # (the libraries that are not replaced are bundled, where there are some for the program to load)
     replace_libs && (libraries = can_load_libraries(made_for) ? :bundle : :system)
     check_gc(gc)
+    explicit = nthreads !== nothing
     nthreads = resolve_nthreads(nthreads, made_for)
+    # (the threads that call a library are the host's: the collector does not know when they end, so a library has tasks on the thread that calls it, and no more)
+    if name === :compile_shlib && nthreads >= 2
+        explicit && throw(ArgumentError("`nthreads = $nthreads` is for programs: the threads that call a library are not the library's, so it has `nthreads = 1` (tasks on the thread that calls it) at most"))
+        nthreads = 1
+    end
     return (; target, made_for, libraries, replace_libs, nthreads)
 end
 
@@ -421,7 +432,7 @@ The argument `types` may be specified as a tuple of types, or as the equivalent 
   in Julia for those that have them (and `:system` or `:bundle` for the rest), the default for the targets that can't load a library (WebAssembly, another system or architecture than the host's), or `:error`, which allows none and fails with a [`LibraryCallError`](@ref) (see [Libraries: `BigInt`, `BigFloat`, `Regex`, JLLs and libraries of your own](@ref)).
 * `regexes` is a collection of the patterns (strings, `Regex`es or `(pattern, options)`) of the `Regex`es that the program makes when it runs, for `libraries = :replace`, which makes a program for each pattern when it compiles: the ones that are constants of the program need no mention (see [Regex without PCRE2](@ref)). It is for this compilation, and for no other.
 * `gc` says whether the program has a garbage collector: `:auto` (the default, where the collector is available) has one only if the program needs it, `true` always, `false` never, and a number (`gc = 100`) is `true` that also collects every that many allocations, for finding bugs in the collector (see [Memory and the garbage collector](@ref)).
-* `nthreads` says how the tasks of the program run: `0` (the default; the environment variable `STATIC_RUNTIME_NTHREADS` is for running all the tests with another) each task runs to its end, on the stack of the one that waits, with no stacks and the smallest programs; `1`, each task has a stack of its own and the scheduler is that of Julia on one thread (AArch64 and x86-64 programs, not for Windows). More threads are not made yet (see [Tasks](@ref)).
+* `nthreads` says how the tasks of the program run: `0` (the default; the environment variable `STATIC_RUNTIME_NTHREADS` is for running all the tests with another) each task runs to its end, on the stack of the one that waits, with no stacks and the smallest programs; `1`, each task has a stack of its own and the scheduler is that of Julia on one thread (AArch64 and x86-64 programs, not for Windows). `2` or more is experimental: that many OS threads (macOS and Linux, not cosmopolitan; for programs, not libraries), with the collector stopping them, each with a scheduler of its own: `Threads.@spawn`, `Threads.@threads`, locks and channels run on them (see [Tasks](@ref)).
 * `cpu` is the CPU that the program is made for: `:auto` (the default) is the host's own for a program for the host, and the generic one of the architecture for any other target and for `output = :object` and `:llvmir`; `:native` is the host's CPU for those too, `:generic` the generic CPU, and a name (`"skylake"`) that CPU (see [The CPU that a program is made for](@ref)). It is not for a target that was made already (`cross_target(triple; cpu = ...)`).
 * `optimize = true` optimizes the program once more after it is linked, which can make recursion and allocation faster, and for WebAssembly has `wasm-opt` of [Binaryen](https://github.com/WebAssembly/binaryen) optimize the module too (see [WebAssembly](@ref)). `optimize = :llvm` is the first only, and `optimize = :wasm` the second only (it does not change the order of the sums of a reduction, as the first can). And `small = true` makes a smaller file, by leaving out what the program does not look at (see [Binary size](@ref)).
 * `merge_functions` (`true` by default; `false` leaves them) merges the functions that are the same code before the runtime is linked (LLVM's `MergeFunctions`): the specializations of one method for types that are laid out alike (`print` of each kind of number) become one. A program that prints and shows many types is up to a fifth smaller; one that does not is as it was.

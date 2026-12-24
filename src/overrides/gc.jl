@@ -67,6 +67,14 @@ end
 FinalizerNever() = FinalizerNever(false)
 finalizer_never() = per_program(FinalizerNever)
 
+# the lock of the lists of the finalizers, with threads (a word: 0 when it is free)
+struct FinalizerLock
+    word::Memory{UInt}
+end
+FinalizerLock() = FinalizerLock(lock_words())
+finalizer_lock() = per_program(FinalizerLock)
+@inline with_finalizer_lock(f::F) where {F} = with_lock_word(f, finalizer_lock().word)
+
 @generated function finalizer_site_id(::Type{F}, ::Type{T}) where {F, T}
     # (a number that is made of the types of the site, and not of how many sites there were before: the program is the
     # same whatever was compiled before it)
@@ -85,24 +93,32 @@ finalizer_registry(::Type{F}, ::Type{T}) where {F, T} = per_program(Vector{Tuple
 end
 
 
-# run the finalizer that the site has for the object at `addr`
-@noinline function run_finalizer(::Val{ID}, ::Type{F}, ::Type{T}, addr::UInt) where {ID, F, T}
-    finalizer_marker(Val(ID))
-    registry = finalizer_registry(F, T)
+# the finalizer of the registry for the object at `addr`, taken out of it (`Some(f)`, or `nothing`)
+function take_finalizer!(registry, addr::UInt)
     i = 1
     while i <= length(registry)
         if ~registry[i][1] == addr
             f = registry[i][2]
             registry[i] = registry[end]
             pop!(registry)
-            o = unsafe_pointer_to_objref(Ptr{Cvoid}(addr))::T
-            try
-                f(o)
-            catch
-            end
-            return nothing
+            return Some(f)
         end
         i += 1
+    end
+    return nothing
+end
+
+# run the finalizer that the site has for the object at `addr`
+@noinline function run_finalizer(::Val{ID}, ::Type{F}, ::Type{T}, addr::UInt) where {ID, F, T}
+    finalizer_marker(Val(ID))
+    registry = finalizer_registry(F, T)
+    # (the entry is taken out with the lock; the finalizer is called without it, as it may register finalizers)
+    found = with_finalizer_lock(() -> take_finalizer!(registry, addr))
+    found === nothing && return nothing
+    o = unsafe_pointer_to_objref(Ptr{Cvoid}(addr))::T
+    try
+        something(found)(o)
+    catch
     end
     return nothing
 end
@@ -110,11 +126,16 @@ end
 @noinline function finalizer_site(f::F, o::T) where {F, T}
     id = finalizer_site_id(F, T)
     addr = UInt(pointer_from_objref(o))
-    # (a collection that runs while the registry grows would run the finalizers that are ready, which take theirs out of
-    # it: with the collections off, the registry is not changed by anything else while it is)
-    was_on = heap_command(Runtime.Heap.DISABLE, 0) != 0
-    push!(finalizer_registry(F, T), (~addr, f))
-    was_on && heap_command(Runtime.Heap.ENABLE, 0)
+    # (a collection that runs while the registry grows would run the finalizers that are ready, which take theirs out of it, and with threads
+    # take the lock that this thread has: the finalizers of this thread wait until it is done, and are run then)
+    heap_command(Runtime.Heap.FINALIZER_HOLD, 0)
+    try
+        with_finalizer_lock() do
+            push!(finalizer_registry(F, T), (~addr, f))
+        end
+    finally
+        heap_command(Runtime.Heap.FINALIZER_RELEASE, 0)
+    end
     heap_command(Runtime.Heap.FINALIZER_SITE, id)
     heap_command(Runtime.Heap.FINALIZER_OBJECT, Int(addr))
     finalizer_never().value && run_finalizer(Val(id), F, T, UInt(0)) # (not taken: it keeps `run_finalizer` for this site in the program)

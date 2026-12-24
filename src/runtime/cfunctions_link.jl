@@ -58,7 +58,10 @@ function cfunction_root_function(mod::LLVM.Module, thunk::LLVM.Function, roots::
             for fn in values(fns)
                 startswith(LLVM.name(fn), prefix) && !LLVM.isdeclaration(fn) || continue
                 t = LLVM.function_type(fn)
-                (string.(LLVM.parameters(t)), string(LLVM.return_type(t))) == wanted && return fn
+                parameters = string.(LLVM.parameters(t))
+                # (a root that never returns has lost its result, as it was not used: it is called as the wrapper is, and what it would return is not reached)
+                (parameters, string(LLVM.return_type(t))) == wanted && return fn
+                parameters == wanted[1] && LLVM.return_type(t) == LLVM.VoidType() && return fn
             end
         end
     end
@@ -93,6 +96,8 @@ function replace_with_call!(old::LLVM.Function, target::LLVM.Function)
         end
         if LLVM.return_type(t) == LLVM.VoidType()
             LLVM.ret!(builder)
+        elseif LLVM.return_type(LLVM.function_type(target)) == LLVM.VoidType() # (a root that never returns)
+            LLVM.unreachable!(builder)
         else
             LLVM.ret!(builder, call)
         end

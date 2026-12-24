@@ -449,6 +449,24 @@ end
 
 # With `nthreads = 1` the loop runs in a task, as in Julia (so it has the random numbers that a task made there has: see `split_rng!`); with `nthreads = 0` there are no stacks for a task, and it runs on the caller's
 @override function Base.Threads.threading_run(fun, static)
+    if have_threads()
+        # (with threads: a task for each, `fun(i)` being the share of the thread `i`. With `:static` the task is on the thread `i`, and with the others it is put on the threads in turn)
+        n = Threads.threadpoolsize()
+        tasks = Vector{Task}(undef, n)
+        for i in 1:n
+            t = Task(() -> fun(i))
+            setfield!(t, :sticky, static)
+            static && setfield!(t, :priority, UInt16(i))
+            tasks[i] = t
+            schedule(t)
+        end
+        for i in 1:n
+            Base._wait(tasks[i])
+        end
+        failed = filter!(istaskfailed, tasks)
+        isempty(failed) || throw(CompositeException(Any[TaskFailedException(t) for t in failed]))
+        return nothing
+    end
     if program_nthreads() >= 1
         t = Task(() -> fun(1))
         schedule(t)
@@ -460,4 +478,4 @@ end
     return nothing
 end
 
-@override Base.Threads.threadpoolsize(pool::Symbol = :default) = 1
+@override Base.Threads.threadpoolsize(pool::Symbol = :default) = max(program_nthreads(), 1)

@@ -58,6 +58,7 @@ mutable struct ObjectEmbedder
     well_known::Dict{UInt, Pair{String, Any}} # which of the well-known objects is at an address (found when the first is asked for: see `well_known_at`)
     svecs::Dict{Int, Core.SimpleVector} # the lists of the types that stand for the `types` of a type, by their length (kept for as long as the program is linked, so that their addresses are not reused: see `sized_svec`)
     objects::Union{Nothing, ObjectTrace} # what `STATIC_RUNTIME_TRACE=objects` keeps of the objects that are copied (`nothing`: not asked for)
+    junk::Set{UInt} # the objects that failed because they are not objects (see `EmbedFailure`)
 end
 
 # (the plans are not made if nothing uses them: see `egal_layout!`)
@@ -66,14 +67,19 @@ calls_genericmemory_copyto(mod::LLVM.Module) = any(g -> startswith(LLVM.name(g),
 
 ObjectEmbedder(mod::LLVM.Module, globals) =
     ObjectEmbedder(mod, globals, haskey(LLVM.functions(mod), "jl_egal__unboxed") || calls_genericmemory_copyto(mod), Dict{UInt, String}(), Tuple{Any, Symbol}[],
-                   Dict{UInt, Pair{String, Any}}(), Dict{Int, Core.SimpleVector}(), get(ENV, "STATIC_RUNTIME_TRACE", "") == "objects" ? ObjectTrace() : nothing)
+                   Dict{UInt, Pair{String, Any}}(), Dict{Int, Core.SimpleVector}(), get(ENV, "STATIC_RUNTIME_TRACE", "") == "objects" ? ObjectTrace() : nothing, Set{UInt}())
 
-# an object we can't reproduce, and why
+# an object we can't reproduce, and why. `junk` says that it is not an object at all (what was taken for one is a number, or the
+# end of another object: its contents are not valid), as opposed to an object that is not copied, on purpose (a `Module`, a table that
+# is hashed by address): only after the first can what contains the address be tried, as the address is then not that of an object
 struct EmbedFailure <: Exception
     reason::String
+    junk::Bool
 end
 
+EmbedFailure(reason::String) = EmbedFailure(reason, false)
 EmbedFailure() = EmbedFailure("")
+not_an_object(reason::String) = EmbedFailure(reason, true)
 
 # Globals of the Julia runtime that hold a pointer to a well-known object (compiled code loads
 # the pointer from the global). We make each point to a copy of the object in the binary.
@@ -152,7 +158,7 @@ i64(x) = LLVM.ConstantInt(Int64(x))
 function embed_global!(e::ObjectEmbedder, addr::UInt)
     if haskey(e.globals, addr)
         g = e.globals[addr]
-        g === nothing && throw(EmbedFailure(string("an object that failed, or that it refers to: ", get(e.failures, addr, "(in progress)"))))
+        g === nothing && throw(EmbedFailure(string("an object that failed, or that it refers to: ", get(e.failures, addr, "(in progress)")), addr in e.junk))
         return g
     end
     wk = well_known_at(e, addr)
@@ -166,10 +172,11 @@ function embed_global!(e::ObjectEmbedder, addr::UInt)
         return embed_new_global!(e, addr)
     catch err
         err isa EmbedFailure && !haskey(e.failures, addr) && (e.failures[addr] = first(replace(err.reason, '\n' => ' '), 300))
+        err isa EmbedFailure && err.junk && push!(e.junk, addr)
         if err isa EmbedFailure && !isempty(err.reason)
             # (the path, from the object that can't be reproduced to the one we wanted)
             path = count("\n  <- ", err.reason) < 12 ? string(err.reason, "\n  <- ", object_type(addr), " at ", string(addr, base = 16)) : err.reason
-            err = EmbedFailure(path)
+            err = EmbedFailure(path, err.junk)
             e.globals[addr] = nothing
             throw(err)
         end
@@ -194,7 +201,7 @@ end
 
 function build_global!(e::ObjectEmbedder, addr::UInt)
     T = object_type(addr)
-    T === nothing && throw(EmbedFailure("not an object, at $(string(addr, base = 16)): tag word $(repr(safe_load(addr - 8)))"))
+    T === nothing && throw(not_an_object("not an object, at $(string(addr, base = 16)): tag word $(repr(safe_load(addr - 8)))"))
     reason = something(address_hashed_reason(T, addr), runtime_binding_reason(T, addr), Some(nothing))
     reason === nothing || throw(EmbedFailure(reason))
     # `values` needs the global, since objects may refer to themselves or to each other
@@ -253,7 +260,7 @@ function object_pieces(e::ObjectEmbedder, T::DataType, addr::UInt)
         # { length, elements... }
         check_readable(addr, 8)
         n = unsafe_load(Ptr{Int}(addr))
-        (0 <= n <= 100_000) || throw(EmbedFailure("implausible length of a svec"))
+        (0 <= n <= 100_000) || throw(not_an_object("implausible length of a svec"))
         check_readable(addr, 8 + 8n)
         refs = [unsafe_load(Ptr{UInt}(addr + 8 + 8(i - 1))) for i in 1:n]
         types = LLVM.LLVMType[LLVM.Int64Type(), (LLVM.PointerType() for _ in 1:n)...]
@@ -461,7 +468,7 @@ function struct_pieces(e::ObjectEmbedder, T::DataType, addr::UInt; n::Int=1)
             elseif cut === :sizedsvec
                 types_addr = unsafe_load(Ptr{UInt}(base + off))
                 n = types_addr == 0 ? 0 : (check_readable(types_addr, 8); Int(unsafe_load(Ptr{Int}(types_addr))))
-                (0 <= n <= 100_000 && types_addr % 8 == 0) || throw(EmbedFailure("a type whose fields are not a svec (not a type?), at $(string(addr, base = 16))"))
+                (0 <= n <= 100_000 && types_addr % 8 == 0) || throw(not_an_object("a type whose fields are not a svec (not a type?), at $(string(addr, base = 16))"))
                 add!(LLVM.PointerType(), g -> embed_ref!(e, sized_svec(e, n)))
                 pos = off + sizeof(Ptr)
             elseif T <: Core.GenericMemoryRef && i == 1

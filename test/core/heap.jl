@@ -5,13 +5,13 @@ const Heap = StaticRuntime.Runtime.Heap
 
 @testset "Heap: allocator that never frees" begin
     sizes = [0, 1, 8, 15, 16, 17, 100, 1000, 70_000, 300_000, 2_000_000, 24, 24, 24]
-    before = Heap.sget(Heap.S_BYTES)
+    before = Heap.sget(:nogc_bytes)
     ptrs = [Heap.alloc_nogc(sz, Heap.NORMAL) for sz in sizes]
     # 16-byte aligned (as objects are), with room for the header of 16 bytes, and distinct
     @test all(p -> UInt(p) % 16 == 0, ptrs)
     @test length(unique(ptrs)) == length(ptrs)
     # the bytes that were handed out: the header, and the size rounded up to 16
-    @test Heap.sget(Heap.S_BYTES) - before == sum(sz -> (sz + 31) & ~15, sizes)
+    @test Heap.sget(:nogc_bytes) - before == sum(sz -> (sz + 31) & ~15, sizes)
     # zero, and not overlapping: each is written to the end, and read back after all were
     @test all(((p, sz),) -> sz == 0 || all(i -> unsafe_load(p, i) == 0x00, 1:sz), zip(ptrs, sizes))
     for (k, (p, sz)) in enumerate(zip(ptrs, sizes))
@@ -19,9 +19,9 @@ const Heap = StaticRuntime.Runtime.Heap
     end
     @test all(k -> sizes[k] == 0 || all(i -> unsafe_load(ptrs[k], i) == UInt8(k), 1:sizes[k]), eachindex(sizes))
     # an object that doesn't fit in the chunk starts the next one
-    chunks = Heap.sget(Heap.S_CHUNKS)
+    chunks = Heap.sget(:nogc_chunks)
     Heap.alloc_nogc(Heap.CHUNK_SIZE, Heap.NORMAL)
-    @test Heap.sget(Heap.S_CHUNKS) == chunks + 1
+    @test Heap.sget(:nogc_chunks) == chunks + 1
 end
 
 # The collector, with the roots that a test chooses (and not the stack, which the host's Julia has its own references on): graphs of
@@ -68,7 +68,7 @@ end
         for (k, r) in enumerate(roots)
             unsafe_store!(xr, nodes[r].ptr + (rand(rng) < 0.3 ? 8 * rand(rng, 0:max(nodes[r].size ÷ 8 - 1, 0)) : 0), k)
         end
-        Heap.sset(Heap.S_XROOTS, UInt(xr)); Heap.sset(Heap.S_XROOTS_N, UInt(nroots))
+        Heap.sset(:xroots, UInt(xr)); Heap.sset(:xroots_n, UInt(nroots))
         seen = falses(n)
         stack = unique(roots)
         foreach(r -> seen[r] = true, stack)
@@ -79,7 +79,7 @@ end
         end
         expected = sum(cell_bytes(nodes[i].size) for i in 1:n if seen[i])
         Heap.collect_now(0)
-        live = Heap.sget(Heap.S_LIVE)
+        live = Heap.sget(:live)
         # the memory that was freed is used by what is allocated now, and what is alive has to be as it was
         for _ in 1:1000
             p = UInt(Heap.alloc(rand(rng, 16:600), rand(rng) < 0.5 ? Heap.ATOMIC : Heap.NORMAL))
@@ -87,8 +87,8 @@ end
         end
         lost = count(i -> seen[i] && unsafe_load(Ptr{UInt}(nodes[i].ptr), 1) != (0xC0DE000000000000 | nodes[i].id), 1:n)
         Libc.free(xr)
-        Heap.sset(Heap.S_XROOTS, UInt(0))
-        Heap.sset(Heap.S_XROOTS_N, UInt(0))
+        Heap.sset(:xroots, UInt(0))
+        Heap.sset(:xroots_n, UInt(0))
         return live, expected, lost, count(seen)
     end
     rng = MersenneTwister(2024)
@@ -102,48 +102,48 @@ end
     @testset "what keeps an object" begin
         Heap.configure(typemax(UInt) >> 1, 0)
         Heap.collect_now(0) # (what is there is not alive: the roots are chosen)
-        base = Heap.sget(Heap.S_LIVE)
+        base = Heap.sget(:live)
         keep(words) = (xr = Ptr{UInt}(Libc.calloc(length(words), 8)); foreach(((i, w),) -> unsafe_store!(xr, w, i), enumerate(words));
-                       Heap.sset(Heap.S_XROOTS, UInt(xr)); Heap.sset(Heap.S_XROOTS_N, UInt(length(words))); xr)
-        release(xr) = (Heap.sset(Heap.S_XROOTS, UInt(0)); Heap.sset(Heap.S_XROOTS_N, UInt(0)); Libc.free(xr))
+                       Heap.sset(:xroots, UInt(xr)); Heap.sset(:xroots_n, UInt(length(words))); xr)
+        release(xr) = (Heap.sset(:xroots, UInt(0)); Heap.sset(:xroots_n, UInt(0)); Libc.free(xr))
         a = UInt(Heap.alloc(200, Heap.NORMAL)); b = UInt(Heap.alloc(200, Heap.ATOMIC)); c = UInt(Heap.alloc(100_000, Heap.NORMAL))
         # the address of an object, or of the inside of it, keeps it
         xr = keep([a + 8, b + 100, c + 50_000])
         Heap.collect_now(0)
-        @test Heap.sget(Heap.S_LIVE) == cell_bytes(200) * 2 + cell_bytes(100_000)
+        @test Heap.sget(:live) == cell_bytes(200) * 2 + cell_bytes(100_000)
         release(xr)
         # an address just after the end of an object does (a loop over an array that has gone past its end)
         xr = keep([a + 200])
         Heap.collect_now(0)
-        @test Heap.sget(Heap.S_LIVE) >= cell_bytes(200)
+        @test Heap.sget(:live) >= cell_bytes(200)
         release(xr)
         # a number that is not an address of the heap does not
         xr = keep([UInt(12345), UInt(0xdeadbeef), UInt(1) << 62, ~UInt(0)])
         Heap.collect_now(0)
-        @test Heap.sget(Heap.S_LIVE) == 0
+        @test Heap.sget(:live) == 0
         release(xr)
         # an object that refers to another keeps it, if it can refer to others, and does not if it can't
         t = UInt(Heap.alloc(64, Heap.NORMAL))
         m = UInt(Heap.alloc(64, Heap.ATOMIC)); unsafe_store!(Ptr{UInt}(m), t, 2) # (an atomic object that holds the address of `t`)
         xr = keep([m])
         Heap.collect_now(0)
-        @test Heap.sget(Heap.S_LIVE) == cell_bytes(64)      # only the atomic one
+        @test Heap.sget(:live) == cell_bytes(64)      # only the atomic one
         release(xr)
         # (n1 and t were freed by that: new ones)
         t = UInt(Heap.alloc(64, Heap.NORMAL)); n1 = UInt(Heap.alloc(64, Heap.NORMAL)); unsafe_store!(Ptr{UInt}(n1), t, 2)
         xr = keep([n1])
         Heap.collect_now(0)
-        @test Heap.sget(Heap.S_LIVE) == 2 * cell_bytes(64)  # n1 and t
+        @test Heap.sget(:live) == 2 * cell_bytes(64)  # n1 and t
         release(xr)
         # what is freed is used again, and what is large is returned to the system
         Heap.collect_now(0)
-        @test Heap.sget(Heap.S_LIVE) == 0
-        big_before = Heap.sget(Heap.S_BYTES)
+        @test Heap.sget(:live) == 0
+        big_before = Heap.sget(:bytes)
         for _ in 1:20
             Heap.alloc(1_000_000, Heap.ATOMIC)
         end
         Heap.collect_now(0)
-        @test Heap.sget(Heap.S_BYTES) < big_before + 1_000_000  # the 20 are freed
+        @test Heap.sget(:bytes) < big_before + 1_000_000  # the 20 are freed
     end
 end
 

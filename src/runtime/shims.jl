@@ -33,8 +33,8 @@ define linkonce_odr void @static_errputs(ptr %msg) {
 @static_jl_nothing = external hidden global i8
 ; (the field of the task that has its thread state, `ptls`, 16 bytes after the pointer that `julia.get_pgcstack` gives, is a zeroed dummy of its own: code that was not inlined with the shims, as that of a derivative
 ; that Enzyme makes is, polls with `julia.safepoint` by reading `ptls->safepoint`, and a null `ptls` would be a crash. The shim for the poll does nothing with what it reads)
-@_static_ptls = internal global [64 x i64] zeroinitializer, align 16
-@_static_task = internal global { [49 x i64], ptr, [16 x i64], i64, [61 x i64] } { [49 x i64] zeroinitializer, ptr getelementptr inbounds (i8, ptr @static_jl_nothing, i64 16), [16 x i64] zeroinitializer, i64 ptrtoint (ptr @_static_ptls to i64), [61 x i64] zeroinitializer }, align 16
+@_static_ptls = internal {{THREAD_LOCAL}}global [64 x i64] zeroinitializer, align 16
+@_static_task = internal {{THREAD_LOCAL}}global { [49 x i64], ptr, [16 x i64], i64, [61 x i64] } { [49 x i64] zeroinitializer, ptr getelementptr inbounds (i8, ptr @static_jl_nothing, i64 16), [16 x i64] zeroinitializer, {{PTLS_INITIAL}}, [61 x i64] zeroinitializer }, align 16
 
 define internal void @_static_oom() noreturn {
   call void @static_errputs(ptr @_static_oom_msg)
@@ -405,7 +405,7 @@ define linkonce_odr void @jl_gc_run_pending_finalizers(ptr %ptls) {
   ret void
 }
 
-; A region in which the thread lets the collector run while C code runs (HiGHS calls its solver in one): a program has one thread, and its collector runs only
+; A region in which the thread lets the collector run while C code runs (HiGHS calls its solver in one): a program has one thread, and its collector runs
 ; when it allocates, so there is nothing to do; the state that is given back is that of a thread that was not in such a region.
 define linkonce_odr i8 @jl_gc_safe_enter() {
   ret i8 0
@@ -522,6 +522,16 @@ define linkonce_odr ptr @static_new_task(i64 %sz) {
   ret ptr %obj
 }
 
+; an object of a type that Julia makes with libuv or other code of the runtime in its constructor (`Timer`): zero, of `%sz` bytes, with the type `%ty` (as the memory above has its type), for the code of this
+; package that sets its fields
+define linkonce_odr ptr @static_new_object(ptr %ty, i64 %sz) {
+  %obj = call ptr @gpu_gc_pool_alloc(i64 %sz)
+  %tagslot = getelementptr inbounds i8, ptr %obj, i64 -8
+  %tag = ptrtoint ptr %ty to i64
+  store i64 %tag, ptr %tagslot, align 8
+  ret ptr %obj
+}
+
 ; a task starts to run with no exception of its own: what is returned is given back to `static_excstack_leave` when it ends
 define linkonce_odr i64 @static_excstack_enter() {
   %old = load i64, ptr @_static_excbase, align 8
@@ -604,8 +614,10 @@ define linkonce_odr void @static_task_clear(ptr %scope) {
 
 ; the code is made for one task, which it addresses the fields of by this pointer: a zeroed dummy task/ptls, the same whichever task of the program runs
 define linkonce_odr ptr @"julia.get_pgcstack"() {
-  ret ptr getelementptr inbounds (i8, ptr @_static_task, i64 512)
+{{PTLS_SET}}  ret ptr getelementptr inbounds (i8, ptr @_static_task, i64 512)
 }
+
+{{TLS_ROOTS}}
 
 define linkonce_odr void @"julia.safepoint"(ptr %p) {
   ret void
@@ -624,14 +636,14 @@ define linkonce_odr ptr @"julia.get_pgcstack_or_new"() {
 ; `try` pushes a handler (a buffer for `sigsetjmp`, owned by the caller) and `throw` jumps to the
 ; innermost one. As in Julia, the catching code pops the handler itself. Exceptions are kept on
 ; a stack, which `catch` blocks restore on exit.
-@_static_handlers = internal global [256 x ptr] zeroinitializer, align 16
-@_static_nhandlers = internal global i64 0
-@_static_excstack = internal global [256 x ptr] zeroinitializer, align 16
+@_static_handlers = internal {{THREAD_LOCAL}}global [256 x ptr] zeroinitializer, align 16
+@_static_nhandlers = internal {{THREAD_LOCAL}}global i64 0
+@_static_excstack = internal {{THREAD_LOCAL}}global [256 x ptr] zeroinitializer, align 16
 ; the scope of the task (`ScopedValue`s), as it was when each handler was entered: a handler that is left puts it back, as Julia's does (`jl_handler_t` has it), which is what ends a `with`
-@_static_scopes = internal global [256 x ptr] zeroinitializer, align 16
-@_static_nexc = internal global i64 0
+@_static_scopes = internal {{THREAD_LOCAL}}global [256 x ptr] zeroinitializer, align 16
+@_static_nexc = internal {{THREAD_LOCAL}}global i64 0
 ; how many of the exceptions that are being handled are not of the task that runs (they are those of the ones lower on the stack): to it there is nothing under them
-@_static_excbase = internal global i64 0
+@_static_excbase = internal {{THREAD_LOCAL}}global i64 0
 @_static_overflow_msg = private unnamed_addr constant [40 x i8] c"fatal: exception handler stack overflow\00"
 @_static_nocurrent_msg = private unnamed_addr constant [31 x i8] c"fatal: rethrow() outside catch\00"
 
@@ -846,11 +858,115 @@ go:
   call void @ijl_throw(ptr %e)
   unreachable
 }
+
+; ---- threads ----
+; The thread that a program starts (`static_thread_spawn`: a function of C, and what it is given) is one of the OS, with a stack of 8 MiB (the default of one that is not the
+; first is much less on macOS). A thread has a number, from 1 (the first thread is 1; the others are given theirs when they start, in order, and a number is not used again), which
+; is not more than the threads that the program was made with (`nthreads`): there is no thread to start when they are all used. The state of a thread (the exception handlers, the dummy task, the heap that does not collect) is its own.
+@_static_tid = internal {{THREAD_LOCAL}}global i64 1
+@_static_thread_count = internal global i64 1
+
+declare i32 @pthread_attr_init(ptr)
+declare i32 @pthread_attr_setstacksize(ptr, i64)
+declare i32 @pthread_attr_destroy(ptr)
+declare i32 @pthread_create(ptr, ptr, ptr, ptr)
+declare i32 @pthread_join(i64, ptr)
+
+define linkonce_odr i64 @static_thread_id() nounwind {
+  %v = load i64, ptr @_static_tid, align 8
+  ret i64 %v
+}
+
+; what a new thread runs: it is given the block of the one that started it, { its number, the function, what the function is given, a flag }, which is on the stack of the starter,
+; and takes what it needs from it, and says that it did (the starter waits for that: the block is not there when it goes on)
+declare ptr @llvm.frameaddress.p0(i32)
+define internal ptr @_static_thread_main(ptr %block) {
+  %id = load i64, ptr %block, align 8
+  store i64 %id, ptr @_static_tid, align 8
+  %fnp = getelementptr i64, ptr %block, i64 1
+  %fn = load ptr, ptr %fnp, align 8
+  %argp = getelementptr i64, ptr %block, i64 2
+  %arg = load ptr, ptr %argp, align 8
+  %flagp = getelementptr i64, ptr %block, i64 3
+  ; (the thread is one of those that a collection stops: the top of its stack is where what it holds is looked for from, and it is known before the one that started it goes on)
+  %top = call ptr @llvm.frameaddress.p0(i32 0)
+  %topi = ptrtoint ptr %top to i64
+  %e = call ptr @static_alloc(i64 -13, i64 %topi)
+  store atomic i64 1, ptr %flagp release, align 8
+  %r = call ptr %fn(ptr %arg)
+  %x = call ptr @static_alloc(i64 -14, i64 0)
+  ret ptr %r
+}
+
+; the number of the next thread that is started without one of its own (the first is 1: this is 2 the first time)
+define linkonce_odr i64 @static_thread_next() nounwind {
+  %old = atomicrmw add ptr @_static_thread_count, i64 1 seq_cst
+  %id = add i64 %old, 1
+  ret i64 %id
+}
+
+; the handle of a new thread, with the number `id`, that runs `fn(arg)`, or 0 if the system has no more
+define linkonce_odr i64 @static_thread_spawn(ptr %fn, ptr %arg, i64 %id) nounwind {
+  br label %go
+go:
+  %block = alloca [4 x i64], align 16
+  store i64 %id, ptr %block, align 8
+  %fnp = getelementptr i64, ptr %block, i64 1
+  store ptr %fn, ptr %fnp, align 8
+  %argp = getelementptr i64, ptr %block, i64 2
+  store ptr %arg, ptr %argp, align 8
+  %flagp = getelementptr i64, ptr %block, i64 3
+  store i64 0, ptr %flagp, align 8
+  %attr = alloca [8 x i64], align 16
+  %handle = alloca i64, align 8
+  store i64 0, ptr %handle, align 8
+  %i = call i32 @pthread_attr_init(ptr %attr)
+  %s = call i32 @pthread_attr_setstacksize(ptr %attr, i64 {{WORKER_STACK_SIZE}})
+  %rc = call i32 @pthread_create(ptr %handle, ptr %attr, ptr @_static_thread_main, ptr %block)
+  %d = call i32 @pthread_attr_destroy(ptr %attr)
+  %ok = icmp eq i32 %rc, 0
+  br i1 %ok, label %wait, label %failed
+wait:
+  %f = load atomic i64, ptr %flagp acquire, align 8
+  %taken = icmp ne i64 %f, 0
+  br i1 %taken, label %started, label %wait
+started:
+  %h = load i64, ptr %handle, align 8
+  ret i64 %h
+failed:
+  ret i64 0
+}
+
+define linkonce_odr void @static_thread_join(i64 %handle) nounwind {
+  %r = call i32 @pthread_join(i64 %handle, ptr null)
+  ret void
+}
+
+; `jl_set_task_tid(task, tid)`: the thread that a task is on (`tid` is from 0). Here it is the field `priority` of the task, which the scheduler of Julia uses for something else and this one does not (see `task_thread` in overrides/tasks.jl): from 1, and 0 while the task is on none
+define linkonce_odr i32 @ijl_set_task_tid(ptr %task, i32 %tid) nounwind {
+  %one = add i32 %tid, 1
+  %v = trunc i32 %one to i16
+  %p = getelementptr i8, ptr %task, i64 {{TASK_PRIORITY_OFFSET}}
+  store i16 %v, ptr %p, align 2
+  ret i32 1
+}
 """
 
-# `RUNTIME_SHIM_IR`, with the type tags of the types of the objects that it makes
-function shim_ir()
+# `RUNTIME_SHIM_IR`, with the type tags of the types of the objects that it makes. With more than one thread (`nthreads >= 2`), the state of a
+# thread (the dummy task and its thread state, and the handlers and exceptions) is `thread_local`: a thread has its own. With fewer the text is
+# what it was with no threads (the same IR: there is no cost to a program that has one)
+function shim_ir(nthreads::Int = 0)
     ir = RUNTIME_SHIM_IR
+    ir = replace(ir, "{{TASK_PRIORITY_OFFSET}}" => string(fieldoffset(Task, findfirst(==(:priority), fieldnames(Task)))))
+    ir = replace(ir, "{{WORKER_STACK_SIZE}}" => string(Heap.WORKER_STACK_SIZE)) # (the heap looks for the stack pointer of a thread within this size of its base)
+    ir = replace(ir, "{{THREAD_LOCAL}}" => nthreads >= 2 ? "thread_local " : "")
+    # (the thread state of the dummy task is the address of a global that is `thread_local`, which a `thread_local` global can not be initialized with: the first use in a thread sets it)
+    # (where the state of the thread is, for the collector, which the objects that the exceptions and the scopes refer to are kept alive by: see `tls_root` of the heap. Only a program that has threads: the others have it in the table of roots)
+    roots = "define hidden ptr @static_tls_roots(i64 %w) {\n  %c = icmp eq i64 %w, 0\n  %s = icmp eq i64 %w, 1\n  %a = select i1 %s, ptr @_static_scopes, ptr @_static_task\n  %r = select i1 %c, ptr @_static_excstack, ptr %a\n  ret ptr %r\n}\n"
+    ir = replace(ir, "{{TLS_ROOTS}}" => nthreads >= 2 ? roots : "")
+    ptls = "ptrtoint (ptr @_static_ptls to i64)"
+    ir = replace(ir, "{{PTLS_INITIAL}}" => nthreads >= 2 ? "i64 0" : "i64 $ptls")
+    ir = replace(ir, "{{PTLS_SET}}" => nthreads >= 2 ? "  %ptls.slot = getelementptr inbounds i8, ptr @_static_task, i64 528\n  store i64 $ptls, ptr %ptls.slot, align 8\n" : "")
     ir = replace(ir, "{{LAYOUT_OFFSET}}" => string(fieldoffset(DataType, findfirst(==(:layout), fieldnames(DataType)))))
     for (token, example) in ("TAG_STRING" => "", "TAG_INT64" => 1, "TAG_UINT64" => UInt64(1),
                              "TAG_INT32" => Int32(1), "TAG_UINT32" => UInt32(1),
@@ -876,8 +992,9 @@ const RUNTIME_SHIM_FUNCTIONS = (
     "ijl_alloc_string", "ijl_pchar_to_string", "jl_pchar_to_string", "ijl_cstr_to_string", "jl_cstr_to_string", "jl_string_to_genericmemory", "jl_genericmemory_to_string",
     "jl_genericmemory_copyto",
     "ijl_gc_add_ptr_finalizer", "jl_gc_have_pending_finalizers", "jl_gc_run_pending_finalizers", "jl_gc_safe_enter", "jl_gc_safe_leave", "jl_set_precompile_field_replace",
-    "ijl_ptr_to_genericmemory", "jl_ptr_to_genericmemory", "static_new_task", "static_excstack_enter", "static_excstack_leave",
+    "ijl_ptr_to_genericmemory", "jl_ptr_to_genericmemory", "static_new_task", "static_new_object", "static_excstack_enter", "static_excstack_leave",
     "static_task_words", "static_task_save", "static_task_load", "static_task_clear", "static_swap_context", "static_thread_register",
+    "ijl_set_task_tid", "static_thread_id", "static_thread_next", "static_thread_spawn", "static_thread_join", "static_park", "static_wake",
 )
 
 # Functions of the C library and of the math library, which every executable links to: a `ccall` to
@@ -1017,10 +1134,106 @@ function task_initial_frame(arch::AbstractString)
     error("tasks that have a stack of their own are not made for $arch yet")
 end
 
+# Waiting for a word of memory to change, and waking those that wait (for the threads of a program: `nthreads >= 2`): `static_park(addr, expected, ns)` returns at once if the 32-bit word at `addr` is
+# not `expected`, and otherwise waits until it is woken, or `ns` nanoseconds have gone by (0: for as long as it takes); it can also return early, so a caller looks at the word again. `static_wake(addr)` wakes all that wait on `addr`.
+# They are the futex of Linux, and the `__ulock` of macOS (what the C++ library of Apple's systems waits with): no object of the library of threads has to be made first, and the memory is all zero when it is new.
+thread_sync_ir(::Linux, arch::Symbol) = """
+declare i64 @syscall(i64, ...)
+define linkonce_odr i32 @static_park(ptr %addr, i32 %expected, i64 %ns) nounwind {
+  %ts = alloca [2 x i64], align 8
+  %sec = udiv i64 %ns, 1000000000
+  %nsec = urem i64 %ns, 1000000000
+  store i64 %sec, ptr %ts, align 8
+  %nsp = getelementptr i64, ptr %ts, i64 1
+  store i64 %nsec, ptr %nsp, align 8
+  %has = icmp ne i64 %ns, 0
+  %tsp = select i1 %has, ptr %ts, ptr null
+  %r = call i64 (i64, ...) @syscall(i64 $(arch === :aarch64 ? 98 : 202), ptr %addr, i32 128, i32 %expected, ptr %tsp, ptr null, i32 0)
+  %t = trunc i64 %r to i32
+  ret i32 %t
+}
+define linkonce_odr void @static_wake(ptr %addr) nounwind {
+  %r = call i64 (i64, ...) @syscall(i64 $(arch === :aarch64 ? 98 : 202), ptr %addr, i32 129, i32 2147483647, ptr null, ptr null, i32 0)
+  ret void
+}
+"""
+thread_sync_ir(::MacOS, arch::Symbol) = """
+declare i32 @__ulock_wait(i32, ptr, i64, i32)
+declare i32 @__ulock_wake(i32, ptr, i64)
+define linkonce_odr i32 @static_park(ptr %addr, i32 %expected, i64 %ns) nounwind {
+  %us0 = udiv i64 %ns, 1000
+  %hasns = icmp ne i64 %ns, 0
+  %zero = icmp eq i64 %us0, 0
+  %short = and i1 %hasns, %zero
+  %us1 = select i1 %short, i64 1, i64 %us0
+  %big = icmp ugt i64 %us1, 4294967295
+  %us2 = select i1 %big, i64 4294967295, i64 %us1
+  %us = trunc i64 %us2 to i32
+  %e = zext i32 %expected to i64
+  %r = call i32 @__ulock_wait(i32 1, ptr %addr, i64 %e, i32 %us)
+  ret i32 %r
+}
+define linkonce_odr void @static_wake(ptr %addr) nounwind {
+  %r = call i32 @__ulock_wake(i32 257, ptr %addr, i64 0)
+  ret void
+}
+"""
+thread_sync_ir(system::System, arch::Symbol) = error("threads are not made for $(system_symbol(system))")
+
+# the waits and wakes, in `mod`, if they are used (declared)
+function link_thread_sync!(mod::LLVM.Module, system::System, arch::Symbol)
+    fns = LLVM.functions(mod)
+    any(name -> haskey(fns, name) && LLVM.isdeclaration(fns[name]), ("static_park", "static_wake")) || return false
+    link_ir!(mod, thread_sync_ir(system, arch))
+    return true
+end
+
 # the switch, in `mod`, if it is used (declared), for the architecture that the program is made for (which is not that of the module, until the program is retargeted: the target says)
 function link_task_switch!(mod::LLVM.Module, arch::Symbol)
     fns = LLVM.functions(mod)
     haskey(fns, "static_swap_context") && LLVM.isdeclaration(fns["static_swap_context"]) || return false
     link_ir!(mod, task_switch_ir(Val(arch)))
     return true
+end
+
+## calls that wait
+
+# The calls of libc (and of MPI) that wait for something outside of the program: a thread that is in one is where a collection can go on without it (its registers and its stack are looked at, as with
+# `safe_enter` of a lock or a sleep), and does not hold it up for as long as the call waits. These are calls that do not call back into the program, and that do not allocate in the heap: what they are
+# given is held by the thread that calls them, whose stack the collector looks at, and objects do not move. (The reductions of MPI are not here: a reduction with an operation of the program calls it.)
+const BLOCKING_CALLS = (
+    "read", "pread", "readv", "recv", "recvfrom", "recvmsg", "accept", "accept4", "connect", "poll", "ppoll", "select", "pselect", "epoll_wait", "kevent",
+    "waitpid", "wait", "wait4", "sleep", "usleep", "pause", "sigwait", "system", "flock", "lockf",
+    "getc", "fgetc", "getchar", "fgets", "fread", "getline", "getdelim", "scanf", "fscanf",
+    "write", "pwrite", "writev", "send", "sendto", "sendmsg", "fwrite", "fputs", "fflush", "fsync",
+    "MPI_Recv", "MPI_Send", "MPI_Ssend", "MPI_Sendrecv", "MPI_Wait", "MPI_Waitall", "MPI_Waitany", "MPI_Waitsome", "MPI_Probe", "MPI_Barrier", "MPI_Bcast",
+    "MPI_Gather", "MPI_Gatherv", "MPI_Scatter", "MPI_Scatterv", "MPI_Allgather", "MPI_Allgatherv", "MPI_Alltoall", "MPI_Alltoallv",
+)
+
+# Wrap each call of the functions that wait in the commands that enter and leave the state of a thread that waits (`SAFE_ENTER` and `SAFE_EXIT` of the heap, which `static_alloc` is given). For a program
+# that has threads and a collector (it is before the heap is linked, so what the heap calls is not wrapped); whether it wrapped any
+function wrap_blocking_calls!(mod::LLVM.Module)
+    fns = LLVM.functions(mod)
+    targets = LLVM.Function[fns[name] for name in BLOCKING_CALLS if haskey(fns, name) && LLVM.isdeclaration(fns[name])]
+    isempty(targets) && return false
+    i64, ptr = LLVM.Int64Type(), LLVM.PointerType()
+    ftype = LLVM.FunctionType(ptr, [i64, i64])
+    alloc = haskey(fns, "static_alloc") ? fns["static_alloc"] : LLVM.Function(mod, "static_alloc", ftype)
+    enter, leave = LLVM.ConstantInt(i64, Heap.SAFE_ENTER), LLVM.ConstantInt(i64, Heap.SAFE_EXIT)
+    zero = LLVM.ConstantInt(i64, 0)
+    calls = LLVM.CallInst[]
+    for fn in targets, use in LLVM.uses(fn)
+        call = LLVM.user(use)
+        # (not where the program says why it stops: a thread that is about to abort does not wait for a collection)
+        call isa LLVM.CallInst && LLVM.called_operand(call) == fn && LLVM.name(LLVM.parent(LLVM.parent(call))) != "static_errputs" && push!(calls, call)
+    end
+    LLVM.@dispose builder = LLVM.IRBuilder() begin
+        for call in calls
+            LLVM.position!(builder, LLVM.before(call))
+            LLVM.call!(builder, ftype, alloc, [enter, zero])
+            LLVM.position!(builder, LLVM.before(LLVM.Value(LLVM.API.LLVMGetNextInstruction(call))))
+            LLVM.call!(builder, ftype, alloc, [leave, zero])
+        end
+    end
+    return !isempty(calls)
 end

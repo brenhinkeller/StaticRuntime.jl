@@ -55,6 +55,9 @@ jobs:
           arch: ${{ matrix.arch }}
       - uses: julia-actions/cache@v3
       - uses: julia-actions/julia-buildpkg@v1
+      - name: Install a debugger (a program that crashes is run again under it, and the log has where)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y gdb
       - uses: julia-actions/julia-runtest@v1
         env:
           GROUP: ${{ matrix.group }}
@@ -81,11 +84,43 @@ jobs:
           arch: x64
       - uses: julia-actions/cache@v3
       - uses: julia-actions/julia-buildpkg@v1
+      - name: Install a debugger (a program that crashes is run again under it, and the log has where)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y gdb
       - uses: julia-actions/julia-runtest@v1
         env:
           GROUP: Core
           STATIC_RUNTIME_GC: ${{ matrix.gc }}
           STATIC_RUNTIME_NTHREADS: '1'
+  threads:
+    # the whole of Core again, with `nthreads = 4` as the default (`STATIC_RUNTIME_NTHREADS`): the programs run on real threads, with the collector in stress mode (it stops the threads that allocate, and scans their stacks).
+    # Linux is where the futex, the thread-local storage and the stacks of threads are tested (the tests of threads in test/core/threads.jl run on every host that can start them). Experimental: it does not fail the run
+    name: Core with nthreads=4 - ${{ matrix.os }} - gc ${{ matrix.gc }}
+    runs-on: ${{ matrix.os }}
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-latest
+          - ubuntu-24.04-arm
+        gc:
+          - '3'
+    steps:
+      - uses: actions/checkout@v7
+      - uses: julia-actions/setup-julia@v3
+        with:
+          version: 'pre'
+      - uses: julia-actions/cache@v3
+      - uses: julia-actions/julia-buildpkg@v1
+      - name: Install a debugger (a program that crashes is run again under it, and the log has where)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y gdb
+      - uses: julia-actions/julia-runtest@v1
+        env:
+          GROUP: Core
+          STATIC_RUNTIME_GC: ${{ matrix.gc }}
+          STATIC_RUNTIME_NTHREADS: '4'
   packages:
     # what compiles from the standard libraries and from other packages (Dates, SparseArrays, LinearAlgebra, Distributions.jl, StatsBase.jl, MPI.jl, ...), as programs that give what
     # Julia gives: a survey kept as tests (`test/packages`, the group `Packages`), which takes a few minutes, so it is a job of its own, on one platform of each kind

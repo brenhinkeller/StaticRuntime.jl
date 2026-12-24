@@ -131,7 +131,7 @@ What is different or not supported: a command that can not be started (not found
 
 ## Tasks
 
-A compiled program here has one thread (`nthreads` of `compile_executable` is 0 or 1: it says how tasks run). `@async`, `Threads.@spawn` and `Task` make a task that is put in a queue (`schedule`); `wait(task)`, `fetch(task)`, `wait(condition)`, `take!` of a `Channel`, `yield()`, `sleep`,
+A compiled program here has one thread by default (`nthreads` of `compile_executable` is 0 or 1: it says how tasks run; 2 or more starts that many threads on macOS and Linux, see [Known Limitations](@ref)). `@async`, `Threads.@spawn` and `Task` make a task that is put in a queue (`schedule`); `wait(task)`, `fetch(task)`, `wait(condition)`, `take!` of a `Channel`, `yield()`, `sleep`,
 a `lock` that another task holds and the end of a `@sync` block, and a task that gives the thread to the next one. With `nthreads = 1` (AArch64 and x86-64 programs, but not those for Windows), each task has a stack of its own
 (4 MB of address space, which the system gives as it is used), and the scheduler is that of Julia on one thread: a task that waits is resumed where it was, when it is scheduled again, and the others run in the order of the queue.
 For example:
@@ -157,7 +157,7 @@ can not be touched, so a task that recurses past the end of its stack stops ther
 What is the same as in Julia: `current_task()` is a `Task` (the main one has no code), `task_local_storage` is the storage of the current task, the `ScopedValue`s that are set where a task is made are the ones that it has (and `@with` puts them back when it ends, also when it ends in an error), a task that fails gives a `TaskFailedException` to `fetch` and `wait`, and `@sync` gives a `CompositeException` of them.
 
 What is not the same:
-* **There is one thread**: a task runs when the one before it waits, ends or `yield`s, and not before (there is no preemption), so a task that does not wait keeps the thread; `Threads.@threads` runs its loop in order.
+* **There is one thread** (unless `nthreads >= 2`): a task runs when the one before it waits, ends or `yield`s, and not before (there is no preemption), so a task that does not wait keeps the thread; `Threads.@threads` runs its loop in order.
 * **A deadlock is an error**: where every task waits for something that none gives, and none sleeps, the task that waits last gets an error that says so (in Julia it waits for ever).
 * **`Timer` is not supported** (it is libuv's), nor are tasks on other threads; `sleep` and `timedwait` are (a time that the scheduler waits for when no other task can run). A task that is started with `yieldto` and ends when nothing is scheduled ends the program in Julia, without an error, and is the deadlock error here.
 * **With `nthreads = 0` (the default, and the only choice for WebAssembly and Windows) the tasks run to their end**, on the stack of the one that waits: they run when something waits, in the order that they were scheduled, and a task that waits goes on only when

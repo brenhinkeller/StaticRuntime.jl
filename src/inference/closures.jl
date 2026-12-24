@@ -493,6 +493,16 @@ cfunction_use(a::Float64) = UInt(reinterpret(UInt64, a))
 cfunction_use(a::Float32) = UInt(reinterpret(UInt32, a))
 cfunction_use(a) = UInt(0)
 
+# What a root returns: the result of the function, and nothing is added to it (`z` is 0: it is the top bit of a count that is up by one at each call, which the optimizer can't know). A function
+# that always returns the same value (`-> Cint(0)`, `-> C_NULL`) would have it known to its callers, and the result of the root dropped as unused: the wrapper that C calls has a result, and the root
+# that it calls must have one too.
+cfunction_result(r::Ptr, z::UInt) = reinterpret(typeof(r), UInt(r) | z)
+cfunction_result(r::Base.BitInteger, z::UInt) = r | (z % typeof(r))
+cfunction_result(r::Bool, z::UInt) = r | (z != 0)
+cfunction_result(r::Float64, z::UInt) = reinterpret(Float64, reinterpret(UInt64, r) | UInt64(z))
+cfunction_result(r::Float32, z::UInt) = reinterpret(Float32, reinterpret(UInt32, r) | (z % UInt32))
+cfunction_result(r, z::UInt) = r
+
 # the types of the arguments of an entry point: a tuple of types, or the type of a tuple (what `Base.to_tuple_type` makes of the first)
 is_signature(x) = x isa Tuple || (x isa DataType && x <: Tuple)
 
@@ -533,7 +543,7 @@ function define_cfunction_root(mod::Module, root::Runtime.CFunctionRoot, f, guar
     argnames = [Symbol(:a, i) for i in eachindex(root.args)]
     params = [:($(argnames[i])::$(root.args[i])) for i in eachindex(root.args)]
     call = :($(QuoteNode(f))($(argnames...)))
-    body = root.ret === Nothing ? :($call; nothing) : :($call::$(root.ret))
+    body = root.ret === Nothing ? :($call; nothing) : :($(cfunction_result)($call::$(root.ret), ($(guard).calls >>> 63) % UInt)::$(root.ret))
     # (each argument is used, whatever `f` does with it: the function that is compiled has the parameters that C gives,
     # which is what the wrapper of the `@cfunction` is made to call. A function that ignores some, as the callback of
     # HiGHS does, is otherwise compiled without them)
@@ -553,19 +563,21 @@ function rooted_entry(f::Function, signature, roots::Vector{<:Tuple}, guard::CFu
     calls = Expr[]
     for (root, g) in roots
         name = define_cfunction_root(mod, root, g, guard)
-        args = [:(unsafe_load(Ptr{$T}(($(guard).calls + $i) % UInt))) for (i, T) in enumerate(root.args)]
+        args = [:(unsafe_load(Ptr{$T}(($(guard).arguments + $i) % UInt))) for (i, T) in enumerate(root.args)]
         call = :($(name)($(args...)))
         # (the result is stored, where it can't be: if it were not used, the function would not return it, and would not
         # be the one that C calls)
-        root.ret === Nothing ? push!(calls, call) : push!(calls, :(unsafe_store!(Ptr{$(root.ret)}(($(guard).calls + $(length(root.args) + 1)) % UInt), $call)))
+        root.ret === Nothing ? push!(calls, call) : push!(calls, :(unsafe_store!(Ptr{$(root.ret)}(($(guard).arguments + $(length(root.args) + 1)) % UInt), $call)))
     end
     argnames = [Symbol(:a, i) for i in eachindex(types)]
     params = [:($(argnames[i])::$(types[i])) for i in eachindex(types)]
     entry = Symbol(nameof(f))
+    # (a test of its own for each, each a weaker one than the one before: a target that never returns (the loop of a thread) would otherwise make the calls that follow it unreachable, which is not compiled)
+    n = length(calls)
+    guarded = [:(if $(guard).calls < $(-(n - i)); $(calls[i]); end) for i in 1:n]
     Core.eval(mod, :(function $entry($(params...))
-        if $(guard).calls < 0 # (never: it counts; a test of `==` would give the addresses below a value that the compiler knows, and they would be constants that look like pointers)
-            $(calls...)
-        end
+        # (never: it counts. The addresses below are made from `arguments`, which the tests of `calls` say nothing of: from `calls` they would be constants that look like pointers, where the tests have made it known, as after a target that does not return)
+        $(guarded...)
         return $(QuoteNode(f))($(argnames...))
     end))
     return Core.eval(mod, entry)

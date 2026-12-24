@@ -12,6 +12,7 @@ const EMBEDFUZZ_PINNED = UInt[
     0xe27e4d5b304aa4fd,
     0xacc4b98ebc087417,
     0xc0a37a2bb569627a,
+    0x34efa880fa039ff9, # (a `(267,)` before a field: 267 is the small tag of `GlobalRef`, and the field was taken for an object of it)
 ]
 
 const DISPATCHFUZZ_PINNED = UInt[]

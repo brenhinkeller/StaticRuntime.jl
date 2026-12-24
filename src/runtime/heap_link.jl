@@ -371,6 +371,7 @@ function define_gc_roots!(mod::LLVM.Module)
         # (`LLVM.isconstant` is whether it is an LLVM constant, which every global is: whether the program can change it
         # is this)
         (LLVM.isdeclaration(g) || LLVM.API.LLVMIsGlobalConstant(g) != 0) && continue
+        LLVM.threadlocal(g) && continue # (an address that is not one: the heap looks at the state of each thread, see `scan_threads`)
         haskey(LLVM.metadata(g), "static.pointerfree") && continue # (see `embed_new_global!`)
         name = LLVM.name(g)
         (startswith(name, "static_object_") || startswith(name, "_static_") || startswith(name, "jl_global_")) || continue
@@ -396,8 +397,42 @@ function define_gc_stress!(mod::LLVM.Module, interval::Integer)
     return
 end
 
+# The program has threads: the heap reads this global, which is not there otherwise (it is a reference to a symbol that may not be defined), to take its lock and stop the threads for a collection
+function define_gc_threads!(mod::LLVM.Module, threads::Bool)
+    g = LLVM.GlobalVariable(mod, LLVM.Int64Type(), "_static_gc_threads")
+    LLVM.initializer!(g, LLVM.ConstantInt(Int64(threads)))
+    LLVM.constant!(g, true)
+    LLVM.visibility!(g, LLVM.API.LLVMHiddenVisibility)
+    return
+end
+
+# A program that has no threads has no waiting for a word, and the heap refers to the functions that do it (as it does to the one that runs finalizers): these do nothing
+function define_sync_stubs!(mod::LLVM.Module)
+    ptr, i32, i64 = LLVM.PointerType(), LLVM.Int32Type(), LLVM.Int64Type()
+    for (name, type) in (("static_park", LLVM.FunctionType(i32, [ptr, i32, i64])), ("static_wake", LLVM.FunctionType(LLVM.VoidType(), [ptr])), ("static_tls_roots", LLVM.FunctionType(ptr, [i64])))
+        haskey(LLVM.functions(mod), name) && continue
+        f = LLVM.Function(mod, name, type)
+        LLVM.@dispose builder = LLVM.IRBuilder() begin
+            LLVM.position!(builder, LLVM.at_end(LLVM.BasicBlock(f, "entry")))
+            rt = LLVM.return_type(type)
+        rt == LLVM.VoidType() ? LLVM.ret!(builder) : rt == ptr ? LLVM.ret!(builder, LLVM.null(ptr)) : LLVM.ret!(builder, LLVM.ConstantInt(rt, 0))
+        end
+    end
+    return
+end
+
+# The collector of a program with threads waits on a word and wakes the threads that wait (`static_park`, `static_wake`): declared before the code of the runtime is linked, which has them when they are needed
+function declare_heap_sync!(mod::LLVM.Module)
+    fns = LLVM.functions(mod)
+    haskey(fns, "static_alloc") || return
+    ptr, i32, i64 = LLVM.PointerType(), LLVM.Int32Type(), LLVM.Int64Type()
+    haskey(fns, "static_park") || LLVM.Function(mod, "static_park", LLVM.FunctionType(i32, [ptr, i32, i64]))
+    haskey(fns, "static_wake") || LLVM.Function(mod, "static_wake", LLVM.FunctionType(LLVM.VoidType(), [ptr]))
+    return
+end
+
 # Define `static_alloc` (the allocation of the shim), if the code needs it; whether it did
-function link_heap!(mod::LLVM.Module; gc = false, finalizers = true, system::System = host_system(), stacks::Bool = false)
+function link_heap!(mod::LLVM.Module; gc = false, finalizers = true, system::System = host_system(), stacks::Bool = false, threads::Bool = false)
     fns = LLVM.functions(mod)
     haskey(fns, "static_alloc") && LLVM.isdeclaration(fns["static_alloc"]) || return false
     collect_garbage = gc !== false
@@ -406,6 +441,8 @@ function link_heap!(mod::LLVM.Module; gc = false, finalizers = true, system::Sys
         run!(GlobalDCEPass(), mod) # (the roots refer to the objects, which would keep those that the code does not use)
         define_gc_roots!(mod)
         define_gc_stress!(mod, !(gc isa Bool) && gc isa Integer && gc > 0 ? gc : 0) # (`true` is an `Integer` too)
+        define_gc_threads!(mod, threads)
+        threads || define_sync_stubs!(mod)
         # (the heap refers to the function that runs finalizers: a program that has none gets one that does nothing, as
         # a reference to a symbol that is not defined doesn't link)
         if !haskey(LLVM.functions(mod), "static_run_finalizer")
@@ -416,8 +453,24 @@ function link_heap!(mod::LLVM.Module; gc = false, finalizers = true, system::Sys
             end
         end
     end
-    link_ir!(mod, heap_ir(collect_garbage, finalizers); adjust! = heap -> collect_garbage && replace_stack_functions!(heap, system, stacks))
+    link_ir!(mod, heap_ir(collect_garbage, finalizers); adjust! = function (heap)
+        collect_garbage && replace_stack_functions!(heap, system, stacks)
+        threads && thread_local_state!(heap)
+    end)
     return true
+end
+
+# With threads each has a part of the state of the heap of its own (`ThreadState`: the allocator that does not collect keeps the chunk that it cuts objects from there, so that a thread allocates from its
+# own chunk and the threads do not wait for each other). The global is `thread_local`: the first use of it in a thread is zero, as it is in the first. (The rest, `HeapState`, is one for the program.)
+function thread_local_state!(heap::LLVM.Module)
+    # (the table is in the heap that was compiled in pieces, when the code that does not use all of it is: `_static_heap_thread.0`, `.1`...)
+    for gv in LLVM.globals(heap)
+        startswith(LLVM.name(gv), Heap.THREAD_STATE_GLOBAL) || continue
+        LLVM.threadlocal!(gv, true)
+        # (the state of the thread of this program only: a `linkonce_odr` global is one that the loader may share with another library that has it, which would be the allocator of the other)
+        LLVM.linkage!(gv, LLVM.API.LLVMInternalLinkage)
+    end
+    return
 end
 
 # Whether a program that has a collector would never use it: whether it never frees anything that it needs to.
