@@ -72,11 +72,24 @@ rng_free_main() = (println("no random numbers"); 0)
 rng_main() = (println(rand(UInt64) != rand(UInt64)); 0)
 @testset "The seeding of the generator is only in the programs that use it" begin
     host = StaticRuntime.default_target().triple
+    # (where the function that seeds is registered to run before `main`: the constructors of the module, or for Linux the section `.init_array`)
+    seeds_at_start(text) = occursin("llvm.global_ctors", text) || occursin("static_seed_rng_init", text)
     ir(f; nthreads) = read(compile_executable(StaticRuntime.make_main(f), (Int, Ptr{Ptr{UInt8}}), mktempdir(), "p"; target = host, output = :llvmir, nthreads), String)
     for nthreads in (0, 1, 2)
-        @test !occursin("llvm.global_ctors", ir(rng_free_main; nthreads))
-        @test occursin("llvm.global_ctors", ir(rng_main; nthreads))
+        @test !seeds_at_start(ir(rng_free_main; nthreads))
+        @test seeds_at_start(ir(rng_main; nthreads))
     end
     # (a program that has threads asks each to seed itself, which has nothing to do where the generator is not reached)
-    @test !occursin("llvm.global_ctors", ir(() -> (wait(Threads.@spawn println("hi")); 0); nthreads = 2))
+    @test !seeds_at_start(ir(() -> (wait(Threads.@spawn println("hi")); 0); nthreads = 2))
+    # (and what matters is that it runs: the program is run, and its two draws differ. Where the seeding is not run before `main` the generator is all zero, and they are equal)
+    for nthreads in (0, 1)
+        exe = compile_executable(StaticRuntime.make_main(rng_main), (Int, Ptr{Ptr{UInt8}}), mktempdir(), "p"; nthreads)
+        @test split(read(`$exe`, String)) == ["true", "0"]
+    end
+    # The code generator puts the constructors of an object for Linux in `.ctors`, which the C library does not run: the function is in `.init_array` there
+    for triple in ("aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu")
+        text = read(compile_executable(StaticRuntime.make_main(rng_main), (Int, Ptr{Ptr{UInt8}}), mktempdir(), "p"; target = triple, output = :llvmir), String)
+        @test occursin(r"@static_seed_rng_init = internal constant ptr @static_seed_rng, section \"\.init_array\"", text)
+        @test !occursin("llvm.global_ctors", text)
+    end
 end

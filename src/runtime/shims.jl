@@ -1156,14 +1156,14 @@ function shim_ir(nthreads::Int = 0, system::System = host_system(); random_numbe
                              "TAG_MEMORY_UINT8" => Memory{UInt8}(undef, 1), "TAG_TASK" => current_task())
         ir = replace(ir, "{{$token}}" => string(object_tag(example)))
     end
-    ir *= "\n" * (random_numbers ? rng_seed_ir() : NO_RNG_SEED_IR)
+    ir *= "\n" * (random_numbers ? rng_seed_ir(system) : NO_RNG_SEED_IR)
     return ir
 end
 
 # Where a program that has random numbers (`Random` is loaded: see `ext/StaticRuntimeRandomExt.jl`) seeds the generator of the main thread, before `main` and so before any `rand()`: the state is in the dummy task (the fields `rngState0`
 # to `rngState4`, as Julia's `TaskLocalRNG` has it), from four words of the entropy of the system (a program is seeded by the system as a Julia process is), and a task made later has its state from that of the task that makes it.
 # So that `rand()` does not look at whether it is seeded: that is a call in the loop, which keeps the state in memory.
-function rng_seed_ir()
+function rng_seed_ir(system::System)
     # (the task in the dummy begins at the field `scope`, which is the second member of the global, at 49 words, less its offset in a task)
     base = 49 * 8 - fieldoffset(Task, findfirst(==(:scope), fieldnames(Task)))
     offsets = [base + fieldoffset(Task, findfirst(==(f), fieldnames(Task))) for f in (:rngState0, :rngState1, :rngState2, :rngState3, :rngState4)]
@@ -1206,9 +1206,18 @@ function rng_seed_ir()
       ret void
     }
 
-    @llvm.global_ctors = appending global [1 x { i32, ptr, ptr }] [{ i32, ptr, ptr } { i32 65535, ptr @static_seed_rng, ptr null }]
+    $(constructor_ir(system))
     """
 end
+
+# How the function `@static_seed_rng` is made to run before `main`: the constructors of the module (`llvm.global_ctors`), which the code generator puts where the system looks for them (macOS, Windows,
+# WebAssembly). For ELF it puts them in the section `.ctors`, which the C library of today does not run (the code generator is asked for `.init_array` by an option that the target machine of StaticCompiler
+# does not set), so the function is put in `.init_array` here: the C library runs those before `main`. (`llvm.used` keeps the entry from being dropped; a program is linked with the C library's own start.)
+constructor_ir(::System) = "@llvm.global_ctors = appending global [1 x { i32, ptr, ptr }] [{ i32, ptr, ptr } { i32 65535, ptr @static_seed_rng, ptr null }]"
+constructor_ir(::Linux) = """
+    @static_seed_rng_init = internal constant ptr @static_seed_rng, section ".init_array", align 8
+    @llvm.used = appending global [1 x ptr] [ptr @static_seed_rng_init], section "llvm.metadata"
+"""
 
 # (a thread that starts has the same: `seed_thread_rng!`). Only in a program that reaches the generator (`random_numbers` of `shim_ir`: the methods of the extension that read or write the state): the seeding and the constructor that
 # calls it are kept by what the module lists as its constructors, which nothing drops, so a program that has no random numbers would otherwise have them
