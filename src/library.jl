@@ -146,10 +146,10 @@ end
 ## WebAssembly: `compile_shlib`, and the hosts that load a library or run a program
 
 # what follows the link of a program for WebAssembly: the hosts that run it (`node name.mjs`, and `import { run } from "./name.browser.mjs"` for a browser) are written next to the module
-function write_wasm_hosts(wasm::AbstractString; signatures = nothing)
+function write_wasm_hosts(wasm::AbstractString; signatures = nothing, nthreads::Int = 0)
     base = endswith(wasm, ".wasm") ? wasm[1:end-5] : wasm
-    write(base * ".mjs", wasm_host_source("node"; signatures))
-    write(base * ".browser.mjs", wasm_host_source("browser"; signatures))
+    write(base * ".mjs", wasm_host_source("node"; signatures, nthreads))
+    write(base * ".browser.mjs", wasm_host_source("browser"; signatures, nthreads))
     signatures === nothing || write(base * ".worker.mjs", wasm_worker_source(basename(base), signatures))
     return
 end
@@ -162,15 +162,16 @@ end
 
 # The host of a program for WebAssembly: the function that has the C library and the system (`core.js`), after the shell of the platform that gives it files, the clock and the streams.
 # For a library (`signatures`: see `wasm_signature`), the functions that load it follow, in place of those that run a program.
-function wasm_host_source(platform::AbstractString; signatures = nothing)
+function wasm_host_source(platform::AbstractString; signatures = nothing, nthreads::Int = 0)
     part(name) = read(joinpath(@__DIR__, "runtime", "wasm", name), String)
-    parts = [part("$platform.mjs"), part("core.js")]
+    # (`NTHREADS`: how many threads the program has, of which a page keeps the others as workers that are started before it runs: see `browser.mjs`)
+    parts = [part("$platform.mjs"), "const NTHREADS = $nthreads;\n", part("core.js")]
     if signatures === nothing
         # (what is exported, or run: the shell of the platform has what a program and a library do)
         push!(parts, platform == "node" ? "runMain();\n" : "export { run, checkRelaxedFma };\n")
     else
         entries = join(("  $(repr(name)): { args: [$(join(map(repr, args), ", "))], ret: $(repr(ret)) }," for (name, args, ret) in signatures), "\n")
-        push!(parts, part("library.js"), "const SIGNATURES = {\n$entries\n};\n", "export { load, checkRelaxedFma };\n")
+        push!(parts, part("library.js"), "const SIGNATURES = {\n$entries\n};\n", platform == "node" ? "threadMain();\n" : "", "export { load, checkRelaxedFma };\n")
     end
     return join(parts, "\n")
 end
@@ -225,7 +226,7 @@ function make_wasm_library(funcs, path, name; signatures, target::Target{WebAsse
         exports = ["--export=__static_init", "--export=static_library_call"]
         run(`$(StaticCompiler.lld()) -flavor wasm -mwasm64 --no-entry $exports --export-memory --allow-undefined -o $wasm $object $objects $(target.static.toolchain.flags) $(link_flags(target, small)) $cflags`)
         optimize && wasm_opt!(wasm)
-        write_wasm_hosts(wasm; signatures)
+        write_wasm_hosts(wasm; signatures, nthreads = wasm_nthreads(target))
         return wasm
     finally
         foreach(o -> rm(o; force = true), objects)

@@ -42,7 +42,7 @@ end
 end
 
 # Locks. There is one thread, but there are tasks (see `tasks.jl`), and a task that holds a lock can `yield` to one that takes it. A lock keeps which task holds it, and how many times. A task that takes a lock that another holds waits
-# for it (a `Condition` of the lock, as Julia's has) where the tasks have stacks; where they run to completion it can't: the holder is lower on the stack than the task that runs, and is not resumed before that one returns, and it is an error.
+# for it (a `Condition` of the lock, as Julia's has) where the tasks have stacks; where they run to completion it can't (unless there are threads, and the holder may be on one): the holder is lower on the stack than the task that runs, and is not resumed before that one returns, and it is an error.
 # (Base's `lock` is not used: it is made of the atomics and the scheduling of many threads.)
 @override function Base.trylock(l::ReentrantLock)
     task = current_task()
@@ -60,7 +60,7 @@ end
 
 @override function Base.lock(l::ReentrantLock)
     trylock(l) && return nothing
-    have_stacks() || error("deadlock: a lock is held by a task that can't go on before the one that takes it returns (the tasks of a program run one at a time, each to its end)")
+    have_stacks() || have_threads() || error("deadlock: a lock is held by a task that can't go on before the one that takes it returns (the tasks of a program run one at a time, each to its end)")
     # (a task that waits for the lock is woken by the one that unlocks it, and tries again: another may have taken it first)
     c = l.cond_wait
     while true

@@ -866,12 +866,6 @@ go:
 @_static_tid = internal {{THREAD_LOCAL}}global i64 1
 @_static_thread_count = internal global i64 1
 
-declare i32 @pthread_attr_init(ptr)
-declare i32 @pthread_attr_setstacksize(ptr, i64)
-declare i32 @pthread_attr_destroy(ptr)
-declare i32 @pthread_create(ptr, ptr, ptr, ptr)
-declare i32 @pthread_join(i64, ptr)
-
 define linkonce_odr i64 @static_thread_id() nounwind {
   %v = load i64, ptr @_static_tid, align 8
   ret i64 %v
@@ -879,7 +873,6 @@ define linkonce_odr i64 @static_thread_id() nounwind {
 
 ; what a new thread runs: it is given the block of the one that started it, { its number, the function, what the function is given, a flag }, which is on the stack of the starter,
 ; and takes what it needs from it, and says that it did (the starter waits for that: the block is not there when it goes on)
-declare ptr @llvm.frameaddress.p0(i32)
 define internal ptr @_static_thread_main(ptr %block) {
   %id = load i64, ptr %block, align 8
   store i64 %id, ptr @_static_tid, align 8
@@ -889,8 +882,7 @@ define internal ptr @_static_thread_main(ptr %block) {
   %arg = load ptr, ptr %argp, align 8
   %flagp = getelementptr i64, ptr %block, i64 3
   ; (the thread is one of those that a collection stops: the top of its stack is where what it holds is looked for from, and it is known before the one that started it goes on)
-  %top = call ptr @llvm.frameaddress.p0(i32 0)
-  %topi = ptrtoint ptr %top to i64
+  %topi = call i64 @_static_thread_top(ptr %block)
   %e = call ptr @static_alloc(i64 -13, i64 %topi)
   store atomic i64 1, ptr %flagp release, align 8
   %r = call ptr %fn(ptr %arg)
@@ -904,6 +896,33 @@ define linkonce_odr i64 @static_thread_next() nounwind {
   %id = add i64 %old, 1
   ret i64 %id
 }
+
+{{THREAD_START}}
+
+; `jl_set_task_tid(task, tid)`: the thread that a task is on (`tid` is from 0). Here it is the field `priority` of the task, which the scheduler of Julia uses for something else and this one does not (see `task_thread` in overrides/tasks.jl): from 1, and 0 while the task is on none
+define linkonce_odr i32 @ijl_set_task_tid(ptr %task, i32 %tid) nounwind {
+  %one = add i32 %tid, 1
+  %v = trunc i32 %one to i16
+  %p = getelementptr i8, ptr %task, i64 {{TASK_PRIORITY_OFFSET}}
+  store i16 %v, ptr %p, align 2
+  ret i32 1
+}
+"""
+
+# (the top of the stack of a thread, which the collector looks for what the thread holds up to: the address of the frame of the function that it begins with, where the system makes the stack
+# of the thread, and the one that the thread that started it made, where it is made by the program)
+thread_start_ir(::System) = """
+declare ptr @llvm.frameaddress.p0(i32)
+define internal i64 @_static_thread_top(ptr %block) alwaysinline {
+  %top = call ptr @llvm.frameaddress.p0(i32 0)
+  %topi = ptrtoint ptr %top to i64
+  ret i64 %topi
+}
+declare i32 @pthread_attr_init(ptr)
+declare i32 @pthread_attr_setstacksize(ptr, i64)
+declare i32 @pthread_attr_destroy(ptr)
+declare i32 @pthread_create(ptr, ptr, ptr, ptr)
+declare i32 @pthread_join(i64, ptr)
 
 ; the handle of a new thread, with the number `id`, that runs `fn(arg)`, or 0 if the system has no more
 define linkonce_odr i64 @static_thread_spawn(ptr %fn, ptr %arg, i64 %id) nounwind {
@@ -941,22 +960,183 @@ define linkonce_odr void @static_thread_join(i64 %handle) nounwind {
   %r = call i32 @pthread_join(i64 %handle, ptr null)
   ret void
 }
+"""
 
-; `jl_set_task_tid(task, tid)`: the thread that a task is on (`tid` is from 0). Here it is the field `priority` of the task, which the scheduler of Julia uses for something else and this one does not (see `task_thread` in overrides/tasks.jl): from 1, and 0 while the task is on none
-define linkonce_odr i32 @ijl_set_task_tid(ptr %task, i32 %tid) nounwind {
-  %one = add i32 %tid, 1
-  %v = trunc i32 %one to i16
-  %p = getelementptr i8, ptr %task, i64 {{TASK_PRIORITY_OFFSET}}
-  store i16 %v, ptr %p, align 2
-  ret i32 1
+# WebAssembly: a thread is a worker of the host, which instantiates the module on the memory that is shared (the host function `static_host_thread_spawn(block)`: see `src/runtime/wasm`). The block that the
+# starter makes is words, { the number of the thread, the function, what it is given, 1 when the thread has taken them, the end of the thread (a 32-bit word: 1 when it is over), the memory of its
+# stack, the top of its stack, the memory of its thread-local variables, where they begin }. The host sets the stack pointer and the thread-local variables of the worker from it, and calls `static_thread_entry`.
+# A thread is waited for on its end word, and when it is over its memory is freed.
+thread_start_ir(::WebAssembly) = """
+declare void @free(ptr)
+declare i64 @static_host_thread_spawn(ptr)
+declare void @static_host_check_exit()
+declare i64 @llvm.wasm.tls.size.i64()
+declare i64 @llvm.wasm.tls.align.i64()
+declare i32 @llvm.wasm.memory.atomic.wait32(ptr, i32, i64)
+declare i32 @llvm.wasm.memory.atomic.notify(ptr, i32)
+
+define internal i64 @_static_thread_top(ptr %block) alwaysinline {
+  %p = getelementptr i64, ptr %block, i64 6
+  %v = load i64, ptr %p, align 8
+  ret i64 %v
+}
+
+; what the worker calls when it has its stack and its thread-local variables: the thread runs, and says that it is over
+define void @static_thread_entry(ptr %block) nounwind {
+  %r = call ptr @_static_thread_main(ptr %block)
+  %end = getelementptr i8, ptr %block, i64 32
+  store atomic i32 1, ptr %end seq_cst, align 4
+  %n = call i32 @llvm.wasm.memory.atomic.notify(ptr %end, i32 2147483647)
+  ret void
+}
+
+define linkonce_odr i64 @static_thread_spawn(ptr %fn, ptr %arg, i64 %id) nounwind {
+  %block = call ptr @calloc(i64 1, i64 80)
+  %stack = call ptr @calloc(i64 1, i64 {{WORKER_STACK_SIZE}})
+  %tsize = call i64 @llvm.wasm.tls.size.i64()
+  %talign = call i64 @llvm.wasm.tls.align.i64()
+  %tall = add i64 %tsize, %talign
+  %tls = call ptr @calloc(i64 1, i64 %tall)
+  %b0 = icmp eq ptr %block, null
+  %b1 = icmp eq ptr %stack, null
+  %b2 = icmp eq ptr %tls, null
+  %b01 = or i1 %b0, %b1
+  %bad = or i1 %b01, %b2
+  br i1 %bad, label %failed, label %go
+go:
+  store i64 %id, ptr %block, align 8
+  %fnp = getelementptr i64, ptr %block, i64 1
+  store ptr %fn, ptr %fnp, align 8
+  %argp = getelementptr i64, ptr %block, i64 2
+  store ptr %arg, ptr %argp, align 8
+  %flagp = getelementptr i64, ptr %block, i64 3
+  store i64 0, ptr %flagp, align 8
+  %sb = ptrtoint ptr %stack to i64
+  %se = add i64 %sb, {{WORKER_STACK_SIZE}}
+  %top = and i64 %se, -16
+  %stackp = getelementptr i64, ptr %block, i64 5
+  store ptr %stack, ptr %stackp, align 8
+  %topp = getelementptr i64, ptr %block, i64 6
+  store i64 %top, ptr %topp, align 8
+  %tlsp = getelementptr i64, ptr %block, i64 7
+  store ptr %tls, ptr %tlsp, align 8
+  %tb = ptrtoint ptr %tls to i64
+  %am1 = sub i64 %talign, 1
+  %t1 = add i64 %tb, %am1
+  %nm = xor i64 %am1, -1
+  %tal = and i64 %t1, %nm
+  %talp = getelementptr i64, ptr %block, i64 8
+  store i64 %tal, ptr %talp, align 8
+  %ok = call i64 @static_host_thread_spawn(ptr %block)
+  %started = icmp ne i64 %ok, 0
+  br i1 %started, label %wait, label %failed
+wait:
+  %f = load atomic i64, ptr %flagp acquire, align 8
+  %taken = icmp ne i64 %f, 0
+  br i1 %taken, label %done, label %wait
+done:
+  %h = ptrtoint ptr %block to i64
+  ret i64 %h
+failed:
+  call void @free(ptr %block)
+  call void @free(ptr %stack)
+  call void @free(ptr %tls)
+  ret i64 0
+}
+
+define linkonce_odr void @static_thread_join(i64 %handle) nounwind {
+  %block = inttoptr i64 %handle to ptr
+  %end = getelementptr i8, ptr %block, i64 32
+  br label %check
+check:
+  %d = load atomic i32, ptr %end acquire, align 4
+  %over = icmp ne i32 %d, 0
+  br i1 %over, label %free, label %wait
+wait:
+  ; (50 milliseconds at most: a thread that ended the program with an error or `exit` has said so in a word that the host looks at, and the host stops this one too)
+  %w = call i32 @llvm.wasm.memory.atomic.wait32(ptr %end, i32 0, i64 50000000)
+  %timedout = icmp eq i32 %w, 2
+  br i1 %timedout, label %ask, label %check
+ask:
+  call void @static_host_check_exit()
+  br label %check
+free:
+  %stackp = getelementptr i64, ptr %block, i64 5
+  %stack = load ptr, ptr %stackp, align 8
+  %tlsp = getelementptr i64, ptr %block, i64 7
+  %tls = load ptr, ptr %tlsp, align 8
+  call void @free(ptr %stack)
+  call void @free(ptr %tls)
+  call void @free(ptr %block)
+  ret void
+}
+"""
+
+# (a program for WebAssembly that has no threads has no instructions of atomics: what starts a thread says that it can not, and there is nothing to wait for)
+thread_start_ir(system::System, nthreads::Int) = thread_start_ir(system)
+thread_start_ir(::WebAssembly, nthreads::Int) = nthreads >= 2 ? thread_start_ir(WebAssembly()) : """
+define internal i64 @_static_thread_top(ptr %block) alwaysinline {
+  ret i64 0
+}
+define linkonce_odr i64 @static_thread_spawn(ptr %fn, ptr %arg, i64 %id) nounwind {
+  ret i64 0
+}
+define linkonce_odr void @static_thread_join(i64 %handle) nounwind {
+  ret void
+}
+"""
+
+# (Windows: `CreateThread` with the size of the stack reserved, and not committed: the system commits it as the thread uses it. A thread is waited for with the handle that it gave, which is closed after)
+thread_start_ir(::Windows) = """
+declare ptr @llvm.frameaddress.p0(i32)
+define internal i64 @_static_thread_top(ptr %block) alwaysinline {
+  %top = call ptr @llvm.frameaddress.p0(i32 0)
+  %topi = ptrtoint ptr %top to i64
+  ret i64 %topi
+}
+declare ptr @CreateThread(ptr, i64, ptr, ptr, i32, ptr)
+declare i32 @WaitForSingleObject(ptr, i32)
+declare i32 @CloseHandle(ptr)
+
+define linkonce_odr i64 @static_thread_spawn(ptr %fn, ptr %arg, i64 %id) nounwind {
+  br label %go
+go:
+  %block = alloca [4 x i64], align 16
+  store i64 %id, ptr %block, align 8
+  %fnp = getelementptr i64, ptr %block, i64 1
+  store ptr %fn, ptr %fnp, align 8
+  %argp = getelementptr i64, ptr %block, i64 2
+  store ptr %arg, ptr %argp, align 8
+  %flagp = getelementptr i64, ptr %block, i64 3
+  store i64 0, ptr %flagp, align 8
+  ; (STACK_SIZE_PARAM_IS_A_RESERVATION: 65536. The function is `ptr (ptr)` and the system's is `i32 (ptr)`: it is the exit code, which nothing looks at)
+  %h = call ptr @CreateThread(ptr null, i64 {{WORKER_STACK_SIZE}}, ptr @_static_thread_main, ptr %block, i32 65536, ptr null)
+  %ok = icmp ne ptr %h, null
+  br i1 %ok, label %wait, label %failed
+wait:
+  %f = load atomic i64, ptr %flagp acquire, align 8
+  %taken = icmp ne i64 %f, 0
+  br i1 %taken, label %started, label %wait
+started:
+  %hi = ptrtoint ptr %h to i64
+  ret i64 %hi
+failed:
+  ret i64 0
+}
+
+define linkonce_odr void @static_thread_join(i64 %handle) nounwind {
+  %h = inttoptr i64 %handle to ptr
+  %r = call i32 @WaitForSingleObject(ptr %h, i32 -1)
+  %c = call i32 @CloseHandle(ptr %h)
+  ret void
 }
 """
 
 # `RUNTIME_SHIM_IR`, with the type tags of the types of the objects that it makes. With more than one thread (`nthreads >= 2`), the state of a
 # thread (the dummy task and its thread state, and the handlers and exceptions) is `thread_local`: a thread has its own. With fewer the text is
 # what it was with no threads (the same IR: there is no cost to a program that has one)
-function shim_ir(nthreads::Int = 0)
-    ir = RUNTIME_SHIM_IR
+function shim_ir(nthreads::Int = 0, system::System = host_system())
+    ir = replace(RUNTIME_SHIM_IR, "{{THREAD_START}}" => thread_start_ir(system, nthreads))
     ir = replace(ir, "{{TASK_PRIORITY_OFFSET}}" => string(fieldoffset(Task, findfirst(==(:priority), fieldnames(Task)))))
     ir = replace(ir, "{{WORKER_STACK_SIZE}}" => string(Heap.WORKER_STACK_SIZE)) # (the heap looks for the stack pointer of a thread within this size of its base)
     ir = replace(ir, "{{THREAD_LOCAL}}" => nthreads >= 2 ? "thread_local " : "")
@@ -1103,7 +1283,7 @@ end
 # that were pushed on it are taken off, and the function that pushed them returns, there). A task that starts has a stack that looks as if a switch had left it: with the address of the function that it begins with where the
 # return address is. A function of no prologue, so that the stack is as the assembly leaves it.
 # (a method for each architecture, and not a table: what is global and can be changed is a state of the process)
-task_switch_ir(::Val{:aarch64}) = raw"""
+task_switch_ir(::System, ::Val{:aarch64}) = raw"""
 define linkonce_odr hidden void @static_swap_context(ptr %save, i64 %load) naked noinline nounwind {
   call void asm sideeffect "sub sp, sp, #176\0A\09stp x19, x20, [sp, #0]\0A\09stp x21, x22, [sp, #16]\0A\09stp x23, x24, [sp, #32]\0A\09stp x25, x26, [sp, #48]\0A\09stp x27, x28, [sp, #64]\0A\09stp x29, x30, [sp, #80]\0A\09stp d8, d9, [sp, #96]\0A\09stp d10, d11, [sp, #112]\0A\09stp d12, d13, [sp, #128]\0A\09stp d14, d15, [sp, #144]\0A\09mov x2, sp\0A\09str x2, [x0]\0A\09mov sp, x1\0A\09ldp x19, x20, [sp, #0]\0A\09ldp x21, x22, [sp, #16]\0A\09ldp x23, x24, [sp, #32]\0A\09ldp x25, x26, [sp, #48]\0A\09ldp x27, x28, [sp, #64]\0A\09ldp x29, x30, [sp, #80]\0A\09ldp d8, d9, [sp, #96]\0A\09ldp d10, d11, [sp, #112]\0A\09ldp d12, d13, [sp, #128]\0A\09ldp d14, d15, [sp, #144]\0A\09add sp, sp, #176\0A\09ret", ""()
   unreachable
@@ -1115,7 +1295,7 @@ define linkonce_odr hidden i64 @static_thread_register() nounwind {
   ret i64 %v
 }
 """
-task_switch_ir(::Val{:x86_64}) = raw"""
+task_switch_ir(::System, ::Val{:x86_64}) = raw"""
 define linkonce_odr hidden void @static_swap_context(ptr %save, i64 %load) naked noinline nounwind {
   call void asm sideeffect "pushq %rbp\0A\09pushq %rbx\0A\09pushq %r12\0A\09pushq %r13\0A\09pushq %r14\0A\09pushq %r15\0A\09movq %rsp, (%rdi)\0A\09movq %rsi, %rsp\0A\09popq %r15\0A\09popq %r14\0A\09popq %r13\0A\09popq %r12\0A\09popq %rbx\0A\09popq %rbp\0A\09retq", ""()
   unreachable
@@ -1125,7 +1305,20 @@ define linkonce_odr hidden i64 @static_thread_register() nounwind {
   ret i64 0
 }
 """
-task_switch_ir(::Val{A}) where {A} = error("tasks that have a stack of their own are not made for $A yet")
+task_switch_ir(::System, ::Val{A}) where {A} = error("tasks that have a stack of their own are not made for $A yet")
+
+# Windows (x86-64): the registers that a function keeps are `rbx`, `rbp`, `rdi`, `rsi`, `r12` to `r15` and `xmm6` to `xmm15`, and the system looks at three words of the thread's block (`%gs`: the base of the stack that runs,
+# the limit of what is committed of it, and where it was allocated), which are those of the stack that runs. The frame is, from the stack pointer: the ten `xmm` (160 bytes), those three words, `r12` to `r15`, `rdi`,
+# `rsi`, `rbx`, `rbp`, and the address to return to (so 256 bytes: `task_frame`, `task_frame_init!` in overrides/tasks.jl). The control words of the floating point unit are not kept (those of the thread are the tasks')
+task_switch_ir(::Windows, ::Val{:x86_64}) = raw"""
+define linkonce_odr hidden void @static_swap_context(ptr %save, i64 %load) naked noinline nounwind {
+  call void asm sideeffect "pushq %rbp\0A\09pushq %rbx\0A\09pushq %rsi\0A\09pushq %rdi\0A\09pushq %r15\0A\09pushq %r14\0A\09pushq %r13\0A\09pushq %r12\0A\09pushq %gs:0x08\0A\09pushq %gs:0x10\0A\09pushq %gs:0x1478\0A\09subq $$160, %rsp\0A\09movups %xmm6, 0(%rsp)\0A\09movups %xmm7, 16(%rsp)\0A\09movups %xmm8, 32(%rsp)\0A\09movups %xmm9, 48(%rsp)\0A\09movups %xmm10, 64(%rsp)\0A\09movups %xmm11, 80(%rsp)\0A\09movups %xmm12, 96(%rsp)\0A\09movups %xmm13, 112(%rsp)\0A\09movups %xmm14, 128(%rsp)\0A\09movups %xmm15, 144(%rsp)\0A\09movq %rsp, (%rcx)\0A\09movq %rdx, %rsp\0A\09movups 0(%rsp), %xmm6\0A\09movups 16(%rsp), %xmm7\0A\09movups 32(%rsp), %xmm8\0A\09movups 48(%rsp), %xmm9\0A\09movups 64(%rsp), %xmm10\0A\09movups 80(%rsp), %xmm11\0A\09movups 96(%rsp), %xmm12\0A\09movups 112(%rsp), %xmm13\0A\09movups 128(%rsp), %xmm14\0A\09movups 144(%rsp), %xmm15\0A\09addq $$160, %rsp\0A\09popq %gs:0x1478\0A\09popq %gs:0x10\0A\09popq %gs:0x08\0A\09popq %r12\0A\09popq %r13\0A\09popq %r14\0A\09popq %r15\0A\09popq %rdi\0A\09popq %rsi\0A\09popq %rbx\0A\09popq %rbp\0A\09retq", ""()
+  unreachable
+}
+define linkonce_odr hidden i64 @static_thread_register() nounwind {
+  ret i64 0
+}
+"""
 
 # what a task has on its stack when it begins (the words that `static_swap_context` takes off, and the address that it returns to), for the architecture; the number of bytes that it takes of the top of the stack
 function task_initial_frame(arch::AbstractString)
@@ -1178,6 +1371,88 @@ define linkonce_odr void @static_wake(ptr %addr) nounwind {
   ret void
 }
 """
+# Windows: `WaitOnAddress` and `WakeByAddressAll`, which are not in a library that the program is linked with (they are in `kernelbase.dll`, which `kernel32.dll` forwards to, and which every process has: the functions are
+# looked for by name when they are first needed, and the address kept in a word of the program: what two threads that look at the same time both write is the same)
+thread_sync_ir(::Windows, arch::Symbol) = """
+declare ptr @GetModuleHandleA(ptr)
+declare ptr @GetProcAddress(ptr, ptr)
+declare void @Sleep(i32)
+@_static_synch_module = private unnamed_addr constant [15 x i8] c"kernelbase.dll\\00"
+@_static_synch_wait = private unnamed_addr constant [14 x i8] c"WaitOnAddress\\00"
+@_static_synch_wake = private unnamed_addr constant [17 x i8] c"WakeByAddressAll\\00"
+@_static_synch_wait_fn = internal global ptr null
+@_static_synch_wake_fn = internal global ptr null
+define internal ptr @_static_synch_function(ptr %slot, ptr %name) nounwind {
+  %f = load atomic ptr, ptr %slot monotonic, align 8
+  %have = icmp ne ptr %f, null
+  br i1 %have, label %done, label %look
+look:
+  %m = call ptr @GetModuleHandleA(ptr @_static_synch_module)
+  %p = call ptr @GetProcAddress(ptr %m, ptr %name)
+  store atomic ptr %p, ptr %slot monotonic, align 8
+  ret ptr %p
+done:
+  ret ptr %f
+}
+define linkonce_odr i32 @static_park(ptr %addr, i32 %expected, i64 %ns) nounwind {
+  %wait = call ptr @_static_synch_function(ptr @_static_synch_wait_fn, ptr @_static_synch_wait)
+  %have = icmp ne ptr %wait, null
+  br i1 %have, label %go, label %nofn
+go:
+  %cell = alloca i32, align 4
+  store i32 %expected, ptr %cell, align 4
+  ; (milliseconds, rounded up, and the longest that the call takes is 4294967294: 0 nanoseconds is for as long as it takes, which is -1)
+  %up = add i64 %ns, 999999
+  %ms0 = udiv i64 %up, 1000000
+  %big = icmp ugt i64 %ms0, 4294967294
+  %ms1 = select i1 %big, i64 4294967294, i64 %ms0
+  %forever = icmp eq i64 %ns, 0
+  %ms2 = select i1 %forever, i64 4294967295, i64 %ms1
+  %ms = trunc i64 %ms2 to i32
+  %r = call i32 %wait(ptr %addr, ptr %cell, i64 4, i32 %ms)
+  ret i32 %r
+nofn:
+  ; (a system that has not the function: the caller looks at the word again, so the wait that ends at once is right, if a poor one)
+  call void @Sleep(i32 1)
+  ret i32 0
+}
+define linkonce_odr void @static_wake(ptr %addr) nounwind {
+  %wake = call ptr @_static_synch_function(ptr @_static_synch_wake_fn, ptr @_static_synch_wake)
+  %have = icmp ne ptr %wake, null
+  br i1 %have, label %go, label %done
+go:
+  call void %wake(ptr %addr)
+  br label %done
+done:
+  ret void
+}
+"""
+# WebAssembly: the instructions that wait on a word of a memory that is shared and wake those that wait (they return the same as `static_park` does: 0 when woken, 1 when the word was not `expected`, 2 when the time was out)
+thread_sync_ir(::WebAssembly, arch::Symbol) = """
+declare i32 @llvm.wasm.memory.atomic.wait32(ptr, i32, i64)
+declare i32 @llvm.wasm.memory.atomic.notify(ptr, i32)
+declare void @static_host_check_exit()
+; (a wait that has no end is made of waits of 50 milliseconds, between which the host looks whether another thread ended the program: the caller looks at the word again when this returns)
+; (the host is asked before the wait, as well: what a thread has printed is written when it waits, as it would be by a process that waits, and a thread that is told that the program ended does not begin one)
+define linkonce_odr i32 @static_park(ptr %addr, i32 %expected, i64 %ns) nounwind {
+  call void @static_host_check_exit()
+  %forever = icmp eq i64 %ns, 0
+  %t = select i1 %forever, i64 50000000, i64 %ns
+  %r = call i32 @llvm.wasm.memory.atomic.wait32(ptr %addr, i32 %expected, i64 %t)
+  %timedout = icmp eq i32 %r, 2
+  %ask = and i1 %timedout, %forever
+  br i1 %ask, label %check, label %done
+check:
+  call void @static_host_check_exit()
+  br label %done
+done:
+  ret i32 %r
+}
+define linkonce_odr void @static_wake(ptr %addr) nounwind {
+  %r = call i32 @llvm.wasm.memory.atomic.notify(ptr %addr, i32 2147483647)
+  ret void
+}
+"""
 thread_sync_ir(system::System, arch::Symbol) = error("threads are not made for $(system_symbol(system))")
 
 # the waits and wakes, in `mod`, if they are used (declared)
@@ -1189,10 +1464,10 @@ function link_thread_sync!(mod::LLVM.Module, system::System, arch::Symbol)
 end
 
 # the switch, in `mod`, if it is used (declared), for the architecture that the program is made for (which is not that of the module, until the program is retargeted: the target says)
-function link_task_switch!(mod::LLVM.Module, arch::Symbol)
+function link_task_switch!(mod::LLVM.Module, system::System, arch::Symbol)
     fns = LLVM.functions(mod)
     haskey(fns, "static_swap_context") && LLVM.isdeclaration(fns["static_swap_context"]) || return false
-    link_ir!(mod, task_switch_ir(Val(arch)))
+    link_ir!(mod, task_switch_ir(system, Val(arch)))
     return true
 end
 

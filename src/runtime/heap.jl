@@ -438,19 +438,6 @@ end
 end
 
 # look at the stacks and registers of the threads that were stopped
-# (stress mode only) what must be so of a thread that is looked at: it is safe, and its stack is from a place in it up to its base. If not, the program says which and stops
-@noinline function check_thread(t::UInt, sp::UInt, base::UInt)
-    # (not whether the status is 1: a thread that was found safe sets it to 0 for a moment in `exit_safe!`, and sets it again when it sees the collection: it has run nothing of the program)
-    (sp == 0 || base <= sp) && check_failed(1)
-    ld(t, field_word(ThreadState, :curbase)) == 0 && base - sp > stack_size() && check_failed(2)
-    return
-end
-
-# (nothing is allocated here, in the collector: the program ends with a code that says which check it was, 90 + `which`)
-@noinline function check_failed(which::Int)
-    StaticTools.exit(Int32(90 + which))
-end
-
 @noinline function scan_threads()
     threaded() || return
     table = sget(:threads)
@@ -470,7 +457,6 @@ end
             base = ld(t, field_word(ThreadState, :curbase))
             base == 0 && (base = ld(t, field_word(ThreadState, :stack_base)))
             sp = ld(t, field_word(ThreadState, :saved_sp))
-            sget(:stress) != 0 && check_thread(t, sp, base) # (a diagnostic of the stress mode, for a crash that is only seen on ARM Linux: remove it when that is found)
             regs = registers_address(t)
             scan(regs, regs + 512)
             snap = t + UInt(8 * field_word(ThreadState, :snap))
@@ -1580,6 +1566,13 @@ end
     return ld(ld(sget(:threads), k), field_word(ThreadState, :taskstacks))
 end
 
+# The memory of the stack of a task, given back: the guard can be touched again first (it is the memory of `free`). A program for Windows has this function replaced by the one of that system (`stack_functions_ir`)
+@noinline function free_stack(alloc::UInt)
+    @symbolcall mprotect(Ptr{UInt8}(alloc)::Ptr{UInt8}, UInt(16384)::UInt, Int32(3)::Int32)::Int32
+    @symbolcall free(Ptr{UInt8}(alloc)::Ptr{UInt8})::Nothing
+    return
+end
+
 # The stacks of the tasks that were not reached are freed (the task that owns one is garbage, and what is on the stack, with it), and their entries are free for another
 @noinline function free_dead_stacks()
     k = 0
@@ -1592,10 +1585,7 @@ end
             owner = ld(table, w + 2)
             if owner != 0 && ld(table, w) != 0 && !is_reached(owner)
                 alloc = ld(table, w + 3)
-                if alloc != 0 # (the guard can be touched again: it is the memory of `free`)
-                    @symbolcall mprotect(Ptr{UInt8}(alloc)::Ptr{UInt8}, UInt(16384)::UInt, Int32(3)::Int32)::Int32
-                    @symbolcall free(Ptr{UInt8}(alloc)::Ptr{UInt8})::Nothing
-                end
+                alloc != 0 && free_stack(alloc)
                 j = 0
                 while j < TASK_ENTRY
                     st(table, w + j, UInt(0))

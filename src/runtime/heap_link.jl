@@ -248,6 +248,12 @@ function stack_functions_ir(system::Symbol)
     # which the system makes usable as the program needs it, and the high one is the base)
     system === :windows && return """
         declare void @GetCurrentThreadStackLimits(ptr, ptr)
+        declare i32 @VirtualFree(ptr, i64, i32)
+        define fastcc void @static_free_stack(i64 %alloc) {
+          %p = inttoptr i64 %alloc to ptr
+          %r = call i32 @VirtualFree(ptr %p, i64 0, i32 32768)
+          ret void
+        }
         define fastcc i64 @static_stack_base() {
           %limits = alloca [2 x i64], align 16
           %high = getelementptr inbounds [2 x i64], ptr %limits, i64 0, i64 1
@@ -297,7 +303,9 @@ function replace_stack_functions!(heap::LLVM.Module, target::System, stacks::Boo
     system === host_system_symbol() && system in (:macos, :linux) && return
     link_ir!(heap, stack_functions_ir(system))
     fns = LLVM.functions(heap)
-    for (prefix, new) in (("julia_stack_base_", "static_stack_base"), ("julia_stack_size_", "static_stack_size"))
+    pairs = [("julia_stack_base_", "static_stack_base"), ("julia_stack_size_", "static_stack_size")]
+    system === :windows && push!(pairs, ("julia_free_stack_", "static_free_stack")) # (the stack of a task is memory of `VirtualAlloc` there)
+    for (prefix, new) in pairs
         for fn in collect(fns)
             startswith(LLVM.name(fn), prefix) || continue
             LLVM.replace_uses!(fn, fns[new])
@@ -323,7 +331,7 @@ function empty_function!(heap::LLVM.Module, fn::LLVM.Function)
     return empty
 end
 
-# The tasks of a program have stacks of their own only with `nthreads = 1` (and where `have_stacks()`, src/overrides/tasks.jl: not on WebAssembly or Windows). A program without them has no table of stacks, so the
+# The tasks of a program have stacks of their own only with `nthreads = 1` (and where `have_stacks()`, src/overrides/tasks.jl: not on WebAssembly). A program without them has no table of stacks, so the
 # code of the collector that looks at the stacks of tasks (`scan_task_stacks`), and the one that frees those of tasks that are garbage (`free_dead_stacks`, which gives the page that guards a stack back before it
 # is freed: `mprotect`, which not every host has) have nothing to do, and are left out
 function drop_task_stack_code!(heap::LLVM.Module)

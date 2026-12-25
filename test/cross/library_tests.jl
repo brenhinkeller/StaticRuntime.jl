@@ -72,6 +72,17 @@ end
 const LIBRARY = [(send, (Int,)), (fetched, (Int,)), (steps, (Int,)), (narrowed, (Int,)), (total, (Ptr{Float64}, Int)), (sorted!, (Ptr{Float64}, Int)), (shout, (Ptr{UInt8},)), (even, (Int32,)), (remember, (Int,)), (checked, (Float64,))]
 end
 
+module LibraryThreads
+function par_sum(n::Int)
+    v = zeros(Int, n)
+    Threads.@threads for i in 1:n
+        v[i] = i
+    end
+    return sum(v)
+end
+spawned_ids(n::Int) = sum(t -> fetch(t)::Int, [Threads.@spawn Threads.threadid() for _ in 1:n])
+end
+
 @testset "A library for a page" begin
     dir = mktempdir()
     wasm = compile_shlib(LibraryFunctions.LIBRARY, dir, "library"; target = "wasm64-unknown-unknown")
@@ -83,6 +94,14 @@ end
         worker = read(joinpath(dir, "library.worker.mjs"), String)
         @test occursin("\"total\": 2", worker) && occursin("\"shout\": 1", worker) && !occursin("__NAME__", worker) && !occursin("__EXPORTS__", worker)
         @test readchomp(ignorestatus(`$node $(joinpath(@__DIR__, "js", "check_worker.mjs")) $(joinpath(dir, "library.worker.mjs"))`)) |> output -> endswith(output, "ok")
+    end
+    # a library that has threads (`nthreads`): its own workers, which what calls it does not know of (`@threads` and `@spawn` in its functions run on them)
+    if node !== nothing
+        tdir = mktempdir()
+        compile_shlib([(LibraryThreads.par_sum, (Int,)), (LibraryThreads.spawned_ids, (Int,))], tdir, "threaded"; target = "wasm64-unknown-unknown", nthreads = 4)
+        @test occursin("const NTHREADS = 4;", read(joinpath(tdir, "threaded.browser.mjs"), String))
+        write(joinpath(tdir, "call.mjs"), "import { load } from './threaded.mjs'; const lib = await load(); console.log(lib.par_sum(1000), lib.spawned_ids(3), lib.par_sum(10));")
+        @test readchomp(`$node $(joinpath(tdir, "call.mjs"))`) == "500500 9 55"
     end
     # in ordinary Julia the body of a function of `@jsimport` is run
     @test LibraryFunctions.steps(4) == 4 && LibraryFunctions.narrowed(1) == 0

@@ -21,11 +21,33 @@ cross_toolchain(::WebAssembly, triple, cc, cflags, sysroot) = StaticCompiler.LLD
 
 small_flags(::Target{WebAssembly}) = `--strip-all`
 
-function after_renaming!(mod, ::Target{WebAssembly}; prepare)
+# Threads on WebAssembly are workers that instantiate the module on a memory that they share (a `SharedArrayBuffer`): the instructions that wait and wake are the ones of atomics, and the memory is made by the host and given to the module,
+# which says how large it may be (a shared memory has a limit). The module exports what a worker needs to begin (the pointer to the stack of the thread, and the memory of its thread-local variables: see `static_thread_entry` in
+# `thread_start_ir`). A program that has no threads has none of this: it is made as it was.
+const WASM_MAX_MEMORY = 4 << 30 # (the most that a program with threads can have: the engine sets that much of the address space aside for it)
+function wasm_thread_flags(nthreads::Int)
+    # (`--export-if-defined` of a name that is not defined does nothing: the number of threads is in the flags of the link, which is what `after_link` has of the target, and the host has to know how many workers it keeps for the program)
+    exports = ["--export=static_thread_entry", "--export=__wasm_init_tls", "--export=__tls_size", "--export=__tls_align", "--export=__stack_pointer", "--export-if-defined=static_nthreads_$nthreads"]
+    return `--shared-memory --import-memory --max-memory=$WASM_MAX_MEMORY $exports`
+end
+
+# the target of a program that has threads: the features that the code generator needs (`atomics`), and the flags of the link
+with_threads(target::Target, nthreads::Int) = target
+function with_threads(target::Target{WebAssembly}, nthreads::Int)
+    nthreads >= 2 || return target
+    s = target.static
+    tc = s.toolchain
+    tc = StaticCompiler.LLDToolchain(tc.flavor, tc.sysroot, tc.dynamic_linker, tc.libs, `$(tc.flags) $(wasm_thread_flags(nthreads))`, tc.builtins)
+    features = occursin("+atomics", s.machine.features) ? s.machine.features : string(s.machine.features, ",+atomics")
+    made = cross_target(target.triple; cpu = s.machine.cpu, features)
+    return with_static(made, StaticCompiler.StaticTarget(made.static; toolchain = tc))
+end
+
+function after_renaming!(mod, target::Target{WebAssembly}; prepare)
     wasm_sjlj!(mod)
     define_wasm_streams!(mod)
     define_wasm_stack_top!(mod)
-    prepare && prepare_wasm_module!(mod)
+    prepare && prepare_wasm_module!(mod, target.static.machine.features)
 end
 
 startup_prologue(::Target{WebAssembly}) = wasm_stack_top_prologue
@@ -35,7 +57,7 @@ host_functions(::WebAssembly) = ["calloc", "malloc", "realloc", "free", "exit", 
                                  # files, directories and the environment (Node's `fs`)
                                  "__errno_location", "strerror", "open", "close", "fopen", "fdopen", "fclose", "fgetc", "ungetc", "fread", "fseek", "ftell", "stat", "lstat", "access", "mkdir", "rmdir", "unlink",
                                  "rename", "chmod", "utimes", "fileno", "ftruncate", "getcwd", "chdir", "realpath", "mkstemp", "mkdtemp", "opendir", "readdir", "closedir",
-                                 "getenv", "environ_at", "clock_gettime", "getentropy", "nanosleep", "_setjmp",
+                                 "getenv", "environ_at", "static_host_thread_spawn", "static_host_check_exit", "sched_yield", "clock_gettime", "getentropy", "nanosleep", "_setjmp",
                                  # (the system, the time, strings and sorting)
                                  "getpid", "gettimeofday", "time", "gmtime_r", "localtime_r", "setenv", "unsetenv", "gethostname", "sysconf", "symlink", "readlink", "strcmp", "strncmp", "qsort", "bsearch",
                                  # (the math library: the functions that Math has, and the error and gamma functions)
@@ -672,7 +694,7 @@ function clear_musttail!(mod::LLVM.Module)
 end
 
 # what is done to the module of a program for wasm64 before its code is made
-function prepare_wasm_module!(mod::LLVM.Module)
+function prepare_wasm_module!(mod::LLVM.Module, features::AbstractString = default_features(WebAssembly()))
     clear_musttail!(mod)
     devirtualize_ccall_slots!(mod)
     relaxed_fma_requested() && lower_fma!(mod)
@@ -681,7 +703,7 @@ function prepare_wasm_module!(mod::LLVM.Module)
     # (the code generator for WebAssembly looks at the features of each function, and not only at those of the target machine: `setjmp` needs exception handling)
     for f in LLVM.functions(mod)
         LLVM.isdeclaration(f) && continue
-        push!(LLVM.function_attributes(f), LLVM.StringAttribute("target-features", default_features(WebAssembly())))
+        push!(LLVM.function_attributes(f), LLVM.StringAttribute("target-features", String(features)))
     end
     missing_imports = wasm_missing_imports(mod)
     if !isempty(missing_imports) && haskey(ENV, "STATIC_RUNTIME_CROSS_WHY") # (`STATIC_RUNTIME_CROSS_WHY=1`: what in the program uses what the host does not have)
@@ -718,9 +740,12 @@ extra_objects(target::Target{WebAssembly}, path, filename) = [emit_wasm_runtime_
 
 before_link(::Target{WebAssembly}) = wasm_code_generator_options()
 
-function after_link(::Target{WebAssembly}, exe; optimize::Bool = false)
+# the number of threads that the flags of the link of a target say (see `wasm_thread_flags`), 0 for a program that has none
+wasm_nthreads(target::Target{WebAssembly}) = (m = match(r"static_nthreads_(\d+)", string(target.static.toolchain.flags)); m === nothing ? 0 : parse(Int, m[1]))
+
+function after_link(target::Target{WebAssembly}, exe; optimize::Bool = false)
     optimize && wasm_opt!(exe)
-    write_wasm_hosts(exe)
+    write_wasm_hosts(exe; nthreads = wasm_nthreads(target))
 end
 
 # `wasm-opt` of Binaryen (`Binaryen_jll`), which optimizes the module once more (`optimize = true`). `STATIC_RUNTIME_WASM_OPT` is another one (a program, or its path), such as a newer one.

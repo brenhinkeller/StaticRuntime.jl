@@ -14,6 +14,20 @@
     @test has("@__iob_func") && !has(r"@(__stdoutp|__stderrp|__stdinp|stdout|stderr|stdin)\b")
     # they are binary before the entry point runs: no line feed becomes a carriage return and a line feed
     @test all(has("call i32 @_setmode(i32 $fd, i32 32768)") for fd in 0:2)
+    # tasks that have stacks (`nthreads = 1`) and threads (`nthreads = 4`): the switch keeps the registers of Windows and the words of the thread's block that say where the stack is, the stacks are memory of the system and
+    # not of `posix_memalign` and `mprotect`, a thread is made with `CreateThread` and waited for with a handle, and the waits are `WaitOnAddress`, which is found by name (it is in no library that the program is linked with)
+    threaded(n) = (main = StaticRuntime.make_main(() -> (t = Threads.@spawn(1 + 1); println(fetch(t)::Int, " ", fetch(@async 2)::Int); 0));
+                   read(compile_executable(main, entry, mktempdir(), "threaded"; target = triple, output = :llvmir, nthreads = n), String))
+    for n in (1, 4)
+        threads = threaded(n)
+        @test occursin("pushq %gs:0x1478", threads) && occursin("movups %xmm15", threads) && occursin("@VirtualAlloc", threads) && occursin("@VirtualFree", threads)
+        @test !occursin(r"@(mprotect|posix_memalign|pthread_\w+|sched_yield)\b", threads)
+        @test occursin("@CreateThread", threads) == (n >= 2) && occursin("kernelbase.dll", threads) == (n >= 2) && occursin("thread_local", threads) == (n >= 2)
+        # (a program that has threads ends with `ExitProcess` after the streams are flushed: a thread that is in a read of a pipe holds the exit of the C library)
+        @test occursin("@ExitProcess", threads) == (n >= 2) && occursin("@static_program_main", threads) == (n >= 2)
+    end
+    @test StaticRuntime.can_start_threads(:x86_64, StaticRuntime.Windows()) && !StaticRuntime.can_start_threads(:aarch64, StaticRuntime.Windows())
+
     # the collector asks the system for the stack of the thread
     @test has("@GetCurrentThreadStackLimits") && !has(r"@(getrlimit|pthread_self|pthread_get_stackaddr_np|__libc_stack_end)\b")
     # the clock is the performance counter, and the time of day the file time of the system

@@ -204,14 +204,14 @@ function link_runtime_resolving!(mod::LLVM.Module; system::System = host_system(
     linked = !isempty(needed)
     if linked
         well_known_object!(e, "jl_nothing", nothing) # (the shim refers to it, from the task)
-        link_ir!(mod, shim_ir(nthreads))
+        link_ir!(mod, shim_ir(nthreads, system))
         # (the tags that the shim writes, of `Float32` and of the types that have no small tag, are the addresses of the
         # types in this process: the objects of the types that the code compares them with are in the binary, so they
         # are the numbers of those)
         embed_type_numbers!(e)
         define_exception_names!(e) # (the shim reads the tables: see there)
     end
-    linked |= link_task_switch!(mod, arch)
+    linked |= link_task_switch!(mod, system, arch)
     nthreads >= 2 && gc !== false && declare_heap_sync!(mod) # (the heap, which is linked below, waits and wakes with them)
     linked |= link_thread_sync!(mod, system, arch)
     linked |= link_blas!(mod, blas, system)
@@ -224,7 +224,7 @@ function link_runtime_resolving!(mod::LLVM.Module; system::System = host_system(
         end
     end
     nthreads >= 2 && gc !== false && wrap_blocking_calls!(mod) # (before the heap is linked: the calls that it makes are not wrapped)
-    linked |= link_heap!(mod; gc, finalizers, system, stacks = nthreads >= 1, threads = nthreads >= 2)
+    linked |= link_heap!(mod; gc, finalizers, system, stacks = nthreads >= 1 && !(system isa WebAssembly), threads = nthreads >= 2)
     nthreads >= 2 && (linked |= link_thread_sync!(mod, system, arch)) # (again: the heap, which was linked now, waits and wakes with them) # (the shim, and the code, call `static_alloc`)
     haskey(LLVM.functions(mod), "gpu_gc_pool_alloc") && inline_allocation!(mod, gc)
     linked && run!(GlobalDCEPass(), mod)

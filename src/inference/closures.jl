@@ -511,8 +511,15 @@ is_signature(x) = x isa Tuple || (x isa DataType && x <: Tuple)
 function rooted_arguments(c::Compilation, @nospecialize(args))
     cl = c.closures
     isempty(cl.cfunction_roots) && return args
+    roots = collect(zip(cl.cfunction_roots, cl.cfunction_functions))
+    # (the entry of a library is a list of one: the dispatcher that its functions call)
+    if length(args) >= 1 && args[1] isa Vector && length(args[1]) == 1
+        f, signature = args[1][1]
+        f isa Function && is_signature(signature) || return args
+        return (Tuple[(rooted_entry(f, signature, roots, program_object(c, CFunctionGuard)), signature)], args[2:end]...)
+    end
     length(args) >= 2 && args[1] isa Function && is_signature(args[2]) || return args
-    entry = rooted_entry(args[1], args[2], collect(zip(cl.cfunction_roots, cl.cfunction_functions)), program_object(c, CFunctionGuard))
+    entry = rooted_entry(args[1], args[2], roots, program_object(c, CFunctionGuard))
     return (entry, args[2:end]...)
 end
 

@@ -1,6 +1,6 @@
 # Threads (`nthreads >= 2`, `src/overrides/threads.jl`): OS threads that a program starts, each with the state of its own (the handlers and exceptions, the dummy task, and the chunk that the
 # allocator that does not collect cuts objects from). The tasks, locks and shared objects of the program are tested below; the threads here touch only what they allocate and the slot of the result that they are given.
-# (The macOS and Linux hosts only: `can_start_threads`.)
+# (The hosts where `can_start_threads`: macOS, Linux and Windows.)
 
 const THREADS_HERE = StaticRuntime.can_start_threads(StaticRuntime.program_arch(), StaticRuntime.program_system())
 
@@ -64,8 +64,8 @@ end
     @testset "what a program may ask for" begin
         # (and a collector: with the threads each is stopped for a collection, and the output is the same)
         THREADS_HERE && @test compiled_stdout(threads_program; nthreads = 4) == "first: 1 of 4\nnumbers: [1, 2, 3, 4]\ngood: [1, 1, 1, 1]\n0\n"
-        @test_throws ArgumentError compile_main(threads_program; nthreads = 2, gc = false, target = "wasm64-unknown-unknown")
-        @test_throws ArgumentError compile_main(threads_program; nthreads = 2, gc = false, target = "x86_64-w64-mingw32")
+        # (where there are threads: AArch64 and x86-64 on macOS and Linux, x86-64 on Windows, and WebAssembly, which has workers; and not Windows on AArch64, where the stacks of tasks are not made)
+        @test StaticRuntime.can_start_threads(:x86_64, StaticRuntime.Windows()) && !StaticRuntime.can_start_threads(:aarch64, StaticRuntime.Windows())
     end
 end
 
@@ -274,29 +274,6 @@ function churn_program()
     return 0
 end
 
-# Diagnostics of the crash of `churn_program` that is only seen on ARM Linux (the memory of `ts` is freed while the first thread waits in the join of another): A keeps `ts` in a global as well (a root
-# that is always looked at), B makes the elements references (what the memory has is then looked at, which a memory of plain numbers is not). Remove them when the cause is found
-const CHURN_ROOT = Ref(StaticRuntime.Thread[])
-function churn_program_rooted()
-    work = @cfunction(churn_work, Ptr{Cvoid}, (Ptr{Cvoid},))
-    CHURN_ROOT[] = [StaticRuntime.start_thread(work) for _ in 2:4]
-    churn_work(C_NULL)
-    foreach(StaticRuntime.join_thread, CHURN_ROOT[])
-    println("done")
-    return 0
-end
-
-function churn_program_refs()
-    work = @cfunction(churn_work, Ptr{Cvoid}, (Ptr{Cvoid},))
-    ts = [Ref(StaticRuntime.start_thread(work)) for _ in 2:4]
-    churn_work(C_NULL)
-    for r in ts
-        StaticRuntime.join_thread(r[])
-    end
-    println("done")
-    return 0
-end
-
 function alloc_tasks_program()
     ts = [Threads.@spawn begin
         keep = Vector{Vector{Int}}()
@@ -330,9 +307,12 @@ function timer_program()
     return 0
 end
 
+# the command that runs `exe` and is stopped after a minute (where there is `perl`: on Windows its `exec` goes through a shell, which takes the backslashes of the path for escapes, and the job of CI has a limit of its own)
+alarmed(exe) = Sys.iswindows() ? `$exe` : `perl -e "alarm 60; exec @ARGV" $exe`
+
 @testset "The collector with threads" begin
     if THREADS_HERE
-        cases = ((churn_program, "done\n0\n", ()), (churn_program_rooted, "done\n0\n", ()), (churn_program_refs, "done\n0\n", ()), (alloc_tasks_program, "tasks ok 8 of 8\n0\n", ()), (lock_program, "locked count 16000\n0\n", ()),
+        cases = ((churn_program, "done\n0\n", ()), (alloc_tasks_program, "tasks ok 8 of 8\n0\n", ()), (lock_program, "locked count 16000\n0\n", ()),
                  (channel_program, "channel sum 5050\n0\n", ()), (timer_program, "timers: 1 false false\n0\n", ()), (spawn_program, "on 1 of 4\n[201, 302, 403, 104, 205, 306]\nasync on 1\nchain: 41\n0\n", ()),
                  (for_program, "sum 333833500 threads used 4\nstatic: 820 1 2 3 4 4\ncomposite\n0\n", ()),
                  (shared_program, "ok 4800 of 4800\nsame symbols true\n0\nbye\n", (regexes = ["(\\d+)-(\\w+)"],)))
@@ -341,7 +321,7 @@ end
             for _ in 1:5
                 # (what the program said on stderr and how it ended is kept, for the run that fails: a crash is a signal, and a hang is the alarm)
                 out, err, proc = Pipe(), IOBuffer(), nothing
-                proc = run(pipeline(ignorestatus(`perl -e "alarm 60; exec @ARGV" $exe`); stdout = out, stderr = err); wait = false)
+                proc = run(pipeline(ignorestatus(alarmed(exe)); stdout = out, stderr = err); wait = false)
                 close(out.in)
                 text = read(out, String)
                 wait(proc)
@@ -374,8 +354,13 @@ end
 @testset "A collection does not wait for a thread in a blocking call" begin
     if THREADS_HERE
         exe = compile_main(blocked_reader_program; nthreads = 2, gc = true)
-        out = read(pipeline(pipeline(`sh -c "sleep 6"`, ignorestatus(`perl -e "alarm 60; exec @ARGV" $exe`)); stderr = devnull), String)
+        err = IOBuffer()
+        t0 = time()
+        io = open(pipeline(pipeline(`sh -c "sleep 6"`, ignorestatus(alarmed(exe))); stderr = err), "r") # (what it says on stderr and how it ended are kept, for a run that fails)
+        out = read(io, String)
+        wait(io)
         @test out == "200000 fast\n0\n"
+        out == "200000 fast\n0\n" || @info "The reader did not give what it should" stdout = out stderr = String(take!(err)) exit = io.processes[end].exitcode signal = io.processes[end].termsignal seconds = round(time() - t0; digits = 1)
     end
 end
 
@@ -413,7 +398,7 @@ end
         for gc in (true, 400)
             exe = compile_main(finalizer_threads_program; nthreads = 4, gc)
             for _ in 1:5
-                out = read(pipeline(ignorestatus(`perl -e "alarm 60; exec @ARGV" $exe`); stderr = devnull), String)
+                out = read(pipeline(ignorestatus(alarmed(exe)); stderr = devnull), String)
                 @test out == "twice 0 most ran true\n0\n"
             end
         end

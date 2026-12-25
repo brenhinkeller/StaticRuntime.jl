@@ -156,9 +156,8 @@ class MemoryFS {
   list(path = '/') { return this.readdirSync(path); }
 }
 
-// the platform of a host in a browser, with its files, which are in memory, and the module's bytes
-async function browserPlatform(source, { env = {}, files = {}, stdin = '', stdout = (text) => console.log(text.replace(/\n$/, '')), stderr = (text) => console.error(text.replace(/\n$/, '')), cwd = '/' }) {
-  const bytes = source instanceof WebAssembly.Module || source instanceof Uint8Array ? source : source instanceof ArrayBuffer ? new Uint8Array(source) : new Uint8Array(await (await (source instanceof Response ? source : fetch(source))).arrayBuffer());
+// the platform of a host in a browser, with its files, which are in memory (the module's bytes are not here: see `browserPlatform`)
+function memoryPlatform({ env = {}, files = {}, stdin = '', stdout = (text) => console.log(text.replace(/\n$/, '')), stderr = (text) => console.error(text.replace(/\n$/, '')), cwd = '/' }) {
   const decoders = { 1: new TextDecoder(), 2: new TextDecoder() }, sinks = { 1: stdout, 2: stderr };
   const memory = new MemoryFS((fd, chunk) => { const text = decoders[fd].decode(chunk, { stream: true }); if (text) sinks[fd](text); }, typeof stdin === 'string' ? new TextEncoder().encode(stdin) : stdin);
   for (const [path, data] of Object.entries(files)) memory.put(path, data);
@@ -172,13 +171,56 @@ async function browserPlatform(source, { env = {}, files = {}, stdin = '', stdou
   };
   const finish = () => { for (const f of exits) f(); [1, 2].forEach((fd) => { const t = decoders[fd].decode(); if (t) sinks[fd](t); }); };
   const results = { readFile: (path) => memory.readFile(path), list: (path) => memory.list(path), fs: memory };
-  return { bytes, platform, finish, results };
+  return { platform, finish, results };
+}
+
+// The threads of a program (`NTHREADS`, from the compilation: more than 1 where the program was made with `nthreads`) are Web Workers that run this file, and have the module and its memory, which is shared (the page has to be isolated from other
+// origins, `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp`, to have `SharedArrayBuffer`). The workers are started, and have said that they are ready, before the program begins: it waits for the others
+// while it runs (and the page of a program that waits does not start workers, which a browser does only when it is free), and it can not wait on the main thread of a page, so a program that has threads runs in a Worker of its own.
+// What a worker prints is sent to the one that started it, which says it when it is free again (when the program that has called it has returned): a thread has files of its own, in memory, as the first has.
+const THREAD_WORKER = 'static-thread';
+if (typeof WorkerGlobalScope !== 'undefined' && self instanceof WorkerGlobalScope && self.name === THREAD_WORKER) {
+  self.onmessage = ({ data }) => {
+    const sink = (fd) => (text) => postMessage({ type: 'out', fd, text });
+    const { platform, finish } = memoryPlatform({ env: data.env, cwd: data.cwd, stdout: sink(1), stderr: sink(2) });
+    instantiate(platform, data.module, undefined, data).runThread(data.block);
+    finish();
+    postMessage({ type: 'done' });
+  };
+  postMessage({ type: 'ready' });
+}
+
+// the workers of the other threads, ready (a thread that the program starts takes one of them)
+async function startThreads(platform, env, cwd, out) {
+  const pool = [];
+  for (let i = 1; i < NTHREADS; i++) {
+    const worker = new Worker(import.meta.url, { type: 'module', name: THREAD_WORKER });
+    await new Promise((resolve, reject) => { worker.onmessage = ({ data }) => data.type === 'ready' && resolve(); worker.onerror = (e) => reject(new Error(`a thread could not be started: ${e.message}`)); });
+    worker.onmessage = ({ data }) => data.type === 'out' && out(data.fd, data.text);
+    pool.push(worker);
+  }
+  platform.spawn = (data) => {
+    const worker = pool.pop();
+    if (!worker) throw new Error('no worker is left for a thread');
+    worker.postMessage({ ...data, env, cwd });
+  };
+  return () => pool.splice(0).forEach((w) => w.terminate());
+}
+
+// the platform of a host in a browser, with the module's bytes and the workers that the program has for its threads
+async function browserPlatform(source, options) {
+  const bytes = source instanceof WebAssembly.Module || source instanceof Uint8Array ? source : source instanceof ArrayBuffer ? new Uint8Array(source) : new Uint8Array(await (await (source instanceof Response ? source : fetch(source))).arrayBuffer());
+  const { platform, finish, results } = memoryPlatform(options);
+  const { env = {}, stdout = (text) => console.log(text.replace(/\n$/, '')), stderr = (text) => console.error(text.replace(/\n$/, '')) } = options;
+  const stop = NTHREADS > 1 ? await startThreads(platform, env, platform.process.cwd(), (fd, text) => (fd === 1 ? stdout : stderr)(text)) : () => {};
+  return { bytes, platform, finish: () => { stop(); finish(); }, results, stop };
 }
 
 // what a program exports as `run`
 async function run(source, options = {}) {
   const { bytes, platform, finish, results } = await browserPlatform(source, options);
   const exitCode = runProgram(platform, bytes, ['program', ...(options.args ?? [])], options.imports);
+  if (NTHREADS > 1) await new Promise((resolve) => setTimeout(resolve, 0)); // (what the threads said is delivered)
   finish();
   return { exitCode, ...results };
 }

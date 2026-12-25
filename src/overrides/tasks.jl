@@ -3,25 +3,27 @@
 # A `Task` is an object like any other here (made by `make_task`: its `code` is the function that it runs), and `current_task()` is the one that is running (the main one, made when it is first asked for, is a `Task` that has
 # no code). A task that is scheduled (`schedule`, `@async`, `Threads.@spawn`: `enq_work`) waits in a queue.
 #
-# With `nthreads = 1`, where the program can switch stacks (`have_stacks()`: AArch64 and x86-64, not Windows), a task has a stack of its own, and `wait()` is Julia's: the task that waits gives the thread to the next one of the queue (a switch of
+# With `nthreads = 1`, where the program can switch stacks (`have_stacks()`: AArch64 and x86-64, not AArch64 on Windows), a task has a stack of its own, and `wait()` is Julia's: the task that waits gives the thread to the next one of the queue (a switch of
 # stacks: `static_swap_context`, which keeps the registers of the stack that it leaves on it), and goes on when something schedules it again. A task that ends gives the thread to the next one, and its stack is freed by it. The order is
 # the order of Julia's scheduler on one thread, and a task is resumed wherever it was, so a producer and a consumer that hand a value to each other many times, a lock that is waited for, and a `Channel` that makes `put!` wait are what
 # they are in Julia. A task that waits while nothing is scheduled and no `sleep` is pending is a deadlock, which is an error here (in Julia it waits for ever), told to the task that waits. What a switch keeps of a task that it leaves
 # is what the runtime has of the task: the handlers of the `try`s that it is in, the exceptions that it is handling, and its scope (`static_task_save`, `static_task_load`). The stacks of the tasks that wait are looked at by the collector
 # (the table of `TASK_STACKS`), from where they were left to their bases.
 #
-# With `nthreads = 0` (the default), or where it can not (WebAssembly, Windows), the tasks run to completion, on the stack of the one that waits (`nested_wait`): they run when something waits, in the order that they were scheduled, and a task that waits, `yield`s or
+# With `nthreads = 0` (the default), or where it can not (WebAssembly: where a program with threads has them, each thread waits for work and runs the tasks that are put on it, each to its end, in `threaded_nested_wait`), the tasks run to completion, on the stack of the one that waits (`nested_wait`): they run when something waits, in the order that they were scheduled, and a task that waits, `yield`s or
 # `sleep`s goes on only when those that it ran have returned (so the order of the tasks that wait is the reverse of the order in which they stopped, a `Channel` holds all that is put in it, and a lock that is held by a task that waits
 # can not be waited for). A program in which tasks hand values to each other many times stops with a message that says so, as does one in which every task waits for something that none gives (a deadlock).
 #
 # (`Task` has fields for what Julia's scheduler keeps in them: `last_started_running_at` says that it was started, here, and `sticky` that it stays on the thread that schedules it (`@async`; `Threads.@spawn` makes a task that is not); `invoked`, which is for the runtime of
 # Julia, keeps the `TaskContext` of a task that has a stack.)
 
-# whether a program for the architecture and the system can switch stacks: the registers that a function keeps are those of AArch64 and of the System V ABI of x86-64 (a program for Windows has another)
-can_switch_stacks(arch::Symbol, system::System) = (arch === :aarch64 || arch === :x86_64) && !(system isa Windows)
+# whether a program for the architecture and the system can switch stacks: the registers that a function keeps are those of AArch64, of the System V ABI of x86-64, and of the ABI of Windows (x86-64)
+can_switch_stacks(arch::Symbol, system::System) = arch === :x86_64 || (arch === :aarch64 && !(system isa Windows))
 
-# whether a program for the architecture and the system can have threads: those that can switch stacks, with the threads of the library of the system (cosmopolitan has its own)
+# whether a program for the architecture and the system can have threads: those that can switch stacks, with the threads of the library of the system (cosmopolitan has its own), and WebAssembly's
 can_start_threads(arch::Symbol, system::System) = can_switch_stacks(arch, system) && !(system isa Linux{:cosmo})
+# (WebAssembly has threads that are workers on a memory that they share, and no stacks to switch: a thread there runs the tasks that are put on it to their ends. See `src/runtime/wasm/`)
+can_start_threads(::Symbol, ::WebAssembly) = true
 
 # whether a task has a stack of its own: `nthreads = 1` was asked for (`program_nthreads()`), and the program can switch stacks. Without it the tasks run to completion (`nested_wait`)
 have_stacks() = program_nthreads() >= 1 && can_switch_stacks(program_arch(), program_system())
@@ -375,7 +377,17 @@ end
 const TASK_STACK_BYTES = 4 << 20 # (memory that the system gives as it is used)
 
 # how a task begins on its stack: the bytes that `static_swap_context` takes off a stack, and where in them is the address that it returns to (see `TASK_SWITCH_IR`)
-task_frame() = program_arch() === :aarch64 ? (176, 88) : (64, 48)
+task_frame() = program_arch() === :aarch64 ? (176, 88) : program_system() isa Windows ? (312, 248) : (64, 48)
+
+# what else a new stack has in its frame: that of Windows has the words of the thread's block that say where the stack is (the base, the limit of what is committed of it, and where it was allocated: the
+# switch puts them there), and has room above the address that it returns to for what the function that begins calls with (32 bytes that the callee may write, which is what the 56 bytes of the frame past it are for)
+@inline function task_frame_init!(sp::UInt, stack::Ptr{UInt8}, top::UInt)
+    program_system() isa Windows || return nothing
+    unsafe_store!(Ptr{UInt}(sp), UInt(stack), 21)             # (`%gs:0x1478`: where the stack was allocated)
+    unsafe_store!(Ptr{UInt}(sp), UInt(stack) + STACK_GUARD, 22) # (`%gs:0x10`: the limit)
+    unsafe_store!(Ptr{UInt}(sp), top, 23)                      # (`%gs:0x08`: the base)
+    return nothing
+end
 
 # where the frame has the register that holds the state of the thread (`x28` of AArch64, which the C library of cosmopolitan reads for `errno` and the like): it is the running thread's, which every task has, and not zero, as the rest of the frame is. There is none for x86-64
 task_thread_register_at() = program_arch() === :aarch64 ? 72 : -1
@@ -416,6 +428,14 @@ end
 const STACK_GUARD = 16384
 
 function map_stack()
+    if program_system() isa Windows
+        # (reserved and committed, as the system does not give memory as it is used to what is not its own stack; the lowest pages can not be touched)
+        p = @symbolcall VirtualAlloc(Ptr{UInt8}(0)::Ptr{UInt8}, UInt(TASK_STACK_BYTES)::UInt, UInt32(0x3000)::UInt32, UInt32(4)::UInt32)::Ptr{UInt8}
+        p == C_NULL && error("out of memory: the stack of a task")
+        old = UInt32[0]
+        GC.@preserve old @symbolcall VirtualProtect(p::Ptr{UInt8}, UInt(STACK_GUARD)::UInt, UInt32(1)::UInt32, pointer(old)::Ptr{UInt32})::Int32
+        return p
+    end
     ref = Ref{Ptr{UInt8}}(C_NULL)
     ccall(:posix_memalign, Cint, (Ptr{Ptr{UInt8}}, Csize_t, Csize_t), ref, STACK_GUARD, TASK_STACK_BYTES) == 0 || error("out of memory: the stack of a task")
     ccall(:mprotect, Cint, (Ptr{UInt8}, Csize_t, Cint), ref[], STACK_GUARD, Cint(0))
@@ -424,6 +444,10 @@ end
 
 # the memory of a stack, given back (the guard can be touched again first: it is the memory of `free`)
 function unmap_stack(p::Ptr{UInt8})
+    if program_system() isa Windows
+        @symbolcall VirtualFree(p::Ptr{UInt8}, UInt(0)::UInt, UInt32(0x8000)::UInt32)::Int32
+        return nothing
+    end
     ccall(:mprotect, Cint, (Ptr{UInt8}, Csize_t, Cint), p, STACK_GUARD, Cint(3))
     ccall(:free, Cvoid, (Ptr{UInt8},), p)
     return nothing
@@ -454,6 +478,7 @@ function context(sch::Scheduler, t::Task)::TaskContext
             unsafe_store!(Ptr{UInt}(sp), UInt(0), i)
         end
         unsafe_store!(Ptr{UInt}(sp + return_at), UInt(@cfunction(task_entry, Cvoid, ())))
+        task_frame_init!(sp, stack, top)
         thread_at = task_thread_register_at()
         thread_at >= 0 && unsafe_store!(Ptr{UInt}(sp + thread_at), ccall(:static_thread_register, UInt, ()))
         c = TaskContext(slot, top, top, stack, Any[])
@@ -648,6 +673,7 @@ end
 # run, in order, until it is one of them: the value that it was scheduled with is what `wait` gives (or the error, if it
 # was scheduled with one)
 function nested_wait()
+    have_threads() && return threaded_nested_wait()
     sch = scheduler()
     me = current_task()
     skipped = 0
@@ -678,6 +704,34 @@ function nested_wait()
             push!(sch.runqueue, t)
             skipped += 1
             skipped > length(sch.runqueue) && error("a task that waits was woken, but it is lower on the stack than the one that is running, and goes on only when this one returns: the tasks of a program run one at a time, each to its end")
+        end
+    end
+end
+
+# `wait()` where the tasks run to completion and the program has threads (WebAssembly's): the thread runs what is scheduled for it, to its end, as `nested_wait` does, and when there is none it waits (`wait_for_work!`) for a task that
+# another thread puts in its inbox, or for a timer. The task that waits goes on when it is the one that comes. A task that waits lower on the stack and is woken is held until this one returns (what it is waiting for may be in
+# what is run above it, so that is a deadlock, which is said to the task that waits here when that is the main task's)
+function threaded_nested_wait()
+    sch = scheduler()
+    me = current_task()
+    held = nothing
+    while true
+        t = wait_for_work!(sch)
+        if t === me
+            held === nothing || for h in Iterators.reverse(held)
+                pushfirst!(sch.runqueue, h)
+            end
+            return task_result!(me)
+        elseif !task_started(t)
+            nested_run_task!(t)
+        else
+            if t === sch.main && getfield(t, :_isexception)
+                setfield!(t, :_isexception, false)
+                setfield!(t, :result, nothing)
+                error(DEADLOCK_MESSAGE)
+            end
+            held === nothing && (held = Task[])
+            push!(held, t)
         end
     end
 end

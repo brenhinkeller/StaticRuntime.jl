@@ -69,7 +69,7 @@ function checkRelaxedFma(bytes) {
 }
 
 // `instantiate` makes the instance of a module with the functions that it imports; `runProgram` runs the `main` of a program, and a library is called with `wrapLibrary` (`library.js`)
-function instantiate(P, wasmBytes, imported = {}) {
+function instantiate(P, wasmBytes, imported = {}, shared = null) {
 const { fs, os, process } = P;
 const module = wasmBytes instanceof WebAssembly.Module ? wasmBytes : (checkRelaxedFma(wasmBytes), new WebAssembly.Module(wasmBytes)); // (a module that is compiled is instantiated again without being compiled again)
 let memory, instance;
@@ -81,45 +81,68 @@ class Exit extends Error { constructor(code) { super('exit'); this.code = code; 
 // The allocator of the C library (`calloc`, `malloc`, `realloc`, `free`): blocks have a header of 16 bytes (their size) before them. Small sizes are rounded up to a power of two and freed blocks of each size
 // are reused; a large block is a number of pages, freed blocks of each number of pages are reused. When there is no block of a size, the memory is grown. Memory that can't be grown is `NULL`, as in C,
 // and the program (the runtime of Julia) stops with "Out of memory error".
+// What it keeps is words of `state`, which the threads of a program share (each has an instance of the module and this host, and a lock word guards the state): the end of what has been handed out and of
+// the memory that is there, the free blocks of each size (a list, through the first word of each block), and the exit status of the thread that ended the program (the word `EXIT_AT`: that status and 1, or 0).
 const HEADER = 16n, PAGE = 65536n, LARGE = 1048576n;
-let top = 0n, limit = 0n;                          // the end of what has been handed out, and of the memory that is there
-const freeSmall = new Map(), freeLarge = new Map();  // size (or pages) => the addresses of the free blocks
-let inUse = 0n, peak = 0n;
+const LOCK = 0, TOP = 1, LIMIT = 2, IN_USE = 3, PEAK = 4, LARGE_HEAD = 5, SMALL_HEADS = 6, EXIT_AT = 40; // (a size class is 32 << k, up to 1 MiB: 16 of them)
+const limits = shared ? null : memoryLimits(wasmBytes);  // (the memory that the module imports, if it does: it has threads, and the memory is shared)
+const state = shared ? shared.state : new BigInt64Array(limits && limits.shared ? new SharedArrayBuffer(8 * 48) : new ArrayBuffer(8 * 48));
+const locked = (f) => { while (Atomics.compareExchange(state, LOCK, 0n, 1n) !== 0n); try { return f(); } finally { Atomics.store(state, LOCK, 0n); } };
 function growTo(bytes) {                           // false if the memory can't be grown (its limit, or the machine's)
   const pages = (bytes + PAGE - 1n) / PAGE;
   try { memory.grow(pages); } catch (e) { if (e instanceof RangeError) return false; throw e; }
-  limit = BigInt(memory.buffer.byteLength);
+  state[LIMIT] = BigInt(memory.buffer.byteLength);
   return true;
 }
 function sizeClass(n) { let c = 32n; while (c < n) c <<= 1n; return c; }
+const classIndex = (size) => SMALL_HEADS + Number(BigInt(size).toString(2).length - 6); // (32 is 100000 in binary: 6 digits, the first)
+function takeFree(size, large) {                   // a free block of exactly `size`, or 0n
+  if (!large) {
+    const at = classIndex(size), head = state[at];
+    if (head === 0n) return 0n;
+    state[at] = dv().getBigUint64(Number(head + HEADER), true);
+    return head;
+  }
+  let previous = 0n, block = state[LARGE_HEAD];
+  while (block !== 0n) {
+    const next = dv().getBigUint64(Number(block + HEADER), true);
+    if (dv().getBigUint64(Number(block), true) === size) {
+      if (previous === 0n) state[LARGE_HEAD] = next; else dv().setBigUint64(Number(previous + HEADER), next, true);
+      return block;
+    }
+    previous = block; block = next;
+  }
+  return 0n;
+}
 function allocate(bytes) {                         // an address of `bytes` zeroed bytes, or 0n
   if (bytes < 0n) return 0n;
   const large = bytes + HEADER > LARGE;
   const size = large ? ((bytes + HEADER + PAGE - 1n) / PAGE) * PAGE : sizeClass(bytes + HEADER);
-  const key = large ? size / PAGE : size;
-  const list = (large ? freeLarge : freeSmall).get(key);
-  let block;
-  if (list && list.length) {
-    block = list.pop();
-    u8().fill(0, Number(block + HEADER), Number(block + size));
-  } else {
-    if (top + size > limit) {
-      const want = size > 4194304n ? size : 4194304n; // (at least 4 MiB at a time)
-      if (!growTo(want)) { if (!growTo(size)) return 0n; }
+  return locked(() => {
+    let block = takeFree(size, large);
+    if (block !== 0n) {
+      u8().fill(0, Number(block + HEADER), Number(block + size));
+    } else {
+      if (state[TOP] + size > state[LIMIT]) {
+        const want = size > 4194304n ? size : 4194304n; // (at least 4 MiB at a time)
+        if (!growTo(want)) { if (!growTo(size)) return 0n; }
+      }
+      block = state[TOP]; state[TOP] += size;      // (new pages are zero)
     }
-    block = top; top += size;                      // (new pages are zero)
-  }
-  dv().setBigUint64(Number(block), size, true);
-  inUse += size; if (inUse > peak) peak = inUse;
-  return block + HEADER;
+    dv().setBigUint64(Number(block), size, true);
+    state[IN_USE] += size; if (state[IN_USE] > state[PEAK]) state[PEAK] = state[IN_USE];
+    return block + HEADER;
+  });
 }
 function release(p) {
   if (p === 0n) return;
-  const block = p - HEADER, size = dv().getBigUint64(Number(block), true);
-  const large = size > LARGE, key = large ? size / PAGE : size, map = large ? freeLarge : freeSmall;
-  if (!map.has(key)) map.set(key, []);
-  map.get(key).push(block);
-  inUse -= size;
+  locked(() => {
+    const block = p - HEADER, size = dv().getBigUint64(Number(block), true);
+    const large = size > LARGE, at = large ? LARGE_HEAD : classIndex(size);
+    dv().setBigUint64(Number(p), state[at], true);
+    state[at] = block;
+    state[IN_USE] -= size;
+  });
 }
 const blockSize = (p) => dv().getBigUint64(Number(p - HEADER), true) - HEADER;
 
@@ -310,7 +333,7 @@ const STRERROR = { 0: 'Success', 1: 'Operation not permitted', 2: 'No such file 
                    13: 'Permission denied', 16: 'Device or resource busy', 17: 'File exists', 18: 'Invalid cross-device link', 20: 'Not a directory', 21: 'Is a directory', 22: 'Invalid argument',
                    24: 'Too many open files', 27: 'File too large', 28: 'No space left on device', 29: 'Illegal seek', 30: 'Read-only file system', 36: 'File name too long', 39: 'Directory not empty',
                    40: 'Too many levels of symbolic links' };
-let errnoPtr = 0n;
+let errnoPtr = 0n;                                 // (shared: a thread has the same one as the first)
 const fail = (e) => { dv().setInt32(Number(errnoPtr), ERRNO[e && e.code] || 5, true); return -1; };
 // (the program's temporary directory is `/tmp`, which is not a directory on Windows: it is the user's temporary directory there)
 const pathOf = (p) => { const s = cstring(p).toString(); return (typeof process !== 'undefined' && process.platform === 'win32' && process.env.TEMP && (s === '/tmp' || s.startsWith('/tmp/'))) ? process.env.TEMP + s.slice(4) : s; };
@@ -416,6 +439,14 @@ const env = {
   realloc: (p, size) => { if (p === 0n) return allocate(size); if (size === 0n) { release(p); return 0n; } const old = blockSize(p); if (size <= old) return p; const q = allocate(size); if (q === 0n) return 0n; u8().copyWithin(Number(q), Number(p), Number(p + old)); release(p); return q; },
   free: (p) => release(p),
   exit: (code) => { throw new Exit(code); },
+  sched_yield: () => 0,                            // (a thread of the program is a thread of the machine: what waits for another looks again)
+  // a thread of the program: a worker, which makes an instance of the module on the memory and starts at `static_thread_entry` (see `thread_start_ir`)
+  static_host_thread_spawn: (block) => {
+    if (!P.spawn || !(limits || shared)) return 0n;
+    try { P.spawn({ module, memory, state, errnoPtr, block }); P.spawned = true; return 1n; } catch (e) { return 0n; }
+  },
+  // a thread that waits looks whether one of the others ended the program (`exit`, an error), and ends it too, with the status that the other gave
+  static_host_check_exit: () => { flushStdout(); const at = Atomics.load(state, EXIT_AT); if (at !== 0n) throw new Exit(Number(at) - 1); },
   strlen: (p) => BigInt(cstring(p).length),
   memchr: (p, c, n) => { const i = u8().subarray(Number(p), Number(p + n)).indexOf(Number(c) & 255); return i < 0 ? 0n : p + BigInt(i); },
   memcmp: (a, b, n) => { const m = u8(); for (let i = 0; i < Number(n); i++) { const d = m[Number(a) + i] - m[Number(b) + i]; if (d !== 0) return d < 0 ? -1 : 1; } return 0; },
@@ -451,6 +482,7 @@ if (process.env.STATIC_RUNTIME_WASM_PROFILE) {
 const imports = { env };
 const pending = { bytes: undefined };   // (what a function of the page returned, an array or a string, until the module has copied it)
 for (const i of WebAssembly.Module.imports(module)) {
+  if (i.kind === 'memory') continue;           // (the host makes it, below)
   if (i.module === 'env' && i.name === '__jsimport:%result:Ptr,Int:Nothing') {
     env[i.name] = (address) => {
       const held = pending.bytes;
@@ -463,12 +495,65 @@ for (const i of WebAssembly.Module.imports(module)) {
   if (i.module === 'env' && i.name.startsWith('__jsimport:')) { env[i.name] = jsImport(i.name, imported, () => u8(), pending); continue; }
   if (i.module !== 'env' || !(i.name in env)) throw new Error(`the program needs ${i.module}.${i.name}, which the host does not have`);
 }
+// A module that has threads imports the memory, which is shared, and says how large it may be: the host makes it (and a thread is given the same)
+if (shared) imports.env.memory = shared.memory;
+else if (limits) imports.env.memory = new WebAssembly.Memory({ initial: limits.initial, maximum: limits.maximum, shared: limits.shared, address: 'i64' });
 instance = new WebAssembly.Instance(module, imports);
-memory = instance.exports.memory;
-top = limit = BigInt(memory.buffer.byteLength);
-errnoPtr = allocate(16n);                    // (the program's own data and stack are all of that: blocks come after it)
+memory = imports.env.memory ?? instance.exports.memory;
+if (!shared) {
+  state[TOP] = state[LIMIT] = BigInt(memory.buffer.byteLength);
+  errnoPtr = allocate(16n);                  // (the program's own data and stack are all of that: blocks come after it)
+} else {
+  errnoPtr = shared.errnoPtr;
+}
+// (the variables of a thread that are its own: a block of the size that the module says, which `__wasm_init_tls` is given. The first thread has one made here, the others by whoever starts them)
+const tlsSize = instance.exports.__tls_size ? Number(instance.exports.__tls_size.value) : 0;
+if (!shared && tlsSize > 0) {
+  const align = BigInt(instance.exports.__tls_align.value), block = allocate(BigInt(tlsSize) + align);
+  instance.exports.__wasm_init_tls((block + align - 1n) & ~(align - 1n));
+}
 
-return { instance, allocate, release, flush: flushStdout, bytes: u8, view: dv, Exit };
+// what a worker does when it is started for the thread whose block is `block` (see `thread_start_ir`): its stack and its thread-local variables, and the function that the thread runs
+function runThread(block) {
+  const at = Number(block);
+  instance.exports.__stack_pointer.value = dv().getBigUint64(at + 48, true);
+  if (tlsSize > 0) instance.exports.__wasm_init_tls(dv().getBigUint64(at + 64, true));
+  try { instance.exports.static_thread_entry(block); } catch (e) {
+    // (what is not an `exit` is a trap: the thread says so, and the program ends, as it does when one of its threads calls `exit(1)`: the others would wait for it)
+    if (!(e instanceof Exit)) fs.writeSync(2, `${e && e.stack ? e.stack : e}\n`);
+    flushStdout();
+    const code = e instanceof Exit ? e.code : 1;
+    Atomics.compareExchange(state, EXIT_AT, 0n, BigInt(code) + 1n); // (the first to say it ends the program)
+    return code;
+  }
+  flushStdout();
+  return 0;
+}
+
+return { instance, allocate, release, flush: flushStdout, bytes: u8, view: dv, Exit, runThread };
+}
+
+// the memory that a module imports, from the section of the imports of the binary: `{ initial, maximum, shared }` in pages, or null where it has none to import (JavaScript can not look at the limits)
+function memoryLimits(bytes) {
+  if (bytes instanceof WebAssembly.Module) return null;
+  const b = new Uint8Array(bytes);
+  let i = 8;
+  const leb = () => { let r = 0n, shift = 0n, x; do { x = b[i++]; r |= BigInt(x & 127) << shift; shift += 7n; } while (x & 128); return r; };
+  while (i < b.length) {
+    const id = b[i++], size = Number(leb()), end = i + size;
+    if (id === 2) {
+      for (let n = Number(leb()); n > 0; n--) {
+        for (let k = 0; k < 2; k++) { const length = Number(leb()); i += length; }  // (the names of the module and of the import)
+        const kind = b[i++];
+        if (kind === 0 || kind === 4) { if (kind === 4) i++; leb(); }
+        else if (kind === 1) { i++; const flags = b[i++]; leb(); if (flags & 1) leb(); }
+        else if (kind === 2) { const flags = b[i++], initial = leb(), maximum = (flags & 1) ? leb() : undefined; return { initial, maximum, shared: !!(flags & 2) }; }
+        else i += 2;
+      }
+    }
+    i = end;
+  }
+  return null;
 }
 
 function runProgram(P, wasmBytes, args, imported) {

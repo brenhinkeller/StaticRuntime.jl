@@ -575,7 +575,35 @@ function before_renaming!(mod, target::Target{<:Windows})
     define_windows_libc!(mod, system_of(target))
 end
 
-after_renaming!(mod, target::Target{<:Windows}; prepare) = define_windows_streams!(mod, system_of(target))
+function after_renaming!(mod, target::Target{<:Windows}; prepare)
+    define_windows_streams!(mod, system_of(target))
+    windows_exit_directly!(mod)
+end
+
+# A program for Windows that has threads ends `main` with `ExitProcess`, after the streams are flushed, and not by returning to the C library, which ends the process once it has run its own exit: that waits for a
+# thread that is in a read of a pipe, where the system holds the thread (and so the process) until the read has returned. The functions that the program registers with `atexit` are run by the C library when it exits, so
+# a program that has any (it declares `atexit`) is left as it is, and so is one that has no threads.
+function windows_exit_directly!(mod::LLVM.Module)
+    fns = LLVM.functions(mod)
+    defined(name) = haskey(fns, name) && !LLVM.isdeclaration(fns[name])
+    defined("main") && defined("static_thread_spawn") && !haskey(fns, "atexit") || return nothing
+    inner = fns["main"]
+    LLVM.name!(inner, "static_program_main")
+    LLVM.linkage!(inner, LLVM.API.LLVMInternalLinkage)
+    i32, ptr = LLVM.IntType(32), LLVM.PointerType()
+    flush = haskey(fns, "fflush") ? fns["fflush"] : LLVM.Function(mod, "fflush", LLVM.FunctionType(i32, [ptr]))
+    exit = haskey(fns, "ExitProcess") ? fns["ExitProcess"] : LLVM.Function(mod, "ExitProcess", LLVM.FunctionType(LLVM.VoidType(), [i32]))
+    push!(LLVM.function_attributes(exit), LLVM.EnumAttribute("noreturn"))
+    main = LLVM.Function(mod, "main", LLVM.FunctionType(i32, [i32, ptr]))
+    LLVM.@dispose builder = LLVM.IRBuilder() begin
+        LLVM.position!(builder, LLVM.at_end(LLVM.BasicBlock(main, "entry")))
+        result = LLVM.call!(builder, LLVM.function_type(inner), inner, LLVM.Value[LLVM.parameters(main)...])
+        LLVM.call!(builder, LLVM.function_type(flush), flush, LLVM.Value[LLVM.null(ptr)]) # (every stream that was written to)
+        LLVM.call!(builder, LLVM.function_type(exit), exit, LLVM.Value[result])
+        LLVM.unreachable!(builder)
+    end
+    return nothing
+end
 
 startup_prologue(::Target{<:Windows}) = windows_startup_prologue
 
