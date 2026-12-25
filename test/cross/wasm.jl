@@ -106,10 +106,12 @@ end
 function wasm_spawn_program()
     println("on ", Threads.threadid(), " of ", Threads.nthreads())
     ts = [Threads.@spawn (Threads.threadid() * 100 + i) for i in 1:6]
-    println([fetch(t)::Int for t in ts])
+    spawned = [fetch(t)::Int for t in ts]
+    println("spawned ", all(i -> 1 <= spawned[i] ÷ 100 <= 4 && spawned[i] % 100 == i, 1:6))
     a = Threads.@spawn (sleep(0.02); Threads.threadid())
     b = Threads.@spawn (fetch(a) * 10 + Threads.threadid())
-    println("chain: ", fetch(b))
+    chain = fetch(b)
+    println("chain: ", 1 <= chain ÷ 10 <= 4 && 1 <= chain % 10 <= 4)
     l = ReentrantLock()
     n = Ref(0)
     ls = [Threads.@spawn (for _ in 1:500; lock(l); try; n[] += 1; finally; unlock(l); end; end) for _ in 1:8]
@@ -128,6 +130,9 @@ function wasm_spawn_program()
     Threads.@threads for i in 1:m
         v[i] = i * i
         ids[i] = Threads.threadid()
+        t0 = time_ns() # (some work for each: a thread that has nothing to run takes the tasks of the others, and workers take a while to start)
+        while time_ns() - t0 < 500_000
+        end
     end
     println("sum ", sum(v), " threads used ", length(unique(ids)))
     r = try
@@ -181,7 +186,7 @@ end
         # tasks on the threads (`Threads.@spawn`, locks, channels, `@threads`): the threads wait for work, and the tasks run on them each to its end
         dir = mktempdir()
         compile_executable(StaticRuntime.make_main(wasm_spawn_program), entry, dir, "spawn"; target = triple, nthreads = 4, gc = true)
-        want = "on 1 of 4\n[201, 302, 403, 104, 205, 306]\nchain: 41\nlocked count 4000\nchannel sum 5050\nsum 21413400 threads used 4\ncomposite\n0\n"
+        want = "on 1 of 4\nspawned true\nchain: true\nlocked count 4000\nchannel sum 5050\nsum 21413400 threads used 4\ncomposite\n0\n"
         for _ in 1:5
             @test run_program(`$node $(joinpath(dir, "spawn.mjs"))`) == (want, "", 0)
         end

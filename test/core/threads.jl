@@ -114,16 +114,19 @@ function sync_program()
     return 0
 end
 
-# Tasks on the threads (`overrides/tasks.jl`, "Threads"): `Threads.@spawn` puts the tasks on the threads in turn, from the one after the one that spawns, and `@async` keeps them on the thread that makes them
+# Tasks on the threads (`overrides/tasks.jl`, "Threads"): `Threads.@spawn` puts the tasks on the threads in turn, from the one after the one that spawns (a thread that has nothing to run may take one that has not started from another,
+# so which thread runs a task is not the one that it was put on, and the program says only that it is one of the threads), and `@async` keeps them on the thread that makes them
 function spawn_program()
     println("on ", Threads.threadid(), " of ", Threads.nthreads())
     ts = [Threads.@spawn (Threads.threadid() * 100 + i) for i in 1:6]
-    println([fetch(t)::Int for t in ts])
+    spawned = [fetch(t)::Int for t in ts]
+    println("spawned ", all(i -> 1 <= spawned[i] ÷ 100 <= 4 && spawned[i] % 100 == i, 1:6))
     println("async on ", fetch(@async Threads.threadid()))
     # a task that waits for another, on other threads (the first is woken from the inbox of its thread)
     a = Threads.@spawn (sleep(0.02); Threads.threadid())
     b = Threads.@spawn (fetch(a) * 10 + Threads.threadid())
-    println("chain: ", fetch(b))
+    c = fetch(b)
+    println("chain: ", 1 <= c ÷ 10 <= 4 && 1 <= c % 10 <= 4)
     return 0
 end
 
@@ -137,7 +140,7 @@ end
 @testset "Tasks on threads" begin
     if THREADS_HERE
         exe = compile_main(spawn_program; nthreads = 4, gc = false)
-        want = "on 1 of 4\n[201, 302, 403, 104, 205, 306]\nasync on 1\nchain: 41\n0\n"
+        want = "on 1 of 4\nspawned true\nasync on 1\nchain: true\n0\n"
         for _ in 1:20 # (what is not right shows in some of the runs)
             @test read(`$exe`, String) == want
         end
@@ -181,6 +184,9 @@ function for_program()
     Threads.@threads for i in 1:n
         a[i] = i * i
         ids[i] = Threads.threadid()
+        t0 = time_ns() # (some work for each: threads that have nothing to run take the tasks of the others, and a loop that is done at once is done by few)
+        while time_ns() - t0 < 100_000
+        end
     end
     println("sum ", sum(a), " threads used ", length(unique(ids)))
     b = zeros(Int, 40)
@@ -313,7 +319,7 @@ alarmed(exe) = Sys.iswindows() ? `$exe` : `perl -e "alarm 60; exec @ARGV" $exe`
 @testset "The collector with threads" begin
     if THREADS_HERE
         cases = ((churn_program, "done\n0\n", ()), (alloc_tasks_program, "tasks ok 8 of 8\n0\n", ()), (lock_program, "locked count 16000\n0\n", ()),
-                 (channel_program, "channel sum 5050\n0\n", ()), (timer_program, "timers: 1 false false\n0\n", ()), (spawn_program, "on 1 of 4\n[201, 302, 403, 104, 205, 306]\nasync on 1\nchain: 41\n0\n", ()),
+                 (channel_program, "channel sum 5050\n0\n", ()), (timer_program, "timers: 1 false false\n0\n", ()), (spawn_program, "on 1 of 4\nspawned true\nasync on 1\nchain: true\n0\n", ()),
                  (for_program, "sum 333833500 threads used 4\nstatic: 820 1 2 3 4 4\ncomposite\n0\n", ()),
                  (shared_program, "ok 4800 of 4800\nsame symbols true\n0\nbye\n", (regexes = ["(\\d+)-(\\w+)"],)))
         for (program, want, options) in cases, gc in (true, 400)

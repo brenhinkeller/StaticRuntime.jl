@@ -50,12 +50,14 @@ mutable struct Scheduler
     const spare::Vector{Ptr{UInt8}} # (stacks of tasks that have ended, with their guards on: the next task that needs one takes it, which saves the calls to the system that map and unmap a stack)
     # with threads (`nthreads >= 2`) each thread has a scheduler of its own: the tasks that other threads schedule for it are put in its inbox
     const inbox::Vector{Task}
+    const spawned::Vector{Task} # (the tasks that were put on the thread and have not started: those that another thread may take. The first is at `spawned_head`)
+    spawned_head::Int
     const sync::Memory{UInt} # the lock of the inbox (a word), the count of what is put in it (a 32-bit word: what a thread that has nothing to run waits on), and whether the thread is idle (1: nothing to run, no timer, inbox empty)
     idle::Union{Nothing, Task} # the task that runs when there is none that can: it waits for work (made when it is first needed)
     rr::Int                  # (where the next task that is not sticky is put)
     started::Bool            # (the thread is running: the first is, the others are started when the first task is put on them)
 end
-Scheduler() = Scheduler(Task[], nothing, nothing, Tuple{UInt64, Task}[], Ptr{UInt}(0), 0, Int[], nothing, Ptr{UInt8}[], Task[], lock_words(3), nothing, 0, false)
+Scheduler() = Scheduler(Task[], nothing, nothing, Tuple{UInt64, Task}[], Ptr{UInt}(0), 0, Int[], nothing, Ptr{UInt8}[], Task[], Task[], 1, lock_words(3), nothing, 0, false)
 
 # the schedulers of the threads of a program that has some: one for each (what a program that has one thread keeps in a `Scheduler` of its own, which is a constant)
 struct Schedulers
@@ -209,7 +211,7 @@ function enq_work_on_thread(t::Task)
         target = choose_thread!(sch, t)
         set_task_thread!(t, target)
     end
-    if target == Threads.threadid()
+    if target == Threads.threadid() && !stealable(t)
         push!(sch.runqueue, t)
     else
         send_task!(target, t)
@@ -217,27 +219,66 @@ function enq_work_on_thread(t::Task)
     return t
 end
 
-# the task `t` goes in the inbox of the thread `target`, and the thread is woken (and started, if it is not running yet)
+# A task that has not started and is not sticky can be taken by another thread than the one that it was put on: it has no stack yet, and nothing of the thread. It waits in the inbox of the thread until that has nothing
+# else to run (see `take_own_task!`), or until another thread that has nothing to run takes it (`steal_task!`): a thread that is busy with a task for long does not keep the ones that were put on it from running.
+stealable(t::Task) = !getfield(t, :sticky) && !task_started(t)
+
+# the task `t` goes in the inbox of the thread `target`, and the thread is woken (and started, if it is not running yet). If the thread is busy, and the task can be taken by another, a thread that is idle is woken too
 function send_task!(target::Int, t::Task)
     other = scheduler(target)
-    start = with_lock_word(sync_lock(other)) do
-        push!(other.inbox, t)
+    me = Threads.threadid()
+    flags = with_lock_word(sync_lock(other)) do
+        stealable(t) ? push!(other.spawned, t) : push!(other.inbox, t)
         unsafe_store!(sync_count(other), unsafe_load(sync_count(other)) + UInt32(1))
         start = target != 1 && !other.started # (the first thread is running)
         other.started = true
+        busy = unsafe_load(sync_idle(other)) == UInt(0)
         unsafe_store!(sync_idle(other), UInt(0)) # (it has something to do: no deadlock is found while this is on its way)
-        start
+        UInt(start) | (UInt(busy) << 1)
     end
-    start && start_scheduler_thread(target)
-    wake(sync_count(other))
+    (flags & UInt(1)) != 0 && start_scheduler_thread(target)
+    target == me || wake(sync_count(other))
+    (target == me || (flags & UInt(2)) != 0) && stealable(t) && wake_thief!(me, target)
     return nothing
+end
+
+# a thread that has nothing to run, other than these two, is woken (or started) to look for a task to take
+function wake_thief!(me::Int, target::Int)
+    n = program_nthreads()
+    for i in 1:n
+        (i == me || i == target) && continue
+        s = scheduler(i)
+        (i == 1 || s.started) && unsafe_load(sync_idle(s)) != UInt(1) && continue # (racy: looked at again with the lock held)
+        woken = claim_idle_thread!(s, i)
+        woken == UInt(2) && start_scheduler_thread(i)
+        woken == UInt(1) && wake(sync_count(s))
+        woken != UInt(0) && return nothing
+    end
+    return nothing
+end
+
+# 2: the thread was not started, and is now (the caller starts it); 1: it was idle, and has something to do now (the caller wakes it); 0: it is not idle
+function claim_idle_thread!(s::Scheduler, i::Int)
+    lock_word!(sync_lock(s))
+    woken = UInt(0)
+    if i != 1 && !s.started
+        s.started = true
+        unsafe_store!(sync_idle(s), UInt(0))
+        woken = UInt(2)
+    elseif unsafe_load(sync_idle(s)) == UInt(1)
+        unsafe_store!(sync_idle(s), UInt(0))
+        unsafe_store!(sync_count(s), unsafe_load(sync_count(s)) + UInt32(1))
+        woken = UInt(1)
+    end
+    unlock_word!(sync_lock(s))
+    return woken
 end
 
 @inline sync_lock(sch::Scheduler) = Ptr{UInt}(pointer(sch.sync))
 @inline sync_count(sch::Scheduler) = Ptr{UInt32}(pointer(sch.sync) + 8)
 @inline sync_idle(sch::Scheduler) = Ptr{UInt}(pointer(sch.sync) + 16)
 
-# the tasks that other threads put in the inbox are scheduled here, in the order that they came
+# the tasks that other threads put in the inbox are scheduled here, in the order that they came (those that have not started, and can be taken by another thread, are in `spawned`: see `stealable`)
 function drain_inbox!(sch::Scheduler)
     isempty(sch.inbox) && return nothing
     with_lock_word(sync_lock(sch)) do
@@ -249,6 +290,65 @@ function drain_inbox!(sch::Scheduler)
     return nothing
 end
 
+@inline has_spawned(sch::Scheduler) = sch.spawned_head <= length(sch.spawned) # (read without the lock, to see whether it is worth taking: it is looked at again with it)
+
+# the first of the tasks that were put on `sch` and have not started, or `nothing`
+function take_stealable!(sch::Scheduler)
+    lock_word!(sync_lock(sch))
+    found = nothing
+    head = sch.spawned_head
+    if head <= length(sch.spawned)
+        found = sch.spawned[head]
+        head += 1
+        if head > length(sch.spawned)
+            empty!(sch.spawned)
+            head = 1
+        elseif head > 4096 && 2 * head > length(sch.spawned) # (what was taken is dropped, when it is much of the queue: not at each task)
+            deleteat!(sch.spawned, 1:head - 1)
+            head = 1
+        end
+        sch.spawned_head = head
+    end
+    unlock_word!(sync_lock(sch))
+    return found
+end
+
+# a task that was put on this thread and has not started, to run now: the thread has nothing else to run
+function take_own_task!(sch::Scheduler)
+    has_spawned(sch) || return nothing
+    t = take_stealable!(sch)
+    t === nothing && return nothing
+    push!(sch.runqueue, t)
+    return pick_ready!(sch)
+end
+
+# a task that was put on another thread, which has not started: the thread that has nothing to run takes it, and it is its own from now
+function steal_task!(sch::Scheduler)
+    n = program_nthreads()
+    me = Threads.threadid()
+    for k in 1:n-1
+        v = (me - 1 + k) % n + 1
+        other = scheduler(v)
+        has_spawned(other) || continue # (racy: looked at again with the lock held)
+        t = take_stealable!(other)
+        t === nothing && continue
+        set_task_thread!(t, me)
+        push!(sch.runqueue, t)
+        r = pick_ready!(sch)
+        r === nothing || return r
+    end
+    return nothing
+end
+
+# the first task that this thread can run now: of its queue, of what was put on it, or taken from another thread
+function pick_or_steal!(sch::Scheduler)
+    t = pick_ready!(sch)
+    t === nothing || return t
+    t = take_own_task!(sch)
+    t === nothing || return t
+    return steal_task!(sch)
+end
+
 # where a thread that is not the first begins: its main task (the thread's own stack) waits for ever, and the tasks that are put on the thread run from its idle task
 function worker_entry(arg::Ptr{Cvoid})::Ptr{Cvoid}
     current_task()
@@ -258,7 +358,7 @@ function worker_entry(arg::Ptr{Cvoid})::Ptr{Cvoid}
     return C_NULL
 end
 
-start_scheduler_thread(id::Int) = start_thread(@cfunction(worker_entry, Ptr{Cvoid}, (Ptr{Cvoid},)), C_NULL, id)
+@noinline start_scheduler_thread(id::Int) = start_thread(@cfunction(worker_entry, Ptr{Cvoid}, (Ptr{Cvoid},)), C_NULL, id)
 
 # the task that runs when none can: it waits (for the inbox, and for the first timer) until one can, and runs it
 function idle_loop()::Cvoid
@@ -279,16 +379,27 @@ function idle_task(sch::Scheduler)
     return t
 end
 
+# how many times a thread that has nothing to run looks again for a task (its own, and the others') before it waits: a task that is put on a thread that is busy wakes a thread that waits, which is a call of the system, and
+# threads that look for a while do not have to be woken for the tasks that come one after the other
+const STEAL_SPINS = 200
+
 function wait_for_work!(sch::Scheduler)
     while true
         seen = unsafe_load(sync_count(sch)) # (before the inbox is looked at: what comes after it is not missed)
         drain_inbox!(sch)
-        t = pick_ready!(sch)
+        t = pick_or_steal!(sch)
         t === nothing || return t
+        if isempty(sch.timers) && program_nthreads() >= 2
+            for _ in 1:STEAL_SPINS
+                drain_inbox!(sch)
+                t = pick_or_steal!(sch)
+                t === nothing || return t
+            end
+        end
         if isempty(sch.timers)
             # nothing to run and nothing to wait for but the others: idle, and if all the threads are, nothing will ever run again
             lock_word!(sync_lock(sch))
-            if isempty(sch.inbox)
+            if isempty(sch.inbox) && !has_spawned(sch)
                 unsafe_store!(sync_idle(sch), UInt(1))
                 unlock_word!(sync_lock(sch))
                 all_idle() && report_deadlock!()
@@ -343,6 +454,7 @@ function pick_task!(sch::Scheduler)
     have_threads() || return pick_next!(sch)
     drain_inbox!(sch)
     t = pick_ready!(sch)
+    t === nothing && (t = take_own_task!(sch))
     return t === nothing ? idle_task(sch) : t
 end
 
