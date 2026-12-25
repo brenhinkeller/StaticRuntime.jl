@@ -53,7 +53,7 @@ end
 
 # The language and Base: values and globals, numbers (and random numbers), strings, collections, symbols, tasks
 run_group("Language") do; @testset verbose=true "Language" include_timed("language.jl"); end
-run_group("Numbers") do; @testset verbose=true "Numbers" include_timed("numbers.jl"); end
+run_group("Numbers") do; @testset verbose=true "Numbers" begin; include_timed("numbers.jl"); include_timed("ffp_contract.jl"); end; end
 run_group("Strings") do; @testset verbose=true "Strings" include_timed("strings.jl"); end
 run_group("Symbols") do; @testset verbose=true "Symbols" include_timed("symbols.jl"); end
 run_group("Containers") do; @testset verbose=true "Containers" include_timed("containers.jl"); end

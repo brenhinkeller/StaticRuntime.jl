@@ -121,6 +121,15 @@ function optimize_stages(optimize)
     return (llvm = optimize === true || optimize === :llvm, wasm = optimize === true || optimize === :wasm)
 end
 
+# Whether the multiplications and additions of the code of the author may be fused (`ffp_contract`): `true` or `false` as it is asked, and `:auto` (the default) is whether the program is optimized by
+# LLVM (`optimize = true` or `:llvm`) and the target has a scalar `fma`, which WebAssembly has not (it is a call of the software one there: a program that is asked to fuse is refused)
+function resolve_ffp_contract(ffp_contract, stages, target)
+    ffp_contract isa Bool || ffp_contract === :auto || throw(ArgumentError("`ffp_contract` is `true`, `false` or `:auto`, not `$(repr(ffp_contract))`"))
+    fused = system_of(target) isa WebAssembly ? false : ffp_contract === :auto ? stages.llvm : ffp_contract
+    ffp_contract === true && system_of(target) isa WebAssembly && throw(ArgumentError("`ffp_contract = true` is not made for WebAssembly: it has no scalar `fma`, and a fused multiplication and addition is a call of the software one"))
+    return fused
+end
+
 # what `gc` can be: `true` (the collector is always in the program), `false` (never), `:auto` (it is if the program
 # needs it), or a number of allocations (the collector is always in, and runs that often)
 # `nthreads`: how the tasks of the program run. 0: each runs to its end, on the stack of the one that waits (the default: no stacks, no table for the collector, the smallest programs). 1: each has a stack of its own and
@@ -327,7 +336,7 @@ function uses_random_numbers(c::Compilation)
     return any(((mi, _),) -> mi.def isa Method && mi.def.module === ext && mi.def.name in (:getstate, :setstate!), c.inferred)
 end
 
-function link_step(; bounded, strict, stub_errors, allow, gc, libraries, optimize, merge_functions, strip, replace_libs, inspect_llvm, nthreads)
+function link_step(; bounded, strict, stub_errors, allow, gc, libraries, optimize, merge_functions, ffp_contract, strip, replace_libs, inspect_llvm, nthreads)
     return function (mod)
         comp = compilation()
         report_registered_dispatch(comp)
@@ -335,6 +344,7 @@ function link_step(; bounded, strict, stub_errors, allow, gc, libraries, optimiz
         # (the functions that are the same code, which are the specializations of one method for types that are laid out alike: `print` of each kind of number. One stands for the others. This is before the runtime
         # is linked and the code inlined, which make them different, and after the tests' look at the code, which is of the functions of the cases)
         merge_functions && Runtime.merge_functions!(mod)
+        ffp_contract && Runtime.allow_contraction!(mod)
         replace_libs && register_regex_constants!(mod, comp)
         started = time()
         linked = link_runtime!(mod; system = system_of(comp.target), arch = comp.target.arch, nthreads, strict, stub_errors, allow, gc, libraries, optimize, strip, bounded,
@@ -349,7 +359,7 @@ end
 # `make(entry_args, job, kw)` makes the code of the entry point: `job` is what StaticCompiler is asked with (`method_table`, `params`, `target` (a `Target`: see cross.jl), `llvm_postprocess`, `strip`, `small`), and `kw` the other keywords.
 function front_end(make, name::Symbol, @nospecialize(args...); program::Bool = false, foreign::Bool = false, bounded::Bool = false, product::Symbol = :executable,
                    method_table = method_table, params = nothing, strict::Bool = true, stub_errors::Bool = true, allow = (), gc = default_gc(), target = default_target(),
-                   libraries::Union{Symbol, Nothing} = nothing, small::Bool = false, optimize::Union{Bool, Symbol} = default_optimize(), merge_functions::Bool = true, strip::Bool = true, llvm_postprocess = nothing, inspect_llvm = nothing,
+                   libraries::Union{Symbol, Nothing} = nothing, small::Bool = false, optimize::Union{Bool, Symbol} = default_optimize(), merge_functions::Bool = true, ffp_contract::Union{Bool, Symbol} = :auto, strip::Bool = true, llvm_postprocess = nothing, inspect_llvm = nothing,
                    split_limit::Int = DEFAULT_SPLIT_LIMIT, dispatch_limit::Int = DEFAULT_DISPATCH_LIMIT, slot_limit::Int = DEFAULT_SLOT_LIMIT, regexes = (), cpu::Union{Symbol, AbstractString} = :auto, nthreads::Union{Nothing, Integer} = nothing, kwargs...)
     # (before the target is looked at: what the toolchain is says which C library a program for Windows has)
     get(kwargs, :llvm_to_clang, false) === true && target isa Target && (target = ir_target(target))
@@ -357,8 +367,9 @@ function front_end(make, name::Symbol, @nospecialize(args...); program::Bool = f
     register_custom_deepcopy!() # (this can change the registry, which the compilation takes a copy of when it starts)
     # With a postprocess of the caller's, the code is given to it as `strip` says.
     stages = optimize_stages(optimize)
+    ffp_contract = resolve_ffp_contract(ffp_contract, stages, made_for)
     ours = llvm_postprocess === nothing
-    postprocess = ours ? link_step(; bounded, strict, stub_errors, allow, gc, libraries, optimize = stages.llvm, merge_functions, strip, replace_libs, inspect_llvm, nthreads) : llvm_postprocess
+    postprocess = ours ? link_step(; bounded, strict, stub_errors, allow, gc, libraries, optimize = stages.llvm, merge_functions, ffp_contract, strip, replace_libs, inspect_llvm, nthreads) : llvm_postprocess
     kw = NamedTuple(kwargs)
     # (the closures below take the arguments from `entry`: a closure has the types of what it captures, so that one that captured the function of the program would be compiled again
     # for each program, and `Ref{Any}` is the same type for all of them)
@@ -447,6 +458,7 @@ The argument `types` may be specified as a tuple of types, or as the equivalent 
 * `cpu` is the CPU that the program is made for: `:auto` (the default) is the host's own for a program for the host, and the generic one of the architecture for any other target and for `output = :object` and `:llvmir`; `:native` is the host's CPU for those too, `:generic` the generic CPU, and a name (`"skylake"`) that CPU (see [The CPU that a program is made for](@ref)). It is not for a target that was made already (`cross_target(triple; cpu = ...)`).
 * `optimize = true` optimizes the program once more after it is linked, which can make recursion and allocation faster, and for WebAssembly has `wasm-opt` of [Binaryen](https://github.com/WebAssembly/binaryen) optimize the module too (see [WebAssembly](@ref)). `optimize = :llvm` is the first only, and `optimize = :wasm` the second only (it does not change the order of the sums of a reduction, as the first can). And `small = true` makes a smaller file, by leaving out what the program does not look at (see [Binary size](@ref)).
 * `merge_functions` (`true` by default; `false` leaves them) merges the functions that are the same code before the runtime is linked (LLVM's `MergeFunctions`): the specializations of one method for types that are laid out alike (`print` of each kind of number) become one. A program that prints and shows many types is up to a fifth smaller; one that does not is as it was.
+* `ffp_contract` (`:auto` by default) lets the multiplications and additions of your code be fused: `a * b + c` is one `fma` instruction where the CPU has it (all of AArch64, and x86-64 with `cpu = :native` on a CPU that has `fma`), which is faster for loops of arithmetic (the same as C compiled by `clang`, which does this by default: 1.2 to 1.3 times for an ensemble of ODEs and a molecular dynamics) and rounds once instead of twice, so the result is not the last digit that Julia gives. `:auto` is `true` with `optimize = true` (or `:llvm`) and `false` without, and always `false` for WebAssembly (which has no scalar `fma`: `true` is an error there); `true` and `false` are as they say. It is what `muladd` and `@fastmath` do for the code that they are in, for all of the code that is yours: not `Base`, the standard libraries, or the code of this package (functions such as `x^y` are exact only if each operation is rounded).
 * `method_table` is the table of overrides that is compiled with ([`StaticRuntime.method_table`](@ref) by default, see [`@override`](@ref)).
 """
 compile_executable(f::Function; kwargs...) = compile_executable(f, NoArguments; kwargs...)

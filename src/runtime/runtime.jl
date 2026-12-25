@@ -22,7 +22,7 @@ using LLVM: LLVM, @dispose, run!
 using LLVM.Passes: GlobalDCEPass, MergeFunctionsPass
 using StaticCompiler: isinttoptr, constant_address # from the pointer check
 
-export link_runtime!, merge_functions!, UnsupportedCodeError, LibraryCallError
+export link_runtime!, merge_functions!, allow_contraction!, UnsupportedCodeError, LibraryCallError
 
 # LLVM helpers
 
@@ -106,6 +106,7 @@ include("types.jl")       # `getfield`, `<:` and `isa` at run time
 include("heap_link.jl")   # allocation and the collector, linked
 include("loader.jl")      # the functions of libraries, found when the program needs them
 include("libraries.jl")   # the functions of libraries that are called by their library: libm, BLAS, and the others loaded when the program runs
+include("contract.jl")    # `ffp_contract`: the fusing of multiplications and additions in the code of the author
 include("cfunctions_link.jl") # the wrappers of `@cfunction`, that call the functions of the program
 
 # What the process that compiled the package found out is in its image (a package that makes a workload when it is compiled, see `src/precompile.jl`), and means nothing in the process that loads it
