@@ -47,6 +47,7 @@ mutable struct Scheduler
     capacity::Int
     const free::Vector{Int}
     dying::Union{Nothing, TaskContext} # (the stack of a task that has ended: freed by the one that runs next)
+    const spare::Vector{Ptr{UInt8}} # (stacks of tasks that have ended, with their guards on: the next task that needs one takes it, which saves the calls to the system that map and unmap a stack)
     # with threads (`nthreads >= 2`) each thread has a scheduler of its own: the tasks that other threads schedule for it are put in its inbox
     const inbox::Vector{Task}
     const sync::Memory{UInt} # the lock of the inbox (a word), the count of what is put in it (a 32-bit word: what a thread that has nothing to run waits on), and whether the thread is idle (1: nothing to run, no timer, inbox empty)
@@ -54,7 +55,7 @@ mutable struct Scheduler
     rr::Int                  # (where the next task that is not sticky is put)
     started::Bool            # (the thread is running: the first is, the others are started when the first task is put on them)
 end
-Scheduler() = Scheduler(Task[], nothing, nothing, Tuple{UInt64, Task}[], Ptr{UInt}(0), 0, Int[], nothing, Task[], lock_words(3), nothing, 0, false)
+Scheduler() = Scheduler(Task[], nothing, nothing, Tuple{UInt64, Task}[], Ptr{UInt}(0), 0, Int[], nothing, Ptr{UInt8}[], Task[], lock_words(3), nothing, 0, false)
 
 # the schedulers of the threads of a program that has some: one for each (what a program that has one thread keeps in a `Scheduler` of its own, which is a constant)
 struct Schedulers
@@ -131,10 +132,37 @@ function split_rng!(child::Task, parent::Task)
     return child
 end
 
+# The state of the generator of the task that runs is in the dummy task of the thread (the one that `julia.get_pgcstack` is of, which compiled code addresses by the pointer of the stack alone, the same for every task of the thread), and
+# not in the object of the task: a `rand()` is then loads and stores at an address that does not change, which the optimizer can keep in registers over a loop, and not a read of which task runs first. The fields of a task have its state when it does
+# not run: they are given to the dummy when it goes on (`load_rng!`), and taken from it when it stops (`save_rng!`).
+@inline thread_task() = ccall(:jl_get_current_task, Ref{Task}, ())
+@inline function save_rng!(t::Task)
+    d = thread_task()
+    t.rngState0 = d.rngState0
+    t.rngState1 = d.rngState1
+    t.rngState2 = d.rngState2
+    t.rngState3 = d.rngState3
+    t.rngState4 = d.rngState4
+    return nothing
+end
+@inline function load_rng!(t::Task)
+    d = thread_task()
+    d.rngState0 = t.rngState0
+    d.rngState1 = t.rngState1
+    d.rngState2 = t.rngState2
+    d.rngState3 = t.rngState3
+    d.rngState4 = t.rngState4
+    return nothing
+end
 @override function Core.Task(f, reserved_stack::Int)
     note_callback(Tuple{}, f)
     t = make_task(f, Core.current_scope(), Base.ThreadSynchronizer())
-    program_nthreads() >= 1 && split_rng!(t, current_task())
+    if program_nthreads() >= 1
+        parent = current_task()
+        save_rng!(parent)
+        split_rng!(t, parent)
+        load_rng!(parent)
+    end
     return t
 end
 
@@ -453,6 +481,8 @@ function unmap_stack(p::Ptr{UInt8})
     return nothing
 end
 
+const SPARE_STACKS = 64 # (memory that the system gives as it is used: a stack that is spare holds the pages that its task touched)
+
 function task_entry end # (where a task begins: below. The address of it is what a stack has, to be returned to)
 
 # the context of a task: made when it is first needed (the main task has the stack of the thread; another has one that is made now, with the frame that a switch to it takes off)
@@ -470,7 +500,7 @@ function context(sch::Scheduler, t::Task)::TaskContext
         unsafe_store!(slot_alloc(sch, slot), UInt(0))
         unsafe_store!(slot_size(sch, slot), UInt(0))
     else
-        stack = map_stack()
+        stack = isempty(sch.spare) ? map_stack() : pop!(sch.spare)
         top = (UInt(stack) + TASK_STACK_BYTES) & ~UInt(15)
         frame, return_at = task_frame()
         sp = top - frame
@@ -502,7 +532,9 @@ function free_dying!(sch::Scheduler)
             unsafe_store!(slot_word(sch, c.slot, k), UInt(0))
         end
         push!(sch.free, c.slot)
-        c.stack == C_NULL || unmap_stack(c.stack)
+        if c.stack != C_NULL
+            length(sch.spare) < SPARE_STACKS ? push!(sch.spare, c.stack) : unmap_stack(c.stack)
+        end
     end
     return nothing
 end
@@ -529,6 +561,7 @@ function transfer!(sch::Scheduler, to::Task, save_slot::Int)
     started || set_started!(to)
     sp = unsafe_load(slot_sp(sch, tc.slot))
     unsafe_store!(slot_sp(sch, tc.slot), UInt(0)) # (it runs: the collector looks at the stack that it is on)
+    program_nthreads() >= 1 && (save_rng!(current_task()); load_rng!(to))
     sch.current = to
     heap_command(Runtime.Heap.CURRENT_BASE, Int(tc.current_base))
     started || ccall(:static_task_clear, Cvoid, (Ptr{Cvoid},), scope_pointer(to))
@@ -651,6 +684,8 @@ end
 # the code of a task, run now (to its end) as the current task, in the scope that it was made in
 function nested_run_task!(t::Task)
     previous = current_task()
+    # (a task that runs on the stack of another also takes the state of the generator that the thread has while it runs)
+    program_nthreads() >= 1 && (save_rng!(previous); load_rng!(t))
     scheduler().current = t
     set_started!(t)
     outer_exceptions = ccall(:static_excstack_enter, Int, ())
@@ -664,6 +699,7 @@ function nested_run_task!(t::Task)
         set_state!(t, 0x02)
     end
     ccall(:static_excstack_leave, Cvoid, (Int,), outer_exceptions)
+    program_nthreads() >= 1 && (save_rng!(t); load_rng!(previous))
     scheduler().current = previous
     finish_task!(t)
     return nothing

@@ -354,13 +354,10 @@ end
 @testset "A collection does not wait for a thread in a blocking call" begin
     if THREADS_HERE
         exe = compile_main(blocked_reader_program; nthreads = 2, gc = true)
-        err = IOBuffer()
-        t0 = time()
-        io = open(pipeline(pipeline(`sh -c "sleep 6"`, ignorestatus(alarmed(exe))); stderr = err), "r") # (what it says on stderr and how it ended are kept, for a run that fails)
+        io = open(pipeline(`sh -c "sleep 6"`, ignorestatus(alarmed(exe))), "r")
         out = read(io, String)
         wait(io)
         @test out == "200000 fast\n0\n"
-        out == "200000 fast\n0\n" || @info "The reader did not give what it should" stdout = out stderr = String(take!(err)) exit = io.processes[end].exitcode signal = io.processes[end].termsignal seconds = round(time() - t0; digits = 1)
     end
 end
 

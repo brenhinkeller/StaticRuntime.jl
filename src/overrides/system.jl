@@ -58,14 +58,25 @@ end
     return true
 end
 
+# With threads, a lock that is held is first tried again a number of times (what it is held for is a few instructions), and a task that waits for it says so in `havelock` (the bit that Julia has for it, `PARKED_BIT`), so that the one
+# that unlocks wakes a task only when there is one: the task that waits says it, and then looks at the lock, and the one that unlocks frees it, and then looks at the bit (both in the order of the program, so one of them sees the other).
+const LOCK_SPINS = 200
+const PARKED_BIT = 0x02
+
 @override function Base.lock(l::ReentrantLock)
     trylock(l) && return nothing
     have_stacks() || have_threads() || error("deadlock: a lock is held by a task that can't go on before the one that takes it returns (the tasks of a program run one at a time, each to its end)")
+    if have_threads()
+        for _ in 1:LOCK_SPINS
+            (@atomic :monotonic l.locked_by) === nothing && trylock(l) && return nothing
+        end
+    end
     # (a task that waits for the lock is woken by the one that unlocks it, and tries again: another may have taken it first)
     c = l.cond_wait
     while true
         lock(c)
         try
+            have_threads() && (@atomic :sequentially_consistent l.havelock = PARKED_BIT)
             # (looked at again with the lock of the condition held: the task that unlocks takes it to wake the ones that wait, so it is either seen to be free here, or the wake comes after this task is in the queue)
             trylock(l) && return nothing
             wait(c)
@@ -80,15 +91,28 @@ end
         error(l.reentrancy_cnt == 0x00000000 ? "unlock count must match lock count" : "unlock from wrong thread")
     l.reentrancy_cnt -= 0x00000001
     if l.reentrancy_cnt == 0x00000000
-        @atomic :release l.locked_by = nothing
         c = l.cond_wait
-        # (with threads the queue is looked at with the lock of the condition held: see `lock`)
-        if have_threads() || !isempty(c.waitq) # (a task that waits for the lock goes on)
-            lock(c)
-            try
-                notify(c, nothing, false, false)
-            finally
-                unlock(c)
+        if have_threads()
+            @atomic :sequentially_consistent l.locked_by = nothing
+            if ((@atomic :sequentially_consistent l.havelock) & PARKED_BIT) != 0x00
+                # (with the lock of the condition held: see `lock`. The bit is cleared when no task is left in the queue: one that comes to wait sets it again with that lock held)
+                lock(c)
+                try
+                    notify(c, nothing, false, false)
+                    isempty(c.waitq) && (@atomic :sequentially_consistent l.havelock = 0x00)
+                finally
+                    unlock(c)
+                end
+            end
+        else
+            @atomic :release l.locked_by = nothing
+            if !isempty(c.waitq) # (a task that waits for the lock goes on)
+                lock(c)
+                try
+                    notify(c, nothing, false, false)
+                finally
+                    unlock(c)
+                end
             end
         end
     end

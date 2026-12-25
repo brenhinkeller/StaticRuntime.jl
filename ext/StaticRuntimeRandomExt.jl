@@ -47,7 +47,7 @@ end
 
 @override @inline function Random.setstate!(x::TaskLocalRNG, (s0, s1, s2, s3, s4))
     if StaticRuntime.program_nthreads() >= 1
-        t = current_task()
+        t = StaticRuntime.thread_task()
         t.rngState0 = s0
         t.rngState1 = s1
         t.rngState2 = s2
@@ -61,13 +61,14 @@ end
     return x
 end
 
-# the state of the task that runs, seeded if it has none
-function task_state()
-    t = current_task()
-    if (t.rngState0 | t.rngState1 | t.rngState2 | t.rngState3) == 0x0000000000000000
-        s = entropy_state()
-        t.rngState0, t.rngState1, t.rngState2, t.rngState3, t.rngState4 = s
-    end
+# the state of the task that runs (it is in the dummy task of the thread: see `thread_task`), seeded if it has none (the seeding is out of the line, so that what a call of `rand()` is is a few loads and stores, and it is inlined into the loop that calls it)
+@noinline function seed_task!(t::Task)
+    t.rngState0, t.rngState1, t.rngState2, t.rngState3, t.rngState4 = entropy_state()
+    return nothing
+end
+@inline function task_state()
+    t = StaticRuntime.thread_task()
+    (t.rngState0 | t.rngState1 | t.rngState2 | t.rngState3) == 0x0000000000000000 && seed_task!(t)
     return (t.rngState0, t.rngState1, t.rngState2, t.rngState3, t.rngState4)
 end
 
