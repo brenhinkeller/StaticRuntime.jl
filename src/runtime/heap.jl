@@ -53,14 +53,17 @@ const BLOCK_SIZE = UInt(1 << 16) # of the blocks of the small objects, which are
 const CHUNK_BLOCKS = 16
 const HEADER = UInt(640) # at the start of a block (and what is in it: see `B_`), before the cells
 const LARGE_HEADER = UInt(64) # of a large object, before it
+const DEFER_MAX = UInt(1) << 20 # the large objects that are dead and are not larger are given back to the system by the threads that allocate, after the collection (see `free_deferred!`)
 const MAX_SMALL = UInt(2048) # the largest cell: objects that don't fit are large
 const NCLASSES = 23
-const MIN_THRESHOLD = UInt(8) << 20 # bytes allocated between collections, at least; and as much as is alive after one
+const MIN_THRESHOLD = UInt(8) << 20 # bytes allocated between collections, at least, for each thread; and twice what is alive after one
 const BITMAP_WORDS = 32 # (of 64 cells: 2048 cells are the most that a block has)
 
 # the words of a block header, and of a large object's
 const B_TYPE, B_CELL, B_NCELLS, B_KIND, B_CLASS, B_NEXT, B_CURSOR, B_CLEAN, B_ALLNEXT, B_POOLED = 0, 1, 2, 3, 4, 5, 6, 7, 8, 9
 const B_ALLOC, B_MARK = 10, 10 + BITMAP_WORDS # the bitmaps: the cells in use, and the cells reached
+const B_LIMIT = B_MARK + BITMAP_WORDS # the cell that ends the run of cells that are free, which the cursor is in (see `block_cell`)
+@assert 8 * (B_LIMIT + 1) <= HEADER
 const L_TYPE, L_SIZE, L_MARK, L_KIND, L_ALLNEXT = 0, 1, 2, 3, 4
 const TYPE_BLOCK, TYPE_LARGE = UInt(1), UInt(2)
 
@@ -87,8 +90,10 @@ struct HeapState
     chunk_cur::UInt
     chunk_end::UInt
     pool::UInt       # the blocks that are free, to be used for any class
+    blockmap::UInt   # where the blocks are, by their address (see `block_of`): a table of the tables of the bits, for the addresses of 2^32 bytes each
     blocks::UInt     # all the blocks
     large::UInt      # all the large objects
+    deferred::UInt   # the large objects that were not reached and are not freed yet (linked by `L_ALLNEXT`)
     # the extents: where there are objects, as triples, and how many of them are in order (see `sort_extents!`); the lowest and the highest address of any object
     ext::UInt
     ext_n::UInt
@@ -745,6 +750,48 @@ end
     return
 end
 
+## where the blocks are: a table of the tables, by the address (the bits above the 16 of the block, and then the 16 below those: addresses of up to 48 bits), with a bit for each block
+
+const BLOCK_SHIFT = 16
+@assert BLOCK_SIZE == UInt(1) << BLOCK_SHIFT
+const MAP_BITS = 16 # of an index in each of the tables
+const MAP_MASK = (UInt(1) << MAP_BITS) - 1
+
+# the block at `b` is one (the lock of the heap is held)
+@noinline function block_map_set!(b::UInt)
+    key = b >> BLOCK_SHIFT
+    key >> MAP_BITS <= MAP_MASK || return # (an address that is not one of 48 bits is looked for in the extents: see `mark_word`)
+    root = sget(:blockmap)
+    if root == 0
+        root = UInt(calloc(1, (MAP_MASK + 1) * 8 % Int))
+        root == 0 && out_of_memory()
+        sset(:blockmap, root)
+    end
+    i = Int(key >> MAP_BITS)
+    leaf = ld(root, i)
+    if leaf == 0
+        leaf = UInt(calloc(1, (MAP_MASK + 1) ÷ 8 % Int))
+        leaf == 0 && out_of_memory()
+        st(root, i, leaf)
+    end
+    j = Int(key & MAP_MASK)
+    st(leaf, j >> 6, ld(leaf, j >> 6) | UInt(1) << (j & 63))
+    return
+end
+
+# the block that has the address `p` (not the start of one), or 0 if it is not in one
+@inline function block_of(p::UInt)
+    key = p >> BLOCK_SHIFT
+    key >> MAP_BITS <= MAP_MASK || return UInt(0)
+    root = sget(:blockmap)
+    root == 0 && return UInt(0)
+    leaf = ld(root, Int(key >> MAP_BITS))
+    leaf == 0 && return UInt(0)
+    j = Int(key & MAP_MASK)
+    (ld(leaf, j >> 6) >> (j & 63)) & 1 != 0 || return UInt(0)
+    return p & ~(BLOCK_SIZE - 1)
+end
+
 # a block for the cells of the class `c` and kind: one that has been freed, or the next of the chunk
 @noinline function new_block(c::Int, kind::Int)
     b = sget(:pool)
@@ -760,8 +807,10 @@ end
     else
         cur = sget(:chunk_cur)
         if cur == 0 || cur == sget(:chunk_end)
-            cur = UInt(calloc(1, CHUNK_BLOCKS * BLOCK_SIZE % Int))
+            # (the blocks are at addresses that are multiples of their size, so that the block that an address is in is found with a mask: the memory has the room to start at one)
+            cur = UInt(calloc(1, (CHUNK_BLOCKS + 1) * BLOCK_SIZE % Int))
             cur == 0 && out_of_memory()
+            cur = (cur + BLOCK_SIZE - 1) & ~(BLOCK_SIZE - 1)
             sset(:chunk_end, cur + CHUNK_BLOCKS * BLOCK_SIZE)
             sset(:chunks, sget(:chunks) + 1)
             sset(:bytes, sget(:bytes) + CHUNK_BLOCKS * BLOCK_SIZE)
@@ -772,6 +821,7 @@ end
         st(b, B_ALLNEXT, sget(:blocks))
         sset(:blocks, b)
         register_extent(b, b + BLOCK_SIZE, b)
+        block_map_set!(b)
     end
     cs = class_size(c)
     st(b, B_TYPE, TYPE_BLOCK)
@@ -781,25 +831,38 @@ end
     st(b, B_CLASS, c % UInt)
     st(b, B_NEXT, UInt(0))
     st(b, B_CURSOR, UInt(0))
+    st(b, B_LIMIT, UInt(0))
     st(b, B_POOLED, UInt(0))
     return b
 end
 
 ## allocation
 
-# the next cell of the block that is free (the cells that are in use are those of the bitmap, and those before the
-# cursor), or 0
+# the next cell of the block that is free, or 0. The cells that are in use are those of the bitmap, and those before the cursor; the free ones are in runs, which are found and
+# zeroed all at once when the cursor gets to one (`next_run`), so that a cell is cut from the run with no more than the cursor moving
 @inline function block_cell(b::UInt)
     i = ld(b, B_CURSOR) % Int
+    i < ld(b, B_LIMIT) % Int || return next_run(b, i)
+    st(b, B_CURSOR, (i + 1) % UInt)
+    return b + HEADER + i % UInt * ld(b, B_CELL)
+end
+
+# the first cell of the next run of free cells, from the cell `i` (0 when there is none), with the cursor after it and the limit at the end of the run; what was in the cells is zeroed
+@noinline function next_run(b::UInt, i::Int)
     n = ld(b, B_NCELLS) % Int
     while i < n && bitmap_get(b, B_ALLOC, i)
         i += 1
     end
     i < n || return UInt(0)
-    st(b, B_CURSOR, (i + 1) % UInt)
+    j = i + 1
+    while j < n && !bitmap_get(b, B_ALLOC, j)
+        j += 1
+    end
     cs = ld(b, B_CELL)
     cell = b + HEADER + i % UInt * cs
-    ld(b, B_CLEAN) == 0 && zero_words(cell, cs) # (what was in it before)
+    ld(b, B_CLEAN) == 0 && zero_words(cell, (j - i) % UInt * cs) # (what was in them before)
+    st(b, B_CURSOR, (i + 1) % UInt)
+    st(b, B_LIMIT, j % UInt)
     return cell
 end
 
@@ -878,9 +941,22 @@ end
         collected = true
     end
     obj = alloc_large_locked(base, total, kind)
+    d1 = take_deferred_locked()
+    d2 = take_deferred_locked()
     heap_unlock!()
+    d1 != 0 && free(Ptr{UInt8}(d1))
+    d2 != 0 && free(Ptr{UInt8}(d2))
     collected && run_pending_finalizers()
     return obj
+end
+
+# a large object that was not reached by the last collections, and is not freed yet, taken out of the list (the lock of the heap is held), or 0: what it frees is a few for each that is allocated, which is as
+# many as are dead for each that is alive, and each thread does its own, with the lock not held
+@inline function take_deferred_locked()
+    l = sget(:deferred)
+    l == 0 && return UInt(0)
+    sset(:deferred, ld(l, L_ALLNEXT))
+    return l
 end
 
 function alloc_large_locked(base::UInt, total::UInt, kind::Int)
@@ -890,7 +966,9 @@ function alloc_large_locked(base::UInt, total::UInt, kind::Int)
     st(base, L_ALLNEXT, sget(:large))
     sset(:large, base)
     register_extent(base, base + LARGE_HEADER + total, base)
-    sset(:since, sget(:since) + total)
+    # (what a large object costs is the memory of the system, and the cache that it goes through, for each byte of it, whatever the number of threads: it counts for as many as the threshold has grown
+    # with, so that the bytes of large objects that are allocated between collections stay what they were)
+    sset(:since, sget(:since) + total * max(UInt(1), sget(:threads_n)))
     sset(:bytes, sget(:bytes) + LARGE_HEADER + total)
     return base + LARGE_HEADER
 end
@@ -1238,20 +1316,26 @@ end
     return
 end
 
+# an address in the block `h`: the cell that it is in, and the one before if it is just after it
+@inline function mark_in_block(h::UInt, p::UInt)
+    ld(h, B_POOLED) != 0 && return
+    data = h + HEADER
+    p >= data || return
+    cs = ld(h, B_CELL)
+    i = ((p - data) ÷ cs) % Int
+    mark_cell(h, i)
+    # at the start of a cell it may be just after the cell before
+    i > 0 && (p - data) == i % UInt * cs && mark_cell(h, i - 1)
+    return
+end
+
 # an address in the extent (index from 1) `e`, as one that a word may hold
 @inline function mark_in(e::Int, p::UInt)
     ext = sget(:ext)
     p <= ld(ext, 3 * (e - 1) + 1) || return # (just after the end is allowed)
     h = ld(ext, 3 * (e - 1) + 2)
     if ld(h, B_TYPE) == TYPE_BLOCK
-        ld(h, B_POOLED) != 0 && return
-        data = h + HEADER
-        p >= data || return
-        cs = ld(h, B_CELL)
-        i = ((p - data) ÷ cs) % Int
-        mark_cell(h, i)
-        # at the start of a cell it may be just after the cell before
-        i > 0 && (p - data) == i % UInt * cs && mark_cell(h, i - 1)
+        mark_in_block(h, p)
     else
         p >= h + LARGE_HEADER && mark_large(h)
     end
@@ -1261,6 +1345,11 @@ end
 # `p`, a word that may be a reference: reach what it is in
 @inline function mark_word(p::UInt)
     (p < sget(:lo) || p > sget(:hi)) && return
+    # (an address in a block, and not at the start of one, where it can be just after the block before: the block is found by the address, and the extents are looked at for the others)
+    if p & (BLOCK_SIZE - 1) != 0
+        h = block_of(p)
+        h != 0 && return mark_in_block(h, p)
+    end
     e = find_extent(p)
     e > 0 && mark_in(e, p)
     # (an address that is the start of an extent may be just after the one before)
@@ -1333,6 +1422,7 @@ end
                 w += 1
             end
             st(b, B_CURSOR, UInt(0))
+            st(b, B_LIMIT, UInt(0))
             st(b, B_CLEAN, UInt(0))
             live += count % UInt * cs
             if count == 0
@@ -1355,8 +1445,14 @@ end
         if ld(l, L_MARK) == 0
             prev == 0 ? sset(:large, nxt) : st(prev, L_ALLNEXT, nxt)
             drop_extent(l)
-            sset(:bytes, sget(:bytes) - (LARGE_HEADER + ld(l, L_SIZE)))
-            free(Ptr{UInt8}(l))
+            size = ld(l, L_SIZE)
+            sset(:bytes, sget(:bytes) - (LARGE_HEADER + size))
+            if size <= DEFER_MAX # (the call that gives the memory back is much of what the world waits for, and is made by the threads that go on: see `take_deferred_locked`)
+                st(l, L_ALLNEXT, sget(:deferred))
+                sset(:deferred, l)
+            else
+                free(Ptr{UInt8}(l))
+            end
         else
             st(l, L_MARK, UInt(0))
             live += ld(l, L_SIZE)
@@ -1648,7 +1744,9 @@ end
     sset(:live, live)
     sset(:collections, sget(:collections) + 1)
     sset(:since, UInt(0))
-    sset(:threshold, max(MIN_THRESHOLD, live))
+    # (a collection stops all the threads, and starts them again: what that costs grows with their number, and the threads allocate at that many times the rate, so the least that is
+    # allocated between collections is that of a thread for each one)
+    sset(:threshold, max(MIN_THRESHOLD * max(UInt(1), sget(:threads_n)), 2 * live))
     sset(:collecting, UInt(0))
     start_world!()
     return
