@@ -95,6 +95,7 @@ end
 @noinline function main_task()
     t = make_task(nothing, nothing, Base.ThreadSynchronizer())
     set_started!(t)
+    program_nthreads() >= 1 && save_rng!(t) # (the main task is the thread that runs: it has the state that the thread was given, see `seed_thread_rng!`)
     have_threads() && set_task_thread!(t, Threads.threadid()) # (the main task of a thread is on it)
     sch = scheduler()
     sch.current = t
@@ -350,7 +351,11 @@ function pick_or_steal!(sch::Scheduler)
 end
 
 # where a thread that is not the first begins: its main task (the thread's own stack) waits for ever, and the tasks that are put on the thread run from its idle task
+# what a thread that is started is given for random numbers, as the main thread is before `main`: a state of its own, from the system (the extension for `Random` makes it, where there are random numbers)
+seed_thread_rng!() = nothing
+
 function worker_entry(arg::Ptr{Cvoid})::Ptr{Cvoid}
+    seed_thread_rng!()
     current_task()
     while true
         wait()

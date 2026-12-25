@@ -1135,7 +1135,7 @@ define linkonce_odr void @static_thread_join(i64 %handle) nounwind {
 # `RUNTIME_SHIM_IR`, with the type tags of the types of the objects that it makes. With more than one thread (`nthreads >= 2`), the state of a
 # thread (the dummy task and its thread state, and the handlers and exceptions) is `thread_local`: a thread has its own. With fewer the text is
 # what it was with no threads (the same IR: there is no cost to a program that has one)
-function shim_ir(nthreads::Int = 0, system::System = host_system())
+function shim_ir(nthreads::Int = 0, system::System = host_system(); random_numbers::Bool = false)
     ir = replace(RUNTIME_SHIM_IR, "{{THREAD_START}}" => thread_start_ir(system, nthreads))
     ir = replace(ir, "{{TASK_PRIORITY_OFFSET}}" => string(fieldoffset(Task, findfirst(==(:priority), fieldnames(Task)))))
     ir = replace(ir, "{{WORKER_STACK_SIZE}}" => string(Heap.WORKER_STACK_SIZE)) # (the heap looks for the stack pointer of a thread within this size of its base)
@@ -1156,8 +1156,64 @@ function shim_ir(nthreads::Int = 0, system::System = host_system())
                              "TAG_MEMORY_UINT8" => Memory{UInt8}(undef, 1), "TAG_TASK" => current_task())
         ir = replace(ir, "{{$token}}" => string(object_tag(example)))
     end
+    ir *= "\n" * (random_numbers ? rng_seed_ir() : NO_RNG_SEED_IR)
     return ir
 end
+
+# Where a program that has random numbers (`Random` is loaded: see `ext/StaticRuntimeRandomExt.jl`) seeds the generator of the main thread, before `main` and so before any `rand()`: the state is in the dummy task (the fields `rngState0`
+# to `rngState4`, as Julia's `TaskLocalRNG` has it), from four words of the entropy of the system (a program is seeded by the system as a Julia process is), and a task made later has its state from that of the task that makes it.
+# So that `rand()` does not look at whether it is seeded: that is a call in the loop, which keeps the state in memory.
+function rng_seed_ir()
+    # (the task in the dummy begins at the field `scope`, which is the second member of the global, at 49 words, less its offset in a task)
+    base = 49 * 8 - fieldoffset(Task, findfirst(==(:scope), fieldnames(Task)))
+    offsets = [base + fieldoffset(Task, findfirst(==(f), fieldnames(Task))) for f in (:rngState0, :rngState1, :rngState2, :rngState3, :rngState4)]
+    return """
+    declare i32 @getentropy(ptr, i64)
+    declare void @llvm.trap()
+
+    define linkonce_odr hidden void @static_seed_rng() {
+      %buf = alloca [4 x i64], align 8
+      %r = call i32 @getentropy(ptr %buf, i64 32)
+      %failed = icmp ne i32 %r, 0
+      br i1 %failed, label %fail, label %ok
+    fail:
+      call void @llvm.trap()
+      unreachable
+    ok:
+      %p1 = getelementptr inbounds i64, ptr %buf, i64 1
+      %p2 = getelementptr inbounds i64, ptr %buf, i64 2
+      %p3 = getelementptr inbounds i64, ptr %buf, i64 3
+      %s0 = load i64, ptr %buf, align 8
+      %s1 = load i64, ptr %p1, align 8
+      %s2 = load i64, ptr %p2, align 8
+      %s3 = load i64, ptr %p3, align 8
+      %m1 = mul i64 %s1, 3
+      %m2 = mul i64 %s2, 5
+      %m3 = mul i64 %s3, 7
+      %a1 = add i64 %s0, %m1
+      %a2 = add i64 %a1, %m2
+      %s4 = add i64 %a2, %m3
+      %q0 = getelementptr inbounds i8, ptr @_static_task, i64 $(offsets[1])
+      %q1 = getelementptr inbounds i8, ptr @_static_task, i64 $(offsets[2])
+      %q2 = getelementptr inbounds i8, ptr @_static_task, i64 $(offsets[3])
+      %q3 = getelementptr inbounds i8, ptr @_static_task, i64 $(offsets[4])
+      %q4 = getelementptr inbounds i8, ptr @_static_task, i64 $(offsets[5])
+      store i64 %s0, ptr %q0, align 8
+      store i64 %s1, ptr %q1, align 8
+      store i64 %s2, ptr %q2, align 8
+      store i64 %s3, ptr %q3, align 8
+      store i64 %s4, ptr %q4, align 8
+      ret void
+    }
+
+    @llvm.global_ctors = appending global [1 x { i32, ptr, ptr }] [{ i32, ptr, ptr } { i32 65535, ptr @static_seed_rng, ptr null }]
+    """
+end
+
+# (a thread that starts has the same: `seed_thread_rng!`). Only in a program that reaches the generator (`random_numbers` of `shim_ir`: the methods of the extension that read or write the state): the seeding and the constructor that
+# calls it are kept by what the module lists as its constructors, which nothing drops, so a program that has no random numbers would otherwise have them
+# what a program has of it that does not have random numbers, but is asked to seed a thread (a program that has threads, with the extension loaded): nothing to seed
+const NO_RNG_SEED_IR = "define linkonce_odr hidden void @static_seed_rng() {\n  ret void\n}\n"
 
 # the runtime functions defined by `RUNTIME_SHIM_IR`, which override declarations in `mod`
 const RUNTIME_SHIM_FUNCTIONS = (
@@ -1174,7 +1230,7 @@ const RUNTIME_SHIM_FUNCTIONS = (
     "ijl_gc_add_ptr_finalizer", "jl_gc_have_pending_finalizers", "jl_gc_run_pending_finalizers", "jl_gc_safe_enter", "jl_gc_safe_leave", "jl_set_precompile_field_replace",
     "ijl_ptr_to_genericmemory", "jl_ptr_to_genericmemory", "static_new_task", "static_new_object", "static_excstack_enter", "static_excstack_leave",
     "static_task_words", "static_task_save", "static_task_load", "static_task_clear", "static_swap_context", "static_thread_register",
-    "ijl_set_task_tid", "static_thread_id", "static_thread_next", "static_thread_spawn", "static_thread_join", "static_park", "static_wake",
+    "ijl_set_task_tid", "static_seed_rng", "static_thread_id", "static_thread_next", "static_thread_spawn", "static_thread_join", "static_park", "static_wake",
 )
 
 # Functions of the C library and of the math library, which every executable links to: a `ccall` to

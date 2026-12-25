@@ -151,7 +151,7 @@ function rename_julia_setjmp!(mod::LLVM.Module)
     return mod
 end
 
-function link_runtime_resolving!(mod::LLVM.Module; system::System = host_system(), arch::Symbol = Sys.ARCH, nthreads::Int = 0, strict::Bool = true, stub_errors::Bool = true, allow = (), gc = Sys.isapple() || Sys.islinux() ? :auto : false, libraries::Symbol = :system, bounded::Bool = false, optimize::Bool = false, cfunctions::AbstractVector{CFunctionRoot} = CFunctionRoot[], libraries_used::Base.RefValue{LibraryPlan} = Ref(LibraryPlan()), strip::Bool = false, known_objects::AbstractVector = Any[])
+function link_runtime_resolving!(mod::LLVM.Module; system::System = host_system(), arch::Symbol = Sys.ARCH, nthreads::Int = 0, strict::Bool = true, stub_errors::Bool = true, allow = (), gc = Sys.isapple() || Sys.islinux() ? :auto : false, libraries::Symbol = :system, bounded::Bool = false, optimize::Bool = false, cfunctions::AbstractVector{CFunctionRoot} = CFunctionRoot[], libraries_used::Base.RefValue{LibraryPlan} = Ref(LibraryPlan()), strip::Bool = false, known_objects::AbstractVector = Any[], random_numbers::Bool = false)
     # (`libraries = :error`: what the program calls of libraries is said now, before the lookups are resolved, with where in the Julia code it is)
     if libraries === :error
         calls = library_calls(mod)
@@ -204,7 +204,7 @@ function link_runtime_resolving!(mod::LLVM.Module; system::System = host_system(
     linked = !isempty(needed)
     if linked
         well_known_object!(e, "jl_nothing", nothing) # (the shim refers to it, from the task)
-        link_ir!(mod, shim_ir(nthreads, system))
+        link_ir!(mod, shim_ir(nthreads, system; random_numbers))
         # (the tags that the shim writes, of `Float32` and of the types that have no small tag, are the addresses of the
         # types in this process: the objects of the types that the code compares them with are in the binary, so they
         # are the numbers of those)

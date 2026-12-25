@@ -1,75 +1,31 @@
-# Random numbers: one state for all tasks (`nthreads = 0`), or one for each task (`nthreads = 1`).
-#
-# Julia's default RNG (`Random.default_rng()`, a `TaskLocalRNG`) keeps its xoshiro256++ state in
-# fields of the current task. With `nthreads = 1` so do we, and a task takes its state from the one that makes it, as in Julia, so seeded numbers are Julia's.
-# With `nthreads = 0` we keep one state for the program instead (a single stream, as if there were no
-# tasks, so seeded numbers differ from Julia's where tasks use them): state in the tasks would need the main
-# task to be a `Task` object, and with it the heap and the collector in a program that does not otherwise allocate, seeded from the operating system's
-# entropy source the first time it is used, as Julia seeds each new process randomly.
-# `Random.seed!` works as usual, since it only goes through `setstate!`.
+# Random numbers: Julia's default RNG (`Random.default_rng()`, a `TaskLocalRNG`) keeps its xoshiro256++ state in fields of the current task. See `getstate` below.
 module StaticRuntimeRandomExt
 
 using StaticRuntime: StaticRuntime
 using StaticRuntime: @override
-using StaticRuntime.StaticTools: @symbolcall
 using Random: Random, TaskLocalRNG
 
-# xoshiro256++ state (s0..s3) and the splitmix state `s4`. All zero means "not seeded yet",
-# which is not a valid xoshiro state.
-mutable struct RandomState
-    words::NTuple{5, UInt64}
-end
-RandomState() = RandomState((0x0000000000000000, 0x0000000000000000, 0x0000000000000000, 0x0000000000000000, 0x0000000000000000))
-random_state() = StaticRuntime.per_program(RandomState)
-
-# four words of entropy from libc. If the system can't provide it that is an error: a generator with a fixed seed would
-# give the same numbers each time that the program runs, which is not what `rand()` is. (`Random.seed!` makes one that
-# is meant to be fixed.)
-function entropy_state()
-    buf = Ref{NTuple{4, UInt64}}((0x9e3779b97f4a7c15, 0xbf58476d1ce4e5b9, 0x94d049bb133111eb, 0x2545f4914f6cdd1d))
-    ok = GC.@preserve buf @symbolcall getentropy(Ptr{UInt64}(pointer_from_objref(buf))::Ptr{UInt64}, UInt(32)::UInt)::Int32
-    ok == 0 || error("could not get entropy from the system to seed the default random number generator: use `Random.seed!(seed)`")
-    s0, s1, s2, s3 = buf[]
-    return (s0, s1, s2, s3, s0 + 3s1 + 5s2 + 7s3)
-end
-
-# With `nthreads = 0` there is one state for the program; with `nthreads = 1` each task has its own, in its fields (`rngState0` to `rngState4`), made from its parent's when it is made, as in Julia
-# (`split_rng!`, in src/overrides/tasks.jl), and seeded from the system the first time that it is asked for, if it has none (the main task, or one of a parent that had none).
+# The state is in the fields of the dummy task of the thread (`rngState0` to `rngState4`, the xoshiro256++ state and the splitmix counter, as in Julia's `TaskLocalRNG`: see `thread_task` in src/overrides/tasks.jl), at a
+# fixed address, which the optimizer can keep in registers over a loop. It is seeded from the entropy of the system before `main` (`rng_seed_ir` in src/runtime/shims.jl), as Julia seeds each new process, so `rand()` does not look
+# at whether it is: that would be a call in the loop. With `nthreads >= 1` a task has its own state, made from its parent's when it is made, as in Julia (`split_rng!`), so seeded numbers are Julia's; with `nthreads = 0`
+# there is one state for the program (a single stream, as if there were no tasks, so seeded numbers differ from Julia's where tasks use them).
+# `Random.seed!` works as usual, since it only goes through `setstate!`.
 @override @inline function Random.getstate(::TaskLocalRNG)
-    StaticRuntime.program_nthreads() >= 1 && return task_state()
-    s = random_state().words
-    if (s[1] | s[2] | s[3] | s[4]) == 0x0000000000000000
-        s = entropy_state()
-        random_state().words = s
-    end
-    return s
+    t = StaticRuntime.thread_task()
+    return (t.rngState0, t.rngState1, t.rngState2, t.rngState3, t.rngState4)
 end
+
+# a thread that is started has a state of its own (the dummy task of the main thread is seeded before `main`)
+@override StaticRuntime.seed_thread_rng!() = ccall(:static_seed_rng, Cvoid, ())
 
 @override @inline function Random.setstate!(x::TaskLocalRNG, (s0, s1, s2, s3, s4))
-    if StaticRuntime.program_nthreads() >= 1
-        t = StaticRuntime.thread_task()
-        t.rngState0 = s0
-        t.rngState1 = s1
-        t.rngState2 = s2
-        t.rngState3 = s3
-        s4 === nothing || (t.rngState4 = s4)
-        return x
-    end
-    old = random_state().words
-    # `nothing` leaves the splitmix state as it is
-    random_state().words = (s0, s1, s2, s3, s4 === nothing ? old[5] : s4)
-    return x
-end
-
-# the state of the task that runs (it is in the dummy task of the thread: see `thread_task`), seeded if it has none (the seeding is out of the line, so that what a call of `rand()` is is a few loads and stores, and it is inlined into the loop that calls it)
-@noinline function seed_task!(t::Task)
-    t.rngState0, t.rngState1, t.rngState2, t.rngState3, t.rngState4 = entropy_state()
-    return nothing
-end
-@inline function task_state()
     t = StaticRuntime.thread_task()
-    (t.rngState0 | t.rngState1 | t.rngState2 | t.rngState3) == 0x0000000000000000 && seed_task!(t)
-    return (t.rngState0, t.rngState1, t.rngState2, t.rngState3, t.rngState4)
+    t.rngState0 = s0
+    t.rngState1 = s1
+    t.rngState2 = s2
+    t.rngState3 = s3
+    s4 === nothing || (t.rngState4 = s4)
+    return x
 end
 
 

@@ -80,7 +80,8 @@ function par_sum(n::Int)
     end
     return sum(v)
 end
-spawned_ids(n::Int) = sum(t -> fetch(t)::Int, [Threads.@spawn Threads.threadid() for _ in 1:n])
+# (how many of the tasks ran on one of the threads: which one is not said, as a thread that has nothing to run takes the tasks of the others)
+spawned_ids(n::Int) = sum(t -> Int(1 <= fetch(t)::Int <= Threads.nthreads()), [Threads.@spawn Threads.threadid() for _ in 1:n])
 end
 
 @testset "A library for a page" begin
@@ -101,7 +102,7 @@ end
         compile_shlib([(LibraryThreads.par_sum, (Int,)), (LibraryThreads.spawned_ids, (Int,))], tdir, "threaded"; target = "wasm64-unknown-unknown", nthreads = 4)
         @test occursin("const NTHREADS = 4;", read(joinpath(tdir, "threaded.browser.mjs"), String))
         write(joinpath(tdir, "call.mjs"), "import { load } from './threaded.mjs'; const lib = await load(); console.log(lib.par_sum(1000), lib.spawned_ids(3), lib.par_sum(10));")
-        @test readchomp(`$node $(joinpath(tdir, "call.mjs"))`) == "500500 9 55"
+        @test readchomp(`$node $(joinpath(tdir, "call.mjs"))`) == "500500 3 55"
     end
     # in ordinary Julia the body of a function of `@jsimport` is run
     @test LibraryFunctions.steps(4) == 4 && LibraryFunctions.narrowed(1) == 0
@@ -213,5 +214,20 @@ end
         @test !has_musttail
         @test has_call
         LLVM.dispose(mod)
+    end
+end
+
+# `rand()` in a library is seeded from the host's entropy when the library is loaded (the constructor that `rng_seed_ir` makes, which `__static_init` runs), and not zero: each load has numbers of its own
+cross_random(n::Int) = rand(Int) + n
+cross_random_spawned(n::Int) = fetch(Threads.@spawn(rand(Int))::Task)::Int + n
+@testset "Random numbers of a library for WebAssembly" begin
+    node = node_command()
+    if node !== nothing
+        for (nthreads, f) in ((0, cross_random), (4, cross_random_spawned))
+            dir = mktempdir()
+            compile_shlib([(f, (Int,))], dir, "random"; target = "wasm64-unknown-unknown", nthreads)
+            write(joinpath(dir, "call.mjs"), "import { load } from './random.mjs'; const a = await load(); const b = await load(); const x = [a.$(nameof(f))(0), a.$(nameof(f))(0), b.$(nameof(f))(0)]; console.log(x.every(v => v !== 0n) && new Set(x).size === 3 ? 'ok' : 'FAILED ' + x);")
+            @test readchomp(`$node $(joinpath(dir, "call.mjs"))`) == "ok"
+        end
     end
 end

@@ -65,3 +65,18 @@ using SparseArrays
         @test split(read(`$exe`, String)) == [string(round(rand(MersenneTwister(1)); digits = 8)), "0"] # (what it writes, and what it returns)
     end
 end
+
+# The generator of `rand()` is in the dummy task of the thread, seeded from the system before `main` by a constructor (`rng_seed_ir` in src/runtime/shims.jl). A program that does not reach it has none of that, whether or not
+# `Random` is loaded: what is not used is not in the binary
+rng_free_main() = (println("no random numbers"); 0)
+rng_main() = (println(rand(UInt64) != rand(UInt64)); 0)
+@testset "The seeding of the generator is only in the programs that use it" begin
+    host = StaticRuntime.default_target().triple
+    ir(f; nthreads) = read(compile_executable(StaticRuntime.make_main(f), (Int, Ptr{Ptr{UInt8}}), mktempdir(), "p"; target = host, output = :llvmir, nthreads), String)
+    for nthreads in (0, 1, 2)
+        @test !occursin("llvm.global_ctors", ir(rng_free_main; nthreads))
+        @test occursin("llvm.global_ctors", ir(rng_main; nthreads))
+    end
+    # (a program that has threads asks each to seed itself, which has nothing to do where the generator is not reached)
+    @test !occursin("llvm.global_ctors", ir(() -> (wait(Threads.@spawn println("hi")); 0); nthreads = 2))
+end

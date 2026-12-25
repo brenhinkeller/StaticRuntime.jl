@@ -319,6 +319,14 @@ end
 # The code keeps its debug information until it has been accepted, which is what says where in the Julia code the calls of the runtime that it refuses are:
 # `link_runtime!` removes it then, as `strip` says. (The code was made without it, and made again with it when it was refused: that was twice the time of what is
 # refused.) `inspect_llvm`, for the tests, is given the module as it is before the runtime is linked to it, and does not change it (see `input_dependent_cases` in testing.jl).
+# Whether the program reaches the random number generator that the extension for `Random` keeps in the dummy task: it has inferred the methods of the extension that read or write the state (`getstate`, `setstate!`). Then, and only
+# then, the runtime seeds the generator before `main` (`rng_seed_ir`)
+function uses_random_numbers(c::Compilation)
+    ext = Base.get_extension(@__MODULE__, :StaticRuntimeRandomExt)
+    ext === nothing && return false
+    return any(((mi, _),) -> mi.def isa Method && mi.def.module === ext && mi.def.name in (:getstate, :setstate!), c.inferred)
+end
+
 function link_step(; bounded, strict, stub_errors, allow, gc, libraries, optimize, merge_functions, strip, replace_libs, inspect_llvm, nthreads)
     return function (mod)
         comp = compilation()
@@ -331,7 +339,7 @@ function link_step(; bounded, strict, stub_errors, allow, gc, libraries, optimiz
         started = time()
         linked = link_runtime!(mod; system = system_of(comp.target), arch = comp.target.arch, nthreads, strict, stub_errors, allow, gc, libraries, optimize, strip, bounded,
                                cfunctions = comp.closures.cfunction_roots, libraries_used = comp.libraries,
-                               known_objects = vcat(comp.objects.keyed_objects, collect(Any, keys(comp.slots.scan_cache))))
+                               known_objects = vcat(comp.objects.keyed_objects, collect(Any, keys(comp.slots.scan_cache))), random_numbers = uses_random_numbers(comp))
         note_time!(:link_runtime, started)
         trace_on() && trace("linking the runtime (and embedding the constants): ", round(time() - started; digits = 1), " s")
         return linked
