@@ -24,7 +24,7 @@
 
 module Heap
 
-using StaticTools: StaticTools, calloc, free, fflush, fwrite, strlen, @symbolcall, @c_str
+using StaticTools: StaticTools, calloc, malloc, free, fflush, fwrite, strlen, @symbolcall, @c_str
 
 const NORMAL, ATOMIC = 0, 1 # the kinds of allocation: the object may have references, or it has none
 
@@ -297,8 +297,11 @@ const TLS_EXC_BYTES, TLS_SCOPE_BYTES, TLS_TASK_BYTES = 2048, 2048, 1024
 # the thread has the lock of the heap, or waits for it (and stops for a collection while it waits: the thread that has the lock may be the one that collects)
 @noinline function heap_lock!()
     threaded() || return
+    tries = 0
     while !acas(state(), field_word(HeapState, :lock), UInt(0), UInt(1))
         aget(:stop) != 0 && park_for_collection()
+        # (what is done with the lock held is short: a few tries are made before the thread gives up the processor, which is a call of the system)
+        (tries += 1) <= 64 && continue
         yield_cpu()
     end
     return
@@ -859,6 +862,13 @@ function alloc_small_locked(c::Int, kind::Int)
 end
 
 @noinline function alloc_large(total::UInt, kind::Int)
+    # (the memory is got before the lock is taken: that is most of what an allocation of this size costs, and threads that allocate large objects at the same time would wait for
+    # an object of the heap until `alloc_large_locked`: a collection that is made while it is not does not look at it, and it is not freed.
+    # An object that cannot hold references is not zeroed, as in Julia: it is written before it is read, and zeroing is much of the cost of a large array)
+    bytes = reinterpret(Int, LARGE_HEADER + total)
+    base = UInt(kind == ATOMIC ? malloc(bytes) : calloc(1, bytes))
+    base == 0 && out_of_memory()
+    kind == ATOMIC && foreach(i -> st(base, i, UInt(0)), 0:Int(LARGE_HEADER ÷ 8) - 1) # (the header is zero as the rest of an object is: the flags in it are set when they are needed)
     heap_lock!()
     collected = false
     sget(:init) == 0 && init!()
@@ -867,15 +877,13 @@ end
         collect(sget(:scan_stack) != 0)
         collected = true
     end
-    obj = alloc_large_locked(total, kind)
+    obj = alloc_large_locked(base, total, kind)
     heap_unlock!()
     collected && run_pending_finalizers()
     return obj
 end
 
-function alloc_large_locked(total::UInt, kind::Int)
-    base = UInt(calloc(1, reinterpret(Int, LARGE_HEADER + total)))
-    base == 0 && out_of_memory()
+function alloc_large_locked(base::UInt, total::UInt, kind::Int)
     st(base, L_TYPE, TYPE_LARGE)
     st(base, L_SIZE, total)
     st(base, L_KIND, kind % UInt)

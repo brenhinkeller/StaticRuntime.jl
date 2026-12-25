@@ -38,7 +38,8 @@ end
         sz = rand(rng) < 0.03 ? rand(rng, 5000:60000) : rand(rng, 16:3000)
         sz = (sz ÷ 8) * 8
         p = UInt(Heap.alloc(sz, kind))
-        p % 16 == 0 && all(i -> unsafe_load(Ptr{UInt}(p), i) == 0, 1:sz÷8) || error("not aligned and zero")
+        # (an object that can hold references is zero; one that cannot, and is large, is not: see `alloc_large`)
+        p % 16 == 0 && (kind == Heap.ATOMIC || all(i -> unsafe_load(Ptr{UInt}(p), i) == 0, 1:sz÷8)) || error("not aligned and zero")
         unsafe_store!(Ptr{UInt}(p), 0xC0DE000000000000 | id, 1)
         return Node(p, sz, kind == Heap.ATOMIC, id)
     end
