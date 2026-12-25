@@ -96,13 +96,16 @@ end
             @atomic :sequentially_consistent l.locked_by = nothing
             if ((@atomic :sequentially_consistent l.havelock) & PARKED_BIT) != 0x00
                 # (with the lock of the condition held: see `lock`. The bit is cleared when no task is left in the queue: one that comes to wait sets it again with that lock held)
+                # (the task is taken out of the queue with the lock held, and woken after it is let go: waking one is a call of the system, and the tasks that come to wait would spin for the lock of the condition that long)
                 lock(c)
+                local waiter = nothing
                 try
-                    notify(c, nothing, false, false)
+                    isempty(c.waitq) || (waiter = popfirst!(c.waitq))
                     isempty(c.waitq) && (@atomic :sequentially_consistent l.havelock = 0x00)
                 finally
                     unlock(c)
                 end
+                waiter === nothing || schedule(waiter, nothing)
             end
         else
             @atomic :release l.locked_by = nothing

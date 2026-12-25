@@ -275,8 +275,10 @@ task_stack_cases() = [
 timer_function_that_fails() = (n = Ref(0); t = Timer(_ -> (n[] += 1; error("stop")), 0.01; interval = 0.01); sleep(0.1); close(t); println(n[]); 0)
 @testset "A function of a Timer that fails" begin
     if STACK_TASKS
-        @test compiled_stdout(timer_function_that_fails) == "1\n0\n"
-        @test startswith(stderr_of(timer_function_that_fails), "Error in Timer: stop\n")
+        out, err = IOBuffer(), IOBuffer()
+        run(pipeline(`$(compile_main(timer_function_that_fails))`; stdout = out, stderr = err))
+        @test String(take!(out)) == "1\n0\n"
+        @test startswith(String(take!(err)), "Error in Timer: stop\n")
     else
         @test true
     end
