@@ -69,7 +69,9 @@ jobs:
   stacks:
     # the whole of Core again, with `nthreads = 1` as the default (`STATIC_RUNTIME_NTHREADS`): the tasks of every program have stacks of their own, and the tests of that (test/core/tasks.jl) are run.
     # On Linux (x86) only, with the collector in stress mode as above (it has to see the stacks of the tasks that wait).
-    name: Core with nthreads=1 - ubuntu-latest - gc ${{ matrix.gc }}
+    # It is also the job that has `optimize = true` as the default (`STATIC_RUNTIME_OPTIMIZE`), which no other has: the optimizer of LLVM after the link, and what is on with it (`ffp_contract`, `align_loops`, `wide_rng`),
+    # for all of Core. With tasks that have stacks the random numbers of a task are its own (`save_rng!`, `load_rng!`), which `wide_rng` has to follow. One thread, so that what fails does so again.
+    name: Core with nthreads=1 and optimize - ubuntu-latest - gc ${{ matrix.gc }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -92,6 +94,7 @@ jobs:
           GROUP: Core
           STATIC_RUNTIME_GC: ${{ matrix.gc }}
           STATIC_RUNTIME_NTHREADS: '1'
+          STATIC_RUNTIME_OPTIMIZE: 'true'
   threads:
     # the whole of Core again, with `nthreads = 4` as the default (`STATIC_RUNTIME_NTHREADS`): the programs run on real threads, with the collector in stress mode (it stops the threads that allocate, and scans their stacks).
     # Linux is where the futex, the thread-local storage and the stacks of threads are tested (the tests of threads in test/core/threads.jl run on every host that can start them). Experimental: it does not fail the run

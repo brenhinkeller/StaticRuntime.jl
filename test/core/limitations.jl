@@ -31,7 +31,8 @@ const WORKERS = Dict(
     "Markdown.parse"           => refusal_in_process("() -> length(string(Markdown.parse(opaque(\"# a\"))))"),
 )
 
-@noinline recurse_forever(n::Int) = n == 0 ? 0 : 1 + recurse_forever(n - 1)
+# (not `1 + ...`: the optimizer makes a loop of a sum that is added to a call of the function, and the stack is not used then)
+@noinline recurse_forever(n::Int) = n == 0 ? 0 : n - recurse_forever(n - 1)
 @noinline function nested_try(n::Int, v::Vector{Int}) # (the recursion is not a loop that the compiler can make: a value is kept after each call)
     n == 0 && return 0
     try

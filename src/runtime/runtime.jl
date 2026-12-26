@@ -22,7 +22,7 @@ using LLVM: LLVM, @dispose, run!
 using LLVM.Passes: GlobalDCEPass, MergeFunctionsPass
 using StaticCompiler: isinttoptr, constant_address # from the pointer check
 
-export link_runtime!, merge_functions!, allow_contraction!, UnsupportedCodeError, LibraryCallError
+export link_runtime!, merge_functions!, allow_contraction!, allow_reassociation!, UnsupportedCodeError, LibraryCallError
 
 # LLVM helpers
 
@@ -152,7 +152,7 @@ function rename_julia_setjmp!(mod::LLVM.Module)
     return mod
 end
 
-function link_runtime_resolving!(mod::LLVM.Module; system::System = host_system(), arch::Symbol = Sys.ARCH, nthreads::Int = 0, strict::Bool = true, stub_errors::Bool = true, allow = (), gc = Sys.isapple() || Sys.islinux() ? :auto : false, libraries::Symbol = :system, bounded::Bool = false, optimize::Bool = false, cfunctions::AbstractVector{CFunctionRoot} = CFunctionRoot[], libraries_used::Base.RefValue{LibraryPlan} = Ref(LibraryPlan()), strip::Bool = false, known_objects::AbstractVector = Any[], random_numbers::Bool = false)
+function link_runtime_resolving!(mod::LLVM.Module; system::System = host_system(), arch::Symbol = Sys.ARCH, nthreads::Int = 0, strict::Bool = true, stub_errors::Bool = true, allow = (), gc = Sys.isapple() || Sys.islinux() ? :auto : false, libraries::Symbol = :system, bounded::Bool = false, optimize::Bool = false, align_loops::Int = 0, cfunctions::AbstractVector{CFunctionRoot} = CFunctionRoot[], libraries_used::Base.RefValue{LibraryPlan} = Ref(LibraryPlan()), strip::Bool = false, known_objects::AbstractVector = Any[], random_numbers::Bool = false)
     # (`libraries = :error`: what the program calls of libraries is said now, before the lookups are resolved, with where in the Julia code it is)
     if libraries === :error
         calls = library_calls(mod)
@@ -229,7 +229,7 @@ function link_runtime_resolving!(mod::LLVM.Module; system::System = host_system(
     nthreads >= 2 && (linked |= link_thread_sync!(mod, system, arch)) # (again: the heap, which was linked now, waits and wakes with them) # (the shim, and the code, call `static_alloc`)
     haskey(LLVM.functions(mod), "gpu_gc_pool_alloc") && inline_allocation!(mod, gc)
     linked && run!(GlobalDCEPass(), mod)
-    inline_internal_functions!(mod; optimize)
+    inline_internal_functions!(mod; optimize, align_loops)
     hide_shared_definitions!(mod)
     return mod
 end
@@ -273,6 +273,44 @@ function drop_type_based_aliasing!(mod::LLVM.Module)
     return
 end
 
+# The address of a global and a number of bytes, from a constant that is made of them: `ptrtoint (getelementptr (i8, @g, 16))`, and `add`s of it. (`nothing`: it is not of that kind)
+function global_offset(c::LLVM.Value)
+    c isa LLVM.GlobalVariable && return (c, 0)
+    c isa LLVM.ConstantExpr || return nothing
+    ops = LLVM.operands(c)
+    opcode = LLVM.opcode(c)
+    if opcode == LLVM.API.LLVMPtrToInt
+        return global_offset(ops[1])
+    elseif opcode == LLVM.API.LLVMAdd && ops[2] isa LLVM.ConstantInt
+        base = global_offset(ops[1])
+        return base === nothing ? nothing : (base[1], base[2] + convert(Int, ops[2]))
+    elseif opcode == LLVM.API.LLVMGetElementPtr && length(ops) == 2 && ops[2] isa LLVM.ConstantInt &&
+           LLVM.API.LLVMGetGEPSourceElementType(c) == LLVM.IntType(8).ref
+        base = global_offset(ops[1])
+        return base === nothing ? nothing : (base[1], base[2] + convert(Int, ops[2]))
+    end
+    return nothing
+end
+
+# The optimizer folds the address of a part of a global into `inttoptr (add (ptrtoint (getelementptr (i8, @g, 16)), 24))`, which is what it is for the linker, and is what a raw address looks like to the check of
+# StaticCompiler (it warns that the code has pointers in it, which it has not). It is written back as the `getelementptr` that it is.
+function restore_global_offsets!(mod::LLVM.Module)
+    for fn in LLVM.functions(mod), bb in LLVM.blocks(fn), inst in LLVM.instructions(bb)
+        ops = LLVM.operands(inst)
+        for i in eachindex(ops)
+            op = ops[i]
+            op isa LLVM.ConstantExpr && LLVM.opcode(op) == LLVM.API.LLVMIntToPtr || continue # (`isinttoptr` makes a string of each constant)
+            found = global_offset(LLVM.operands(op)[1])
+            found === nothing && continue
+            global_var, offset = found
+            # (not `inbounds`: the sum had no such rule, and an address that is out of the global would be poison)
+            # (the types are in the context that the module is made in, which is the current one)
+            ops[i] = LLVM.const_gep(LLVM.IntType(8), global_var, [LLVM.ConstantInt(LLVM.IntType(64), offset)])
+        end
+    end
+    return
+end
+
 # The functions that are rarely run: what is known to be so is the code on the way to an error (see `error_functions`),
 # and the functions that Julia marks `cold` (the constructors of the exceptions, what throws) or `noreturn`, with those
 # that are only called from them. A path that is rarely run and returns is not here (it can be that, and not an error):
@@ -298,7 +336,39 @@ function optimize_cold_for_size!(mod::LLVM.Module)
     return
 end
 
-function inline_internal_functions!(mod::LLVM.Module; optimize::Bool = false)
+# The innermost loops start at a multiple of `bytes` (`align_loops`): the loop that is the hot part of a program is a few lines of the instruction cache, and where it starts in them is not a thing that the code
+# generator is told, so that the same loop could run a few percent faster or slower for what comes before it (a loop of random numbers: 0.38 and 0.37 s). That is the metadata `llvm.loop.align` of the loop, which
+# the code generator looks at. The padding is at most `bytes - 1` bytes for a loop.
+function align_innermost_loops!(mod::LLVM.Module, bytes::Int)
+    ispow2(bytes) || throw(ArgumentError("`align_loops` is a power of two, not $bytes"))
+    pass = LLVM.LoopPass("static-align-loop", loop -> align_loop!(loop, bytes); analyses = false)
+    LLVM.@dispose pb = LLVM.PassBuilder() begin
+        LLVM.register!(pb, pass)
+        LLVM.add!(pb, "function(loop(static-align-loop))")
+        LLVM.run!(pb, mod)
+    end
+    return
+end
+
+# (a loop ID is the node `!{!self, properties...}`: the one that the loop has already, without an alignment of its own, and the new one)
+function align_loop!(loop::LLVM.Loop, bytes::Int)
+    isempty(loop.subloops) || return false
+    old = LLVM.loop_id(loop)
+    kept = old === nothing ? LLVM.Metadata[] : filter(p -> !is_align_property(p), collect(LLVM.operands(old))[2:end])
+    align = LLVM.MDNode([LLVM.MDString("llvm.loop.align"), LLVM.Metadata(LLVM.ConstantInt(Int32(bytes)))])
+    id = LLVM.MDNode([nothing; kept; align]; distinct = true)
+    id.operands[1] = id
+    LLVM.loop_id!(loop, id)
+    return true
+end
+
+function is_align_property(p)
+    p isa LLVM.MDNode || return false
+    ops = LLVM.operands(p)
+    return !isempty(ops) && ops[1] isa LLVM.MDString && convert(String, ops[1]) == "llvm.loop.align"
+end
+
+function inline_internal_functions!(mod::LLVM.Module; optimize::Bool = false, align_loops::Int = 0)
     # Only the functions that are internal: the others (`static_alloc` of the heap, the loader of BLAS, ...) are the
     # runtime, which is called and was not inlined before; inlining `static_alloc` into every allocation of a program,
     # with its slow paths, made programs crash (the one that calls BLAS, on the machines of CI).
@@ -322,9 +392,20 @@ function inline_internal_functions!(mod::LLVM.Module; optimize::Bool = false)
     optimize_cold_for_size!(mod)
     if optimize
         drop_type_based_aliasing!(mod)
-        run!("default<O2>", mod)
+        # (Without the SLP vectorizer, which the pipeline of the first stage has run already on what it sees as worth it: after the inlining it finds sums of loads that are not, and makes them a
+        # gather and a reduction of a vector, which is slower than a few loads and additions when what follows is a branch that cannot be predicted: `ising` was a third slower. It is the cost threshold
+        # of the vectorizer that is set, as the option of the pass builder for it is not taken into account by `default<O2>`. That is a setting of LLVM as a whole, and it is put back to LLVM's own (0) when this is done: compilations are made one
+        # at a time (`COMPILATION_LOCK`), so no other pass runs while it is set)
+        LLVM.clopts("-slp-threshold=1000000")
+        try
+            run!("default<O2>", mod)
+        finally
+            LLVM.clopts("-slp-threshold=0")
+        end
         run!(GlobalDCEPass(), mod)
+        restore_global_offsets!(mod)
     end
+    align_loops > 0 && align_innermost_loops!(mod, align_loops)
     return
 end
 

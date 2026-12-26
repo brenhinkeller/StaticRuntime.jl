@@ -47,7 +47,9 @@ fastmath_sum(x) = (s = 0.0; (@fastmath for v in x; s += v * v; end); s)
 simd_sin_sum(n) = (s = 0.0f0; (@simd for i in 1:n; s += sin(Float32(i)); end); s)
 @testset "Numeric edge cases" begin
     check_cases([
-        "sum of Float32 and Float16"   => () -> (println(sum(fill(opaque(0.1f0), 1000)), " ", sum(fill(opaque(Float16(0.1)), 1000)), " ", cumsum(fill(opaque(0.1f0), 100))[end]); 0),
+        # (`foldl` adds in the order of the loop: the optimizer of LLVM after the link may add up the `sum` of a vector in another order than Julia's, as wide as the vectors of the processor,
+        # and the sum of `Float16`, which stops growing, is as the order is)
+        "sum of Float32 and Float16"   => () -> (println(sum(fill(opaque(0.1f0), 1000)), " ", foldl(+, fill(opaque(Float16(0.1)), 1000)), " ", cumsum(fill(opaque(0.1f0), 100))[end]); 0),
         # (conversions to and from `Float16` made when the program runs: from `Float32` and back, the bits of the result, and the edges of the range. A host whose C library has the conversions that the code generator
         # calls with another convention gives other numbers: it was only the cross-compilation matrix, and a Windows host, that found one)
         "Float16 conversions"          => () -> (n = opaque(5); h = [Float16(Float32(i) * 0.1f0 + 1f-6 * i^3) for i in 0:n*400]; println(sum(Float32, h), " ", reinterpret(UInt16, h[end]), " ", [reinterpret(UInt16, Float16(x)) for x in (1f-8, 6f-8, 6.1f-5, 65504f0, 65520f0, Inf32, -0f0, 3.1415927f0)], " ", Float32(Float16(opaque(65519f0)))); 0),
@@ -89,7 +91,8 @@ end
             "rand Float64"          => () -> (x = rand(); 0 <= x < 1 ? 1 : 0),
             "randn"                 => () -> (isfinite(randn()) ? 1 : 0),
             "rand array"            => () -> (v = rand(3); length(v) + (all(0 .<= v .< 1) ? 10 : 0)),
-            "seed!"                 => () -> (Random.seed!(1); Int(rand(UInt64) >> 1)),
+            # (a seed gives the same numbers again, and another seed others: not Julia's numbers, which `wide_rng` (on with `optimize`) does not make)
+            "seed!"                 => () -> (Random.seed!(1); a = rand(UInt64); Random.seed!(1); b = rand(UInt64); Random.seed!(2); c = rand(UInt64); Int(a == b) + 10 * Int(a != c)),
         ])
     # the entropy of the system, at each call (`RandomDevice`, and `uuid4()` which uses it)
     check_cases([

@@ -39,7 +39,8 @@ end
         sz = (sz ÷ 8) * 8
         p = UInt(Heap.alloc(sz, kind))
         # (an object that can hold references is zero; one that cannot, and is large, is not: see `alloc_large`)
-        p % 16 == 0 && (kind == Heap.ATOMIC || all(i -> unsafe_load(Ptr{UInt}(p), i) == 0, 1:sz÷8)) || error("not aligned and zero")
+        unzeroed = kind == Heap.ATOMIC && sz > Heap.MAX_SMALL - 16 # (the sizes of the large ones: see `alloc`)
+        p % 16 == 0 && (unzeroed || all(i -> unsafe_load(Ptr{UInt}(p), i) == 0, 1:sz÷8)) || error("not aligned and zero")
         unsafe_store!(Ptr{UInt}(p), 0xC0DE000000000000 | id, 1)
         return Node(p, sz, kind == Heap.ATOMIC, id)
     end

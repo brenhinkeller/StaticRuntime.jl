@@ -188,7 +188,8 @@ function for_program()
         while time_ns() - t0 < 100_000
         end
     end
-    println("sum ", sum(a), " threads used ", length(unique(ids)))
+    # (more than one thread did some of it: how many of the four is up to the machine, as a thread that has not started yet when the others have taken the tasks does none, which a CI runner with few cores does)
+    println("sum ", sum(a), " threads used ", length(unique(ids)) >= 2 ? "many" : "one")
     b = zeros(Int, 40)
     tid = zeros(Int, 40)
     Threads.@threads :static for i in 1:40
@@ -211,7 +212,7 @@ end
 @testset "Locks, channels and loops on threads" begin
     if THREADS_HERE
         for (program, want) in ((lock_program, "locked count 16000\n0\n"), (channel_program, "channel sum 5050\n0\n"),
-                                (for_program, "sum 333833500 threads used 4\nstatic: 820 1 2 3 4 4\ncomposite\n0\n"))
+                                (for_program, "sum 333833500 threads used many\nstatic: 820 1 2 3 4 4\ncomposite\n0\n"))
             exe = compile_main(program; nthreads = 4, gc = false)
             for _ in 1:10
                 @test read(`$exe`, String) == want
@@ -320,7 +321,7 @@ alarmed(exe) = Sys.iswindows() ? `$exe` : `perl -e "alarm 60; exec @ARGV" $exe`
     if THREADS_HERE
         cases = ((churn_program, "done\n0\n", ()), (alloc_tasks_program, "tasks ok 8 of 8\n0\n", ()), (lock_program, "locked count 16000\n0\n", ()),
                  (channel_program, "channel sum 5050\n0\n", ()), (timer_program, "timers: 1 false false\n0\n", ()), (spawn_program, "on 1 of 4\nspawned true\nasync on 1\nchain: true\n0\n", ()),
-                 (for_program, "sum 333833500 threads used 4\nstatic: 820 1 2 3 4 4\ncomposite\n0\n", ()),
+                 (for_program, "sum 333833500 threads used many\nstatic: 820 1 2 3 4 4\ncomposite\n0\n", ()),
                  (shared_program, "ok 4800 of 4800\nsame symbols true\n0\nbye\n", (regexes = ["(\\d+)-(\\w+)"],)))
         for (program, want, options) in cases, gc in (true, 400)
             exe = compile_main(program; nthreads = 4, gc, options...)

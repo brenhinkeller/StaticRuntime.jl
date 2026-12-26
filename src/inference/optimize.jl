@@ -254,6 +254,7 @@ function CC.finishopt!(interp::OverridesInterpreter, opt::CC.OptimizationState, 
     ir = concretize_type_tuples!(ir)
     ir = expand_tuple_reads!(ir)
     ir = expand_setproperty!(ir)
+    c.settings.fuse_sincos && (ir = fuse_sincos!(ir))
     t = c.trace
     t.methoderrors && trace_method_errors(ir, opt.linfo)
     t.methoderrors && trace_noreturn(ir, opt.linfo) # (not with `STATIC_RUNTIME_TRACE=1`: in a large program there are thousands, and writing their types took a quarter of the time)

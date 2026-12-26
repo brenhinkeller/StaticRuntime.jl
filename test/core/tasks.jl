@@ -317,7 +317,8 @@ task_rng_cases() = [
 ]
 @testset "The random numbers of tasks" begin
     if STACK_TASKS
-        check_cases(task_rng_cases(); ONE_THREAD...)
+        # (the numbers are Julia's: `wide_rng`, which is on with `optimize`, makes others, which are reproducible but not Julia's, see test/core/wide_rng.jl)
+        check_cases(task_rng_cases(); wide_rng = false, ONE_THREAD...)
     else
         @test true
     end
@@ -327,7 +328,9 @@ end
 # by the collector. (The number of stacks is what the program says: the table of them is the program's.)
 task_abandoned() = (for round in 1:20; for i in 1:50; c = Condition(); @async wait(c); end; yield(); GC.gc(); end; println(StaticRuntime.task_stack_count() < 200); 0)
 task_kept() = (c = Condition(); log = Int[]; ts = [@async (wait(c); push!(log, i)) for i in 1:30]; yield(); GC.gc(); GC.gc(); notify(c); foreach(wait, ts); println(sort(log) == collect(1:30)); println(StaticRuntime.task_stack_count() < 5); 0)
-task_deep(n::Int) = n == 0 ? 0 : 1 + task_deep(n - 1)
+# (what is done with the number that the call gives is a call that is not inlined: with `1 + task_deep(n - 1)` the optimizer of LLVM makes the recursion a loop, which does not go past the end of a stack)
+@noinline task_deeper(n::Int) = n + 1
+task_deep(n::Int) = n == 0 ? 0 : task_deeper(task_deep(n - 1))
 @testset "The stacks of tasks are freed, and guarded" begin
     if STACK_TASKS
         @test split(compiled_stdout(task_abandoned)) == ["true", "0"]

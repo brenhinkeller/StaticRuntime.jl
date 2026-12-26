@@ -52,12 +52,12 @@ mutable struct Scheduler
     const inbox::Vector{Task}
     const spawned::Vector{Task} # (the tasks that were put on the thread and have not started: those that another thread may take. The first is at `spawned_head`)
     spawned_head::Int
-    const sync::Memory{UInt} # the lock of the inbox (a word), the count of what is put in it (a 32-bit word: what a thread that has nothing to run waits on), and whether the thread is idle (1: nothing to run, no timer, inbox empty)
+    const sync::Memory{UInt} # the lock of the inbox (a word), the count of what is put in it (a 32-bit word: what a thread that has nothing to run waits on), whether the thread is idle (1: nothing to run, no timer, inbox empty), and whether it is parked, or about to be (1: a task that is put on it has to wake it)
     idle::Union{Nothing, Task} # the task that runs when there is none that can: it waits for work (made when it is first needed)
     rr::Int                  # (where the next task that is not sticky is put)
     started::Bool            # (the thread is running: the first is, the others are started when the first task is put on them)
 end
-Scheduler() = Scheduler(Task[], nothing, nothing, Tuple{UInt64, Task}[], Ptr{UInt}(0), 0, Int[], nothing, Ptr{UInt8}[], Task[], Task[], 1, lock_words(3), nothing, 0, false)
+Scheduler() = Scheduler(Task[], nothing, nothing, Tuple{UInt64, Task}[], Ptr{UInt}(0), 0, Int[], nothing, Ptr{UInt8}[], Task[], Task[], 1, lock_words(4), nothing, 0, false)
 
 # the schedulers of the threads of a program that has some: one for each (what a program that has one thread keeps in a `Scheduler` of its own, which is a constant)
 struct Schedulers
@@ -140,6 +140,7 @@ end
 # not run: they are given to the dummy when it goes on (`load_rng!`), and taken from it when it stops (`save_rng!`).
 @inline thread_task() = ccall(:jl_get_current_task, Ref{Task}, ())
 @inline function save_rng!(t::Task)
+    flush_wide_rng!() # (the lanes of `wide_rng` are in the four words first)
     d = thread_task()
     t.rngState0 = d.rngState0
     t.rngState1 = d.rngState1
@@ -155,6 +156,7 @@ end
     d.rngState2 = t.rngState2
     d.rngState3 = t.rngState3
     d.rngState4 = t.rngState4
+    invalidate_wide_rng!() # (the lanes are made from the words of this task when it asks for a number)
     return nothing
 end
 @override function Core.Task(f, reserved_stack::Int)
@@ -235,10 +237,13 @@ function send_task!(target::Int, t::Task)
         other.started = true
         busy = unsafe_load(sync_idle(other)) == UInt(0)
         unsafe_store!(sync_idle(other), UInt(0)) # (it has something to do: no deadlock is found while this is on its way)
-        UInt(start) | (UInt(busy) << 1)
+        # (a thread that is not parked looks at its inbox before it is: the count is read before the inbox, and `park` does not wait if the count has changed. Only a thread that is parked is woken, which is a call of the system; the one that wakes it says so, so that the tasks that come after it do not)
+        parked = unsafe_load(sync_parked(other))
+        unsafe_store!(sync_parked(other), UInt(0))
+        UInt(start) | (UInt(busy) << 1) | (UInt(parked != UInt(0)) << 2)
     end
     (flags & UInt(1)) != 0 && start_scheduler_thread(target)
-    target == me || wake(sync_count(other))
+    target != me && (flags & UInt(4)) != 0 && wake(sync_count(other))
     (target == me || (flags & UInt(2)) != 0) && stealable(t) && wake_thief!(me, target)
     return nothing
 end
@@ -268,6 +273,7 @@ function claim_idle_thread!(s::Scheduler, i::Int)
         woken = UInt(2)
     elseif unsafe_load(sync_idle(s)) == UInt(1)
         unsafe_store!(sync_idle(s), UInt(0))
+        unsafe_store!(sync_parked(s), UInt(0)) # (the caller wakes it)
         unsafe_store!(sync_count(s), unsafe_load(sync_count(s)) + UInt32(1))
         woken = UInt(1)
     end
@@ -278,6 +284,7 @@ end
 @inline sync_lock(sch::Scheduler) = Ptr{UInt}(pointer(sch.sync))
 @inline sync_count(sch::Scheduler) = Ptr{UInt32}(pointer(sch.sync) + 8)
 @inline sync_idle(sch::Scheduler) = Ptr{UInt}(pointer(sch.sync) + 16)
+@inline sync_parked(sch::Scheduler) = Ptr{UInt}(pointer(sch.sync) + 24)
 
 # the tasks that other threads put in the inbox are scheduled here, in the order that they came (those that have not started, and can be taken by another thread, are in `spawned`: see `stealable`)
 function drain_inbox!(sch::Scheduler)
@@ -406,17 +413,25 @@ function wait_for_work!(sch::Scheduler)
             lock_word!(sync_lock(sch))
             if isempty(sch.inbox) && !has_spawned(sch)
                 unsafe_store!(sync_idle(sch), UInt(1))
+                unsafe_store!(sync_parked(sch), UInt(1))
                 unlock_word!(sync_lock(sch))
                 all_idle() && report_deadlock!()
                 park(sync_count(sch), seen)
                 lock_word!(sync_lock(sch))
                 unsafe_store!(sync_idle(sch), UInt(0))
+                unsafe_store!(sync_parked(sch), UInt(0))
             end
             unlock_word!(sync_lock(sch))
         else
             now = Base.time_ns() # (once: a deadline that passes between two readings would make the wait wrap around)
             deadline = sch.timers[1][1]
+            with_lock_word(sync_lock(sch)) do
+                unsafe_store!(sync_parked(sch), UInt(1)) # (with the lock: see `send_task!`)
+            end
             park(sync_count(sch), seen, deadline > now ? deadline - now : UInt64(1))
+            with_lock_word(sync_lock(sch)) do
+                unsafe_store!(sync_parked(sch), UInt(0))
+            end
         end
     end
 end
@@ -490,9 +505,22 @@ function unwatch!(list::Vector{Task}, t::Task)
     return found
 end
 
-function finish_task!(t::Task)
+# whether `t` was watched by `errormonitor`, which it no longer is
+function unwatch_task!(t::Task)
     monitors = monitored_tasks()
-    watched = with_lock_word(() -> unwatch!(monitors.list, t), monitors.lock)
+    return with_lock_word(() -> unwatch!(monitors.list, t), monitors.lock)
+end
+
+# A task fails: the error is in `result` already. What `errormonitor` says of it is said before the state is that of a failed task, because `wait` of the task returns as soon as it is, and a program that ends then (the one that
+# waited) would have been cut off before the thread that ran the task said it. (A task that is watched after this has the state, and says it in `errormonitor`; one that is watched between, and not said here, is said by `finish_task!`.)
+function fail_task!(t::Task)
+    unwatch_task!(t) && report_task_error(t)
+    set_state!(t, 0x02)
+    return nothing
+end
+
+function finish_task!(t::Task)
+    watched = unwatch_task!(t)
     watched && task_state(t) === 0x02 && report_task_error(t)
     donenotify = t.donenotify
     if donenotify isa Base.ThreadSynchronizer
@@ -701,7 +729,7 @@ end
 # a task that was scheduled with an error before it started fails with it, and its code is not run
 function fail_unstarted!(t::Task)
     set_started!(t)
-    set_state!(t, 0x02)
+    fail_task!(t)
     finish_task!(t)
     return nothing
 end
@@ -778,7 +806,7 @@ function task_entry()::Cvoid
     catch err
         setfield!(t, :result, err)
         setfield!(t, :_isexception, true)
-        set_state!(t, 0x02)
+        fail_task!(t)
     end
     finish_task!(t)
     leave_for_good!(sch, t)
@@ -813,7 +841,7 @@ function nested_run_task!(t::Task)
     catch err
         setfield!(t, :result, err)
         setfield!(t, :_isexception, true)
-        set_state!(t, 0x02)
+        fail_task!(t)
     end
     ccall(:static_excstack_leave, Cvoid, (Int,), outer_exceptions)
     program_nthreads() >= 1 && (save_rng!(t); load_rng!(previous))
@@ -847,7 +875,7 @@ function nested_wait()
             skipped = 0
             if getfield(t, :_isexception) # (`schedule(t, err; error = true)` before it started: it fails with that, and its code is not run)
                 set_started!(t)
-                set_state!(t, 0x02)
+                fail_task!(t)
                 finish_task!(t)
             else
                 nested_run_task!(t)
