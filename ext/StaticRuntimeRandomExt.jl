@@ -11,6 +11,7 @@ using Random: Random, TaskLocalRNG
 # there is one state for the program (a single stream, as if there were no tasks, so seeded numbers differ from Julia's where tasks use them).
 # `Random.seed!` works as usual, since it only goes through `setstate!`.
 @override @inline function Random.getstate(::TaskLocalRNG)
+    StaticRuntime.flush_wide_rng!() # (with `wide_rng`: the state of the lanes is in the four words first)
     t = StaticRuntime.thread_task()
     return (t.rngState0, t.rngState1, t.rngState2, t.rngState3, t.rngState4)
 end
@@ -25,7 +26,25 @@ end
     t.rngState2 = s2
     t.rngState3 = s3
     s4 === nothing || (t.rngState4 = s4)
+    StaticRuntime.invalidate_wide_rng!() # (the lanes are made from the new words when a number is asked for)
     return x
+end
+
+# With `wide_rng` (on with `optimize`: see src/overrides/wide_rng.jl) a number is the next of four lanes of the generator, which are made in one step of vector instructions; the other types of number are made from it as
+# they are in Julia. Without it, the number of Julia's `TaskLocalRNG`: the body is a copy of that of `rand(::Union{TaskLocalRNG, Xoshiro}, ::SamplerType{UInt64})` in Random, and has to be kept as it is.
+@override @inline function Random.rand(x::TaskLocalRNG, ::Random.SamplerType{UInt64})
+    StaticRuntime.program_wide_rng() && return StaticRuntime.wide_rand_uint64()
+    s0, s1, s2, s3, _ = Random.getstate(x)
+    result = bitrotate(s0 + s3, 23) + s0
+    t = s1 << 17
+    s2 ⊻= s0
+    s3 ⊻= s1
+    s1 ⊻= s2
+    s0 ⊻= s3
+    s2 ⊻= t
+    s3 = bitrotate(s3, 45)
+    Random.setstate!(x, (s0, s1, s2, s3, nothing))
+    return result
 end
 
 

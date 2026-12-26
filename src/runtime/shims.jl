@@ -3,6 +3,11 @@
 # of the functions that it may call without them (the C library and the math library) or that are replaced
 # (`LIBJULIA_ALIASES`). A program is linked with the part of this that it uses (see `link_runtime!`).
 
+# The dummy task of a thread, in words: the fields before `scope`'s place in the pointer that compiled code is given (`julia.get_pgcstack` points into the middle of it, 49 words in), the pointer to `nothing`, the
+# rest of the task, `ptls`, what follows it, and the 24 words of the lanes of the wide generator (`wide_rng`, see overrides/wide_rng.jl), which only that has
+const DUMMY_TASK_WORDS = (before = 49, nothing_pointer = 1, task = 16, ptls = 1, after = 61, lanes = 24)
+const DUMMY_TASK_TYPE = "{ [$(DUMMY_TASK_WORDS.before) x i64], ptr, [$(DUMMY_TASK_WORDS.task) x i64], i64, [$(DUMMY_TASK_WORDS.after) x i64], [$(DUMMY_TASK_WORDS.lanes) x i64] }"
+
 const RUNTIME_SHIM_IR = raw"""
 declare ptr @malloc(i64)
 declare ptr @calloc(i64, i64)
@@ -34,7 +39,8 @@ define linkonce_odr void @static_errputs(ptr %msg) {
 ; (the field of the task that has its thread state, `ptls`, 16 bytes after the pointer that `julia.get_pgcstack` gives, is a zeroed dummy of its own: code that was not inlined with the shims, as that of a derivative
 ; that Enzyme makes is, polls with `julia.safepoint` by reading `ptls->safepoint`, and a null `ptls` would be a crash. The shim for the poll does nothing with what it reads)
 @_static_ptls = internal {{THREAD_LOCAL}}global [64 x i64] zeroinitializer, align 16
-@_static_task = internal {{THREAD_LOCAL}}global { [49 x i64], ptr, [16 x i64], i64, [61 x i64] } { [49 x i64] zeroinitializer, ptr getelementptr inbounds (i8, ptr @static_jl_nothing, i64 16), [16 x i64] zeroinitializer, {{PTLS_INITIAL}}, [61 x i64] zeroinitializer }, align 16
+; (the 24 words after the rest are the lanes of `wide_rng`, at a fixed place after the task: see overrides/wide_rng.jl)
+@_static_task = internal {{THREAD_LOCAL}}global {{TASK_TYPE}} { [49 x i64] zeroinitializer, ptr getelementptr inbounds (i8, ptr @static_jl_nothing, i64 16), [16 x i64] zeroinitializer, {{PTLS_INITIAL}}, [61 x i64] zeroinitializer, [24 x i64] zeroinitializer }, align 16
 
 define internal void @_static_oom() noreturn {
   call void @static_errputs(ptr @_static_oom_msg)
@@ -561,7 +567,7 @@ define linkonce_odr void @static_task_save(ptr %buf) {
   %nh = load i64, ptr @_static_nhandlers, align 8
   %ne = load i64, ptr @_static_nexc, align 8
   %base = load i64, ptr @_static_excbase, align 8
-  %scope = load ptr, ptr getelementptr inbounds ({ [49 x i64], ptr, [16 x i64], i64, [61 x i64] }, ptr @_static_task, i32 0, i32 1), align 8
+  %scope = load ptr, ptr getelementptr inbounds ({{TASK_TYPE}}, ptr @_static_task, i32 0, i32 1), align 8
   store i64 %nh, ptr %buf, align 8
   %p1 = getelementptr inbounds i64, ptr %buf, i64 1
   store i64 %ne, ptr %p1, align 8
@@ -591,7 +597,7 @@ define linkonce_odr void @static_task_load(ptr %buf) {
   store i64 %nh, ptr @_static_nhandlers, align 8
   store i64 %ne, ptr @_static_nexc, align 8
   store i64 %base, ptr @_static_excbase, align 8
-  store ptr %scope, ptr getelementptr inbounds ({ [49 x i64], ptr, [16 x i64], i64, [61 x i64] }, ptr @_static_task, i32 0, i32 1), align 8
+  store ptr %scope, ptr getelementptr inbounds ({{TASK_TYPE}}, ptr @_static_task, i32 0, i32 1), align 8
   %hbytes = shl i64 %nh, 3
   %ebytes = shl i64 %ne, 3
   %hsrc = getelementptr inbounds i64, ptr %buf, i64 4
@@ -608,7 +614,7 @@ define linkonce_odr void @static_task_clear(ptr %scope) {
   store i64 0, ptr @_static_nhandlers, align 8
   store i64 0, ptr @_static_nexc, align 8
   store i64 0, ptr @_static_excbase, align 8
-  store ptr %scope, ptr getelementptr inbounds ({ [49 x i64], ptr, [16 x i64], i64, [61 x i64] }, ptr @_static_task, i32 0, i32 1), align 8
+  store ptr %scope, ptr getelementptr inbounds ({{TASK_TYPE}}, ptr @_static_task, i32 0, i32 1), align 8
   ret void
 }
 
@@ -753,7 +759,7 @@ over:
 ok:
   %slot = getelementptr inbounds ptr, ptr @_static_handlers, i64 %n
   store ptr %h, ptr %slot, align 8
-  %scope_now = load ptr, ptr getelementptr inbounds ({ [49 x i64], ptr, [16 x i64], i64, [61 x i64] }, ptr @_static_task, i32 0, i32 1), align 8
+  %scope_now = load ptr, ptr getelementptr inbounds ({{TASK_TYPE}}, ptr @_static_task, i32 0, i32 1), align 8
   %scope_slot = getelementptr inbounds ptr, ptr @_static_scopes, i64 %n
   store ptr %scope_now, ptr %scope_slot, align 8
   %n1 = add i64 %n, 1
@@ -771,7 +777,7 @@ define linkonce_odr void @ijl_pop_handler(ptr %task, i32 %k) {
 restore:
   %old_slot = getelementptr inbounds ptr, ptr @_static_scopes, i64 %m
   %old_scope = load ptr, ptr %old_slot, align 8
-  store ptr %old_scope, ptr getelementptr inbounds ({ [49 x i64], ptr, [16 x i64], i64, [61 x i64] }, ptr @_static_task, i32 0, i32 1), align 8
+  store ptr %old_scope, ptr getelementptr inbounds ({{TASK_TYPE}}, ptr @_static_task, i32 0, i32 1), align 8
   br label %done
 done:
   ret void
@@ -1139,6 +1145,7 @@ function shim_ir(nthreads::Int = 0, system::System = host_system(); random_numbe
     ir = replace(RUNTIME_SHIM_IR, "{{THREAD_START}}" => thread_start_ir(system, nthreads))
     ir = replace(ir, "{{TASK_PRIORITY_OFFSET}}" => string(fieldoffset(Task, findfirst(==(:priority), fieldnames(Task)))))
     ir = replace(ir, "{{WORKER_STACK_SIZE}}" => string(Heap.WORKER_STACK_SIZE)) # (the heap looks for the stack pointer of a thread within this size of its base)
+    ir = replace(ir, "{{TASK_TYPE}}" => DUMMY_TASK_TYPE)
     ir = replace(ir, "{{THREAD_LOCAL}}" => nthreads >= 2 ? "thread_local " : "")
     # (the thread state of the dummy task is the address of a global that is `thread_local`, which a `thread_local` global can not be initialized with: the first use in a thread sets it)
     # (where the state of the thread is, for the collector, which the objects that the exceptions and the scopes refer to are kept alive by: see `tls_root` of the heap. Only a program that has threads: the others have it in the table of roots)

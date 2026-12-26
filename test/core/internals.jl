@@ -319,3 +319,71 @@ end
     bounded_short, bounded_long = R.bounded_message("abc", 10), R.bounded_message("abcdefghij", 4)
     @test bounded_short == "abc" && startswith(bounded_long, "abcd\n[… 6 more characters")
 end
+
+# The innermost loops are given the metadata `llvm.loop.align` (`align_loops`): one node for a loop, which keeps the properties that the loop had, and a loop with loops in it is not given it
+@testset "the innermost loops are aligned" begin
+    text = """
+        define void @f(i64 %n) {
+        entry:
+          br label %outer
+        outer:
+          %i = phi i64 [ 0, %entry ], [ %i.next, %outer.latch ]
+          br label %inner
+        inner:
+          %j = phi i64 [ 0, %outer ], [ %j.next, %inner ]
+          %j.next = add i64 %j, 1
+          %c = icmp ult i64 %j.next, %n
+          br i1 %c, label %inner, label %outer.latch, !llvm.loop !0
+        outer.latch:
+          %i.next = add i64 %i, 1
+          %d = icmp ult i64 %i.next, %n
+          br i1 %d, label %outer, label %exit
+        exit:
+          ret void
+        }
+        !0 = distinct !{!0, !1}
+        !1 = !{!"llvm.loop.mustprogress"}"""
+    LLVM.@dispose ctx = LLVM.Context() begin
+        mod = parse(LLVM.Module, text)
+        StaticRuntime.Runtime.align_innermost_loops!(mod, 32)
+        StaticRuntime.Runtime.align_innermost_loops!(mod, 64) # (again: the alignment is replaced, not added)
+        ir = string(mod)
+        @test count("llvm.loop.align", ir) == 1
+        @test occursin("\"llvm.loop.align\", i32 64", ir)
+        @test occursin("llvm.loop.mustprogress", ir)
+        @test_throws ArgumentError StaticRuntime.Runtime.align_innermost_loops!(mod, 24)
+        LLVM.dispose(mod)
+    end
+    stages(optimize) = StaticRuntime.optimize_stages(optimize)
+    target = StaticRuntime.cross_target("aarch64-apple-darwin")
+    wasm = StaticRuntime.cross_target("wasm32-unknown-unknown")
+    resolve(align, optimize = true, for_target = target) = StaticRuntime.resolve_align_loops(align, stages(optimize), for_target)
+    @test resolve(:auto, true) == 32 && resolve(:auto, false) == 0 && resolve(:auto, :wasm) == 0
+    @test resolve(:auto, true, wasm) == 0 && resolve(true, true, wasm) == 0 # (WebAssembly is not run as it is)
+    @test resolve(true, false) == 32 && resolve(false, true) == 0 && resolve(16, false) == 16
+    @test_throws ArgumentError resolve(24)
+    @test_throws ArgumentError resolve(:sometimes)
+end
+
+# The address of a part of a global that the optimizer writes as `inttoptr (add (ptrtoint (getelementptr (i8, @g, 16)), 24))` is a `getelementptr` again (`restore_global_offsets!`): StaticCompiler warns of raw pointers in the code for the first
+@testset "the address of a part of a global is not a raw pointer" begin
+    text = """
+        @g = internal global [64 x i8] zeroinitializer
+        define i8 @f() {
+          %v = load i8, ptr inttoptr (i64 add (i64 ptrtoint (ptr getelementptr inbounds nuw (i8, ptr @g, i64 16) to i64), i64 24) to ptr)
+          ret i8 %v
+        }
+        define i8 @h() {
+          %v = load i8, ptr inttoptr (i64 4096 to ptr)
+          ret i8 %v
+        }"""
+    LLVM.@dispose ctx = LLVM.Context() begin
+        mod = parse(LLVM.Module, text)
+        StaticRuntime.Runtime.restore_global_offsets!(mod)
+        ir = string(mod)
+        @test !occursin("ptrtoint", ir)
+        @test occursin("getelementptr (i8, ptr @g, i64 40)", ir)
+        @test occursin("inttoptr (i64 4096 to ptr)", ir) # (a number that is an address is as it was)
+        LLVM.dispose(mod)
+    end
+end

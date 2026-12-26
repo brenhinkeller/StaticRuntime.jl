@@ -89,7 +89,8 @@ end
             "rand Float64"          => () -> (x = rand(); 0 <= x < 1 ? 1 : 0),
             "randn"                 => () -> (isfinite(randn()) ? 1 : 0),
             "rand array"            => () -> (v = rand(3); length(v) + (all(0 .<= v .< 1) ? 10 : 0)),
-            "seed!"                 => () -> (Random.seed!(1); Int(rand(UInt64) >> 1)),
+            # (a seed gives the same numbers again, and another seed others: not Julia's numbers, which `wide_rng` (on with `optimize`) does not make)
+            "seed!"                 => () -> (Random.seed!(1); a = rand(UInt64); Random.seed!(1); b = rand(UInt64); Random.seed!(2); c = rand(UInt64); Int(a == b) + 10 * Int(a != c)),
         ])
     # the entropy of the system, at each call (`RandomDevice`, and `uuid4()` which uses it)
     check_cases([

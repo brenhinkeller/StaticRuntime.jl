@@ -75,8 +75,9 @@ const Posix = Union{MacOS, Linux, WebAssembly}
     program_system() -> System
     program_arch() -> Symbol
     program_nthreads() -> Int
+    program_wide_rng() -> Bool
 
-The system, the architecture and the number of threads (`nthreads` of `compile_executable`) that the program is made for, in code that is compiled into a program: constants while it is compiled, so the code for other systems is not looked at, and not in the program. Code that
+The system, the architecture, the number of threads (`nthreads` of `compile_executable`) and whether `rand()` is made of lanes (`wide_rng`) that the program is made for, in code that is compiled into a program: constants while it is compiled, so the code for other systems is not looked at, and not in the program. Code that
 differs between systems dispatches on the system, or asks with `isa`:
 
     open_flags(::StaticRuntime.Posix) = ...
@@ -88,6 +89,7 @@ and not `Sys.iswindows()`, which is the host's. Outside of a compilation they ar
 program_system() = host_system()
 @doc (@doc program_system) program_arch() = Sys.ARCH
 @doc (@doc program_system) program_nthreads() = 0
+@doc (@doc program_system) program_wide_rng() = false
 
 # The architecture that the layout of the C structures (`struct stat`, ...) is that of: the program's, except for cosmopolitan, whose C library has its own structures, which are those of x86-64 Linux on both architectures
 layout_arch() = program_system() isa Linux{:cosmo} ? :x86_64 : program_arch()

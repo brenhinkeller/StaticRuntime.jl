@@ -140,6 +140,7 @@ end
 # not run: they are given to the dummy when it goes on (`load_rng!`), and taken from it when it stops (`save_rng!`).
 @inline thread_task() = ccall(:jl_get_current_task, Ref{Task}, ())
 @inline function save_rng!(t::Task)
+    flush_wide_rng!() # (the lanes of `wide_rng` are in the four words first)
     d = thread_task()
     t.rngState0 = d.rngState0
     t.rngState1 = d.rngState1
@@ -155,6 +156,7 @@ end
     d.rngState2 = t.rngState2
     d.rngState3 = t.rngState3
     d.rngState4 = t.rngState4
+    invalidate_wide_rng!() # (the lanes are made from the words of this task when it asks for a number)
     return nothing
 end
 @override function Core.Task(f, reserved_stack::Int)
@@ -490,9 +492,22 @@ function unwatch!(list::Vector{Task}, t::Task)
     return found
 end
 
-function finish_task!(t::Task)
+# whether `t` was watched by `errormonitor`, which it no longer is
+function unwatch_task!(t::Task)
     monitors = monitored_tasks()
-    watched = with_lock_word(() -> unwatch!(monitors.list, t), monitors.lock)
+    return with_lock_word(() -> unwatch!(monitors.list, t), monitors.lock)
+end
+
+# A task fails: the error is in `result` already. What `errormonitor` says of it is said before the state is that of a failed task, because `wait` of the task returns as soon as it is, and a program that ends then (the one that
+# waited) would have been cut off before the thread that ran the task said it. (A task that is watched after this has the state, and says it in `errormonitor`; one that is watched between, and not said here, is said by `finish_task!`.)
+function fail_task!(t::Task)
+    unwatch_task!(t) && report_task_error(t)
+    set_state!(t, 0x02)
+    return nothing
+end
+
+function finish_task!(t::Task)
+    watched = unwatch_task!(t)
     watched && task_state(t) === 0x02 && report_task_error(t)
     donenotify = t.donenotify
     if donenotify isa Base.ThreadSynchronizer
@@ -701,7 +716,7 @@ end
 # a task that was scheduled with an error before it started fails with it, and its code is not run
 function fail_unstarted!(t::Task)
     set_started!(t)
-    set_state!(t, 0x02)
+    fail_task!(t)
     finish_task!(t)
     return nothing
 end
@@ -778,7 +793,7 @@ function task_entry()::Cvoid
     catch err
         setfield!(t, :result, err)
         setfield!(t, :_isexception, true)
-        set_state!(t, 0x02)
+        fail_task!(t)
     end
     finish_task!(t)
     leave_for_good!(sch, t)
@@ -813,7 +828,7 @@ function nested_run_task!(t::Task)
     catch err
         setfield!(t, :result, err)
         setfield!(t, :_isexception, true)
-        set_state!(t, 0x02)
+        fail_task!(t)
     end
     ccall(:static_excstack_leave, Cvoid, (Int,), outer_exceptions)
     program_nthreads() >= 1 && (save_rng!(t); load_rng!(previous))
@@ -847,7 +862,7 @@ function nested_wait()
             skipped = 0
             if getfield(t, :_isexception) # (`schedule(t, err; error = true)` before it started: it fails with that, and its code is not run)
                 set_started!(t)
-                set_state!(t, 0x02)
+                fail_task!(t)
                 finish_task!(t)
             else
                 nested_run_task!(t)

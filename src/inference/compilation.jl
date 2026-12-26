@@ -48,10 +48,11 @@ struct Settings
     replace_libs::Bool              # `libraries = :replace`: the functions of libraries that have a replacement in Julia are replaced by it
     regexes::Vector{Tuple{String, UInt32}} # `regexes`: the patterns of the `Regex`es that the program makes when it runs, which `libraries = :replace` makes a program for (the others are those that are constants of the program)
     nthreads::Int                   # `nthreads` of `compile_executable`: 0 (tasks run to their end on one stack) or 1 (tasks have stacks of their own: see overrides/tasks.jl)
+    wide_rng::Bool                  # `wide_rng` of `compile_executable`: `rand()` is made of four lanes (overrides/wide_rng.jl)
 end
 
 function Settings(; strict::Bool = true, replace_libs::Bool = false, split_limit::Int = DEFAULT_SPLIT_LIMIT, dispatch_limit::Int = DEFAULT_DISPATCH_LIMIT, slot_limit::Int = DEFAULT_SLOT_LIMIT,
-                  regexes::Vector{Tuple{String, UInt32}} = Tuple{String, UInt32}[], nthreads::Int = 0)
+                  regexes::Vector{Tuple{String, UInt32}} = Tuple{String, UInt32}[], nthreads::Int = 0, wide_rng::Bool = false)
     mode = get(ENV, "STATIC_RUNTIME_SLOTS", "on")
     check = get(ENV, "STATIC_RUNTIME_CHECK_TYPES", "")
     return Settings(strict,
@@ -66,7 +67,7 @@ function Settings(; strict::Bool = true, replace_libs::Bool = false, split_limit
                     split_limit, dispatch_limit, slot_limit,
                     get(ENV, "STATIC_RUNTIME_OBJECTS", "1") != "0",
                     get(ENV, "STATIC_RUNTIME_REUSE", "1") != "0",
-                    replace_libs, regexes, nthreads)
+                    replace_libs, regexes, nthreads, wide_rng)
 end
 
 # (`hash` of a struct that has a `Vector` is not that of what is in it)

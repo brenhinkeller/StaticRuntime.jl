@@ -931,7 +931,11 @@ end
     bytes = reinterpret(Int, LARGE_HEADER + total)
     base = UInt(kind == ATOMIC ? malloc(bytes) : calloc(1, bytes))
     base == 0 && out_of_memory()
-    kind == ATOMIC && foreach(i -> st(base, i, UInt(0)), 0:Int(LARGE_HEADER ÷ 8) - 1) # (the header is zero as the rest of an object is: the flags in it are set when they are needed)
+    if kind == ATOMIC # (the header is zero as the rest of an object is: the flags in it are set when they are needed)
+        for i in 0:Int(LARGE_HEADER ÷ 8) - 1
+            st(base, i, UInt(0))
+        end
+    end
     heap_lock!()
     collected = false
     sget(:init) == 0 && init!()
@@ -1316,8 +1320,9 @@ end
     return
 end
 
-# an address in the block `h`: the cell that it is in, and the one before if it is just after it
-@inline function mark_in_block(h::UInt, p::UInt)
+# an address in the block `h`: the cell that it is in, and the one before if it is just after it. (Not `@inline`: that adds 5 kB of code to each of the mark loops, which takes a program that allocates over
+# a page of 16 kB, and its file 16 kB larger; the call costs 5% of the time of a program that marks a lot)
+@noinline function mark_in_block(h::UInt, p::UInt)
     ld(h, B_POOLED) != 0 && return
     data = h + HEADER
     p >= data || return
