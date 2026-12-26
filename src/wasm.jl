@@ -749,6 +749,8 @@ function after_link(target::Target{WebAssembly}, exe; optimize::Bool = false)
 end
 
 # `wasm-opt` of Binaryen (`Binaryen_jll`), which optimizes the module once more (`optimize = true`). `STATIC_RUNTIME_WASM_OPT` is another one (a program, or its path), such as a newer one.
+# It runs `-O1` and not `-O2`: the module is a fifth smaller with either, but `-O2` propagates the constants of vectors into the loops (`precompute-propagate`, and inlining, which makes more of them), where the engine
+# makes each of them again in every iteration (about 1.7 times as long for a loop of `exp`), and `-O1` made the program of binary trees 13% faster where `-O2` did not.
 # It is given the features that the code generator uses, and the module that it writes replaces the one that was linked only if it ran, so that a failure leaves the program that works.
 function wasm_opt_command()
     cmd = get(ENV, "STATIC_RUNTIME_WASM_OPT", "")
@@ -764,7 +766,7 @@ function wasm_opt!(wasm::AbstractString; command = wasm_opt_command())
     end
     optimized = wasm * ".opt"
     try
-        run(`$command -O2 --enable-memory64 --enable-simd --enable-relaxed-simd --enable-bulk-memory --enable-sign-ext --enable-nontrapping-float-to-int --enable-mutable-globals --enable-exception-handling --enable-multivalue --enable-reference-types -o $optimized $wasm`)
+        run(`$command -O1 --enable-memory64 --enable-simd --enable-relaxed-simd --enable-bulk-memory --enable-sign-ext --enable-nontrapping-float-to-int --enable-mutable-globals --enable-exception-handling --enable-multivalue --enable-reference-types -o $optimized $wasm`)
         mv(optimized, wasm; force = true)
     catch err
         @warn "`wasm-opt` failed, and the module is as it was linked" exception = err

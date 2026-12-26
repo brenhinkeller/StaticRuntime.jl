@@ -30,6 +30,39 @@ function bessel_values()
     return 0
 end
 
+# `erfc` (the cumulative distribution of a normal distribution is made of it) has its own form with `vector_math`
+function erfc_values()
+    for x in (-30.0, -6.0, -2.5, -0.7, -1.0e-9, 0.0, 1.0e-9, 0.3, 1.0, 2.9, 3.1, 8.0, 26.5, 30.0, Inf, -Inf, NaN)
+        println(round(erfc(x + opaque(0)); sigdigits = 12), " ", round(Float64(erfc(Float32(x) + opaque(0))); sigdigits = 6))
+    end
+    return 0
+end
+
+@testset "erfc with vector_math" begin
+    ext = Base.get_extension(StaticRuntime, :StaticRuntimeSpecialFunctionsExt)
+    # (the error in units in the last place of the true value; Julia's, which is the math library's, is within 2.5 of them)
+    ulps(x) = (b = setprecision(() -> erfc(big(x)), 300); Float64(abs(big(ext.vector_erfc(x)) - b) / big(eps(Float64(b)))))
+    xs = vcat(range(-6, 6, length = 4001), 3 .* randn(4000), range(2.9, 27.3, length = 2000), range(-1, 1, length = 2001))
+    @test maximum(ulps, filter(x -> erfc(x) > 1.0e-300, xs)) < 7
+    @test ext.vector_erfc(0.0) === 1.0 && ext.vector_erfc(-0.0) === 1.0 && ext.vector_erfc(Inf) === 0.0 && ext.vector_erfc(-Inf) === 2.0 && isnan(ext.vector_erfc(NaN))
+    @test ext.vector_erfc(30.0) === 0.0 && ext.vector_erfc(-30.0) === 2.0
+    @test ext.vector_erfc(27.2) ≈ erfc(27.2) rtol = 1.0e-13
+    @test all(x -> ext.vector_erfc(x) + ext.vector_erfc(-x) ≈ 2, 0.0:0.37:8.0)
+    # (the call of the math library is what is there without it, and what the polynomials are there instead of with it)
+    function erfc_sum()
+        s = 0.0
+        for i in 1:100
+            s += erfc(opaque(i * 0.03 - 1.0))
+        end
+        println(s)
+        return 0
+    end
+    llvm(vector_math) = String(read(compile_executable(StaticRuntime.make_main(erfc_sum), (Int, Ptr{Ptr{UInt8}}), mktempdir(), "p"; target = StaticRuntime.default_target().triple, output = :llvmir, optimize = false, vector_math)))
+    @test occursin(r"@\"?erfc\"?\(", llvm(false)) && !occursin(r"@\"?erfc\"?\(", llvm(true))
+    check_cases([erfc_values]; vector_math = false)
+    check_cases([erfc_values]; vector_math = true)
+end
+
 @testset "SpecialFunctions" begin
     check_cases([erf_values, bessel_values])
     check_cases([erf_values, bessel_values]; libraries = :replace)

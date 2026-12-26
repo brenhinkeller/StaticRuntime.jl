@@ -1,0 +1,100 @@
+# `vector_math`: `exp`, `log`, `sin`, `cos` and the other elementary functions of a `Float64` (and `Float32`) made of polynomials with no table and no branch (src/overrides/vector_math.jl), on by default with `optimize`.
+# The results are not always Julia's, so what is tested is how far they are from the true ones, the numbers that are not ordinary ones, and that a program has them where it is asked for and not otherwise.
+
+@testset "vector_math: elementary functions as polynomials" begin
+    SR = StaticRuntime
+    # (the error of `f` at `x`, in units in the last place of the true value `g(big(x))`)
+    ulps(f, g, x) = (b = setprecision(() -> g(big(x)), 300); Float64(abs(big(f(x)) - b) / big(eps(Float64(b)))))
+    worst(f, g, xs) = maximum(x -> ulps(f, g, x), xs)
+    uniform(lo, hi, n) = lo .+ (hi - lo) .* rand(n)
+
+    @testset "the option" begin
+        stages(o) = StaticRuntime.optimize_stages(o)
+        @test StaticRuntime.resolve_vector_math(:auto, stages(true)) && !StaticRuntime.resolve_vector_math(:auto, stages(false))
+        @test StaticRuntime.resolve_vector_math(true, stages(false)) && !StaticRuntime.resolve_vector_math(false, stages(true))
+        @test_throws ArgumentError StaticRuntime.resolve_vector_math(:sometimes, stages(true))
+    end
+
+    @testset "how far they are from the true values" begin
+        Random.seed!(7)
+        # (the function, the true one, the numbers to try, and the most that it may be away: Julia's own are at 0.5 to 0.8)
+        angles = vcat(uniform(-4, 4, 4_000), uniform(-1000, 1000, 2_000), uniform(-1.0e8, 1.0e8, 1_000), 1.0e-5 .* rand(500), π / 2, π, 1.0e5)
+        turns = vcat(uniform(-4, 4, 4_000), uniform(-1000, 1000, 2_000), 1.0e-5 .* rand(500), uniform(-1.0e12, 1.0e12, 500))
+        logs = vcat(exp.(randn(4_000) .* 50), 1 .+ (rand(2_000) .- 0.5) .* 0.01, 10.0 .^ uniform(-308, 308, 2_000), 5.0e-324, 1.0e-310)
+        hyper = vcat(uniform(-5, 5, 3_000), uniform(-710, 710, 2_000), 1.0e-3 .* randn(500))
+        cases = [(SR.vector_exp, exp, uniform(-745, 709, 5_000), 0.7), (SR.vector_exp2, exp2, vcat(uniform(-1074, 1023, 4_000), uniform(-2, 2, 1_000)), 0.75),
+                 (SR.vector_log, log, logs, 0.8),
+                 (SR.vector_log2, log2, logs, 1.3), (SR.vector_log10, log10, logs, 1.5), (x -> first(SR.vector_sincos(x)), sin, angles, 0.9), (x -> last(SR.vector_sincos(x)), cos, angles, 0.9),
+                 (SR.vector_tan, tan, angles, 2.0), (x -> first(SR.vector_sincospi(x)), sinpi, turns, 0.9), (x -> last(SR.vector_sincospi(x)), cospi, turns, 0.9),
+                 (SR.vector_sinh, sinh, hyper, 1.6), (SR.vector_cosh, cosh, hyper, 1.2)]
+        for (f, g, xs, bound) in cases
+            @test worst(f, g, xs) < bound
+        end
+        # (the `Float32` ones are the `Float64` ones, rounded: they are the true values rounded, or one place from them)
+        small = Float32.(uniform(-80, 80, 3_000))
+        @test all(x -> SR.narrow(SR.vector_exp(Float64(x))) == Float32(exp(big(x))), small[1:200])
+        @test maximum(x -> Float64(abs(big(SR.narrow(first(SR.vector_sincos(Float64(x))))) - sin(big(x))) / big(eps(Float32(sin(big(x)))))), small) < 0.51
+    end
+
+    @testset "the numbers that are not ordinary" begin
+        same(a, b) = a === b || (isnan(a) && isnan(b))
+        v = SR.vector_exp
+        @test v(0.0) === 1.0 && v(-0.0) === 1.0 && v(Inf) === Inf && v(-Inf) === 0.0 && isnan(v(NaN))
+        @test v(710.0) === Inf && v(1.0e300) === Inf && v(-746.0) === 0.0 && v(-1.0e300) === 0.0 && v(709.78) == exp(709.78) && v(-744.0) == exp(-744.0) && v(5.0e-324) === 1.0
+        @test SR.vector_exp2.([0.0, 1.0, -1.0, 1024.0, -1074.0, -1076.0, Inf, -Inf]) == [1.0, 2.0, 0.5, Inf, 5.0e-324, 0.0, Inf, 0.0] && isnan(SR.vector_exp2(NaN))
+        for l in (SR.vector_log, SR.vector_log2, SR.vector_log10)
+            @test l(0.0) === -Inf && l(-0.0) === -Inf && l(Inf) === Inf && l(1.0) === 0.0 && isnan(l(NaN)) && isnan(l(-1.0)) && isnan(l(-Inf))
+            @test isfinite(l(5.0e-324)) && isfinite(l(floatmax()))
+        end
+        @test SR.vector_log2(8.0) === 3.0 && SR.vector_log10(1000.0) === 3.0 && SR.vector_log2(0.5) === -1.0
+        s = SR.vector_sincos
+        @test s(0.0) === (0.0, 1.0) && s(-0.0) === (-0.0, 1.0)
+        @test all(isnan, s(Inf)) && all(isnan, s(-Inf)) && all(isnan, s(NaN)) && all(isnan, s(1.0e9))
+        @test first(s(1.0e-300)) == 1.0e-300 && last(s(1.0e-300)) === 1.0
+        # (the quadrants: a number near each multiple of pi/2, where a wrong quadrant gives the wrong function or sign)
+        @test all(i -> isapprox(first(s(i * π / 2 + 0.3)), sin(i * π / 2 + 0.3); atol = 1.0e-15) && isapprox(last(s(i * π / 2 + 0.3)), cos(i * π / 2 + 0.3); atol = 1.0e-15), -8:8)
+        @test SR.vector_tan(0.0) === 0.0 && SR.vector_tan(-0.0) === -0.0 && isnan(SR.vector_tan(Inf)) && isnan(SR.vector_tan(NaN)) && SR.vector_tan(1.0) ≈ tan(1.0)
+        # (`sinpi` of an integer is a zero of the sign of the number, as Julia has it, and `cospi` of a half is a zero without a sign)
+        p = SR.vector_sincospi
+        @test all(x -> same(first(p(x)), sinpi(x)) && same(last(p(x)), cospi(x)), (0.0, -0.0, 1.0, -1.0, 2.0, 3.0, 0.5, 1.5, -0.5, 0.25, 1.0e10, -1.0e10))
+        @test all(isnan, p(Inf)) && all(isnan, p(NaN))
+        @test same(SR.vector_sinh(0.0), 0.0) && same(SR.vector_sinh(-0.0), -0.0) && SR.vector_sinh(710.0) ≈ sinh(710.0) && SR.vector_sinh(711.0) === Inf && SR.vector_sinh(-711.0) === -Inf && SR.vector_cosh(710.0) ≈ cosh(710.0) && SR.vector_cosh(-Inf) === Inf
+        @test isnan(SR.vector_sinh(NaN)) && isnan(SR.vector_cosh(NaN)) && SR.vector_cosh(0.0) === 1.0
+        q = SR.vector_sqrt
+        @test q(4.0) === 2.0 && q(-0.0) === -0.0 && q(Inf) === Inf && isnan(q(-1.0)) && isnan(q(NaN)) && q(2.0f0) === sqrt(2.0f0) && isnan(q(-1.0f0))
+    end
+
+    @testset "a program has them where it is asked for" begin
+        host = StaticRuntime.default_target().triple
+        opaque_x(x::Float64) = reinterpret(Float64, reinterpret(UInt64, x) | (time_ns() >> 63))
+        function loop_math()
+            s = 0.0
+            for i in 1:1000
+                x = opaque_x(i * 0.01 + 0.25)
+                s += exp(x) + exp2(x) + log(x) + log2(x) + log10(x) + sin(x) * cos(x) + first(sincos(x)) + tan(x) + sinpi(x) + cospi(x) + first(sincospi(x)) + sinh(x * 0.1) + cosh(x * 0.1) + sqrt(x)
+                y = Float32(x)
+                s += Float64(exp(y) + log(y) + sin(y) + cos(y) + sqrt(y))
+            end
+            println(s)
+            return 0
+        end
+        build(; kwargs...) = compile_executable(StaticRuntime.make_main(loop_math), (Int, Ptr{Ptr{UInt8}}), mktempdir(), "p"; optimize = false, kwargs...)
+        ir(vector_math) = String(read(build(; target = host, output = :llvmir, vector_math, fuse_sincos = false))) # (not fused: a sine and a cosine of one number would be one call of `sincos`)
+        # (Julia's functions are functions of their own that the program calls, and the polynomials are inlined into the code that asks for them)
+        @test !occursin(r"@julia_julia_\w+", ir(true))
+        @test all(f -> occursin("@julia_julia_$f", ir(false)), ("exp", "exp2", "log", "log2", "log10", "sin", "cos", "sincos", "tan", "sinh", "cosh", "sinpi", "cospi", "sincospi", "sqrt"))
+        first_number(s) = parse(Float64, first(split(s))) # (the second line is the status that `make_main` prints)
+        function reference()
+            s = 0.0
+            for i in 1:1000
+                x = i * 0.01 + 0.25
+                s += exp(x) + exp2(x) + log(x) + log2(x) + log10(x) + sin(x) * cos(x) + first(sincos(x)) + tan(x) + sinpi(x) + cospi(x) + first(sincospi(x)) + sinh(x * 0.1) + cosh(x * 0.1) + sqrt(x)
+                y = Float32(x)
+                s += Float64(exp(y) + log(y) + sin(y) + cos(y) + sqrt(y))
+            end
+            return s
+        end
+        @test first_number(read(`$(build(; vector_math = true))`, String)) ≈ reference() rtol = 1.0e-8 # (the `Float32` ones are rounded from `Float64`, and Julia's are not always, so a number of them is one place of 24 bits away)
+        @test first_number(read(`$(build(; vector_math = false))`, String)) ≈ reference() rtol = 1.0e-15
+    end
+end

@@ -2,10 +2,13 @@
 # calls OpenSpecFun for them, which such a program cannot load. (`erfcx` is what `logccdf` and `logcdf` of a `Normal`
 # are made of.) The results are within a few units of the last digit of the exact ones, and so can differ from Julia's by
 # that much. The Bessel and Airy functions are in `StaticRuntimeBesselsExt.jl`.
+#
+# `erfc` (what the cumulative distribution of a normal distribution is made of) has a second form, with `vector_math`: the
+# polynomials and the `exp` that LLVM can vectorize, in the place of the call of the math library.
 
 module StaticRuntimeSpecialFunctionsExt
 
-using StaticRuntime: StaticRuntime
+using StaticRuntime: StaticRuntime, @override
 using SpecialFunctions: SpecialFunctions, erfc
 
 # exp(x^2), with the rounding of `x^2` corrected for
@@ -29,6 +32,42 @@ function positive_erfcx(x::Float64)
     end
     return inv(sqrt(pi) * f)
 end
+
+## --- erfc for `vector_math`
+
+# `erfc(a)` for `a >= 0` (and `a` of at most 30, where it is zero): `exp(-a^2) * erfcx(a)`, with `erfcx` the quotient of two polynomials
+# in `a` up to 3 and, from there on, `(1/sqrt(pi) + y * p(y) / q(y)) / a` with `y = 1/a^2`. That is written with the polynomials in `a^2` (their coefficients in
+# the other order), so that both are one quotient and there is a single division. (`tools/erfc_coefficients.jl` makes the coefficients. They are fits to
+# the minimum of the largest relative error, 6e-16 in the one and 4e-16 in the other, which is what the evaluation in `Float64` leaves of them)
+@inline function erfc_positive(a::Float64)
+    a = min(a, 30.0)
+    # (`a^2` as the sum of two numbers: the error of its rounding is `exp(-a^2)`'s relative error otherwise, which is as large as `a^2` is)
+    split = 134217729.0 * a
+    high = split - (split - a)
+    low = a - high
+    square = a * a
+    square_lost = ((high * high - square) + 2.0 * high * low) + low * low
+    mid_numerator = evalpoly(a, (1.0, 1.402782165229128, 0.9972776423711462, 0.42328568307071496, 0.11167691984341198, 0.01722578279840611, 0.0012183143814268305, -2.4926599064731394e-9))
+    mid_denominator = evalpoly(a, (1.0, 2.531161332324709, 2.853387358320961, 1.864079979647958, 0.7657517198083531, 0.19899310617986077, 0.030534513383125492, 0.0021592521911627726))
+    tail_p = evalpoly(square, (-12.525616970770356, -407.23827192339155, -740.6017963047336, -411.17322493743455, -92.04896307961377, -8.663712208098145, -0.28209479177387803))
+    tail_q = evalpoly(square, (1202.774468269491, 4271.801681458881, 4457.627417381338, 1906.2106588372703, 370.8731683640848, 32.21206013276073, 1.0))
+    tail_numerator = muladd(0.5641895835477563 * square, tail_q, tail_p)
+    tail_denominator = a * square * tail_q
+    near = a < 3.0
+    quotient = ifelse(near, mid_numerator, tail_numerator) / ifelse(near, mid_denominator, tail_denominator)
+    return StaticRuntime.vector_exp(-square) * (1.0 - square_lost) * quotient
+end
+
+@inline function vector_erfc(x::Float64)
+    positive = erfc_positive(abs(x))
+    return ifelse(x < 0.0, 2.0 - positive, positive)
+end
+
+# (the same as `erfc(x::Number)`, which is what it is without `vector_math`: `invoke` is what finds it, past the methods of the table)
+@noinline julia_erfc(x::Union{Float32, Float64}) = @invoke SpecialFunctions.erfc(x::Number)
+
+@override @inline SpecialFunctions.erfc(x::Float64) = StaticRuntime.program_vector_math() ? vector_erfc(x) : julia_erfc(x)
+@override @inline SpecialFunctions.erfc(x::Float32) = StaticRuntime.program_vector_math() ? Float32(vector_erfc(Float64(x))) : julia_erfc(x)
 
 ## --- Dawson's integral, `exp(-x^2)` times the integral of `exp(t^2)` from 0 to `x`
 

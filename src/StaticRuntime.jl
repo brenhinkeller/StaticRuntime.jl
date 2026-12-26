@@ -21,7 +21,7 @@ include("registry.jl")
 
 # What a program is made for: the systems and the targets, as types
 include("targets.jl")
-public System, MacOS, Linux, Windows, WebAssembly, Posix, program_system, program_arch, program_nthreads, program_wide_rng
+public System, MacOS, Linux, Windows, WebAssembly, Posix, program_system, program_arch, program_nthreads, program_wide_rng, program_vector_math
 
 # The runtime that is linked into programs (a module of its own), our method table, and our LLVM passes
 include("runtime/runtime.jl")
@@ -51,6 +51,7 @@ include("overrides/gc.jl")         # The garbage collector, from the program, an
 include("overrides/tasks.jl")      # Tasks that run to completion: @async, Channel, wait, fetch
 include("overrides/threads.jl")    # OS threads: `start_thread`, `threadid`
 include("overrides/wide_rng.jl")   # `wide_rng`: eight generators of random numbers side by side, as vector instructions
+include("overrides/vector_math.jl") # `vector_math`: `exp` made of a polynomial that the vectorizer of LLVM can use
 include("overrides/timers.jl")     # `Timer`: a task that sleeps until the time, and wakes those that wait
 
 # Inference: what the compiler does with what Julia's inference leaves to the runtime. The state of a compilation, and
@@ -152,6 +153,14 @@ function resolve_wide_rng(wide_rng, stages, target)
     system_of(target) isa WebAssembly && return false
     wide_rng === :auto && return stages.llvm
     return wide_rng
+end
+
+# Whether `exp` is made of the polynomial that vectorizes (`vector_math`, see overrides/vector_math.jl): `:auto` (the default) is `true` when the optimizer of LLVM runs after the link (`optimize = true` or `:llvm`), and `false`
+# when it does not. (The results are within one unit in the last place of the true ones, and are not Julia's.)
+function resolve_vector_math(vector_math, stages)
+    vector_math isa Bool || vector_math === :auto || throw(ArgumentError("`vector_math` is `true`, `false` or `:auto`, not `$(repr(vector_math))`"))
+    vector_math === :auto && return stages.llvm
+    return vector_math
 end
 
 # Whether a sine and a cosine of one number are made by one call (`fuse_sincos`, see inference/sincos.jl): `:auto` (the default) is `true`: the results are those of the separate calls, bit for bit, and the work of a
@@ -392,7 +401,7 @@ end
 # `make(entry_args, job, kw)` makes the code of the entry point: `job` is what StaticCompiler is asked with (`method_table`, `params`, `target` (a `Target`: see cross.jl), `llvm_postprocess`, `strip`, `small`), and `kw` the other keywords.
 function front_end(make, name::Symbol, @nospecialize(args...); program::Bool = false, foreign::Bool = false, bounded::Bool = false, product::Symbol = :executable,
                    method_table = method_table, params = nothing, strict::Bool = true, stub_errors::Bool = true, allow = (), gc = default_gc(), target = default_target(),
-                   libraries::Union{Symbol, Nothing} = nothing, small::Bool = false, optimize::Union{Bool, Symbol} = default_optimize(), merge_functions::Bool = true, ffp_contract::Union{Bool, Symbol} = :auto, reassoc::Bool = false, align_loops::Union{Bool, Integer, Symbol} = :auto, wide_rng::Union{Bool, Symbol} = :auto, fuse_sincos::Union{Bool, Symbol} = :auto, strip::Bool = true, llvm_postprocess = nothing, inspect_llvm = nothing,
+                   libraries::Union{Symbol, Nothing} = nothing, small::Bool = false, optimize::Union{Bool, Symbol} = default_optimize(), merge_functions::Bool = true, ffp_contract::Union{Bool, Symbol} = :auto, reassoc::Bool = false, align_loops::Union{Bool, Integer, Symbol} = :auto, wide_rng::Union{Bool, Symbol} = :auto, fuse_sincos::Union{Bool, Symbol} = :auto, vector_math::Union{Bool, Symbol} = :auto, strip::Bool = true, llvm_postprocess = nothing, inspect_llvm = nothing,
                    split_limit::Int = DEFAULT_SPLIT_LIMIT, dispatch_limit::Int = DEFAULT_DISPATCH_LIMIT, slot_limit::Int = DEFAULT_SLOT_LIMIT, regexes = (), cpu::Union{Symbol, AbstractString} = :auto, nthreads::Union{Nothing, Integer} = nothing, kwargs...)
     # (before the target is looked at: what the toolchain is says which C library a program for Windows has)
     get(kwargs, :llvm_to_clang, false) === true && target isa Target && (target = ir_target(target))
@@ -404,6 +413,7 @@ function front_end(make, name::Symbol, @nospecialize(args...); program::Bool = f
     align_loops = resolve_align_loops(align_loops, stages, made_for)
     wide_rng = resolve_wide_rng(wide_rng, stages, made_for)
     fuse_sincos = resolve_fuse_sincos(fuse_sincos)
+    vector_math = resolve_vector_math(vector_math, stages)
     ours = llvm_postprocess === nothing
     postprocess = ours ? link_step(; bounded, strict, stub_errors, allow, gc, libraries, optimize = stages.llvm, merge_functions, ffp_contract, reassoc, align_loops,
                                    strip, replace_libs, inspect_llvm, nthreads) : llvm_postprocess
@@ -412,7 +422,7 @@ function front_end(make, name::Symbol, @nospecialize(args...); program::Bool = f
     # for each program, and `Ref{Any}` is the same type for all of them)
     entry = Ref{Any}(args)
     regex_keys = regex_keys_of(regexes) # (the patterns that the program makes when it runs: of this compilation, and of no other)
-    result, c = compile_passes(; target = made_for, strict, replace_libs, split_limit, dispatch_limit, slot_limit, regexes = regex_keys, nthreads, wide_rng, fuse_sincos) do c
+    result, c = compile_passes(; target = made_for, strict, replace_libs, split_limit, dispatch_limit, slot_limit, regexes = regex_keys, nthreads, wide_rng, fuse_sincos, vector_math) do c
         job_params = params === nothing ? OverridesParams(c) : params
         entry_args = rooted_arguments(c, entry[])
         # (in the latest world once more: `rooted_arguments` defines the functions that the `@cfunction`s of the program call, which are what the code of this pass is made of)
@@ -498,6 +508,7 @@ The argument `types` may be specified as a tuple of types, or as the equivalent 
 * `ffp_contract` (`:auto` by default) lets the multiplications and additions of your code be fused: `a * b + c` is one `fma` instruction where the CPU has it (all of AArch64, and x86-64 with `cpu = :native` on a CPU that has `fma`), which is faster for loops of arithmetic (the same as C compiled by `clang`, which does this by default: 1.2 to 1.3 times for an ensemble of ODEs and a molecular dynamics) and rounds once instead of twice, so the result is not the last digit that Julia gives. `:auto` is `true` with `optimize = true` (or `:llvm`) and `false` without, and always `false` for WebAssembly (which has no scalar `fma`: `true` is an error there); `true` and `false` are as they say. It is what `muladd` and `@fastmath` do for the code that they are in, for all of the code that is yours: not `Base`, the standard libraries, or the code of this package (functions such as `x^y` are exact only if each operation is rounded). Where the sum of a loop is a chain that is made in the order of the program and the product is not in it (`s += a[i] * b[j]`), it is not fused: the `fma` takes longer than the addition, and makes the loop slower.
 * `fuse_sincos` (`:auto` by default, which is on) makes the sine and the cosine of the same number (`sin(x)` and `cos(x)`, or `sinpi(x)` and `cospi(x)`), where one is always followed by the other (in one block of the code, or in blocks that are always run together), one call of `sincos` (or `sincospi`), which does the reduction of the argument once: a loop of `sin(x) * cos(x)` is about 1.4 times as fast. The results are the same as those of the separate calls, bit for bit; only the message of the error for an infinite `x` has the name of `sincos`. `false` leaves the calls as they are.
 * `wide_rng` (`:auto` by default) makes `rand()` of eight xoshiro256++ generators side by side (eight numbers for one step of vector instructions: a loop of random numbers is about 30% faster): `:auto` is on with `optimize` (`true` or `:llvm`) and off without, and off for WebAssembly. The numbers are not Julia's, for the same seed, but they are reproducible: the same for a seed, in each task, whatever the threads do. A task that stops, `getstate` (`rand!` of an array, `copy` and `seed!` ask for it) and a task that is made put the state of the lanes in the four words of the task, and the lanes are made again from them.
+* `vector_math` (`:auto` by default) makes `exp`, `exp2`, `log`, `log2`, `log10`, `sin`, `cos`, `sincos`, `tan`, `sinpi`, `cospi`, `sincospi`, `sinh`, `cosh` and `sqrt` of `Float64` (and the same of `Float32`, by rounding those) of polynomials of the argument and no table, which the vectorizer of LLVM can use: a loop over an array of random numbers takes about 1.4 times less time for `exp` (1.9 for WebAssembly), 2 times less for `log`, 3 times less for `sin`, `cos` and `tan`, 5 times for `sinh` and `cosh`, and 3 times for `sqrt`. With SpecialFunctions.jl loaded, `erfc` of a `Float64` or `Float32` is made so as well (2 times less for a loop on a CPU and 20 times less on WebAssembly, which is what the cumulative distribution of a normal distribution is made of), within 6 units in the last place. The other results are within 0.65 to 1.8 units in the last place of the true ones (Julia's are within 0.5 to 0.8: `src/overrides/vector_math.jl` has each), so a digit can differ from Julia's. Two things are not as Julia has them, as a branch that throws keeps a loop from being vectorized: `log`, `log2`, `log10` and `sqrt` of a negative number are `NaN` and not a `DomainError`, and `sin`, `cos`, `sincos` and `tan` of an infinity, or of a number of more than 1e8 (`sinpi`, `cospi` and `sincospi`: 1e15), are `NaN`. `:auto` is on with `optimize` (`true` or `:llvm`) and off without.
 * `align_loops` (`:auto` by default) starts the innermost loops at a multiple of 32 bytes (`true`, or a power of two of bytes), by the metadata `llvm.loop.align`: the same loop can be a few percent faster or slower for where it is in memory. `:auto` is on with `optimize` (`true` or `:llvm`) and off without, and always off for WebAssembly. The padding is at most that many bytes for a loop.
 * `reassoc` (`false` by default) lets the additions, subtractions, multiplications and divisions of your code be reordered, as `@fastmath` does but without `nnan` and `ninf` (numbers that are not finite are as they are): the sum of a loop is vectorized or made in several sums that are done together, a division by a constant is a multiplication by its reciprocal, and the sign of a zero is not kept. The result is not always the last digit that Julia gives (the sum of a loop is in another order). It is for the code that is yours only, as `ffp_contract` is, and it is more useful with `optimize = true`.
 * `method_table` is the table of overrides that is compiled with ([`StaticRuntime.method_table`](@ref) by default, see [`@override`](@ref)).

@@ -179,7 +179,7 @@ Sys.iswindows() || @testset "wasm-opt for WebAssembly" begin
         @test !isfile(joinpath(dir, "arguments"))
         @test read(compile_shlib([(cross_sum, (Ptr{Float64}, Int))], mktempdir(), "sum"; target = "wasm64-unknown-unknown", optimize = :wasm), String) == "optimized"
         @test_throws ArgumentError compile_shlib([(cross_sum, (Ptr{Float64}, Int))], mktempdir(), "sum"; target = "wasm64-unknown-unknown", optimize = :both)
-        @test occursin("-O2", read(joinpath(dir, "arguments"), String)) && occursin("--enable-memory64", read(joinpath(dir, "arguments"), String))
+        @test occursin("-O1", read(joinpath(dir, "arguments"), String)) && occursin("--enable-memory64", read(joinpath(dir, "arguments"), String))
     end
     withenv("STATIC_RUNTIME_WASM_OPT" => joinpath(dir, "none")) do
         wasm = @test_logs (:warn, r"not a program") compile_shlib([(cross_sum, (Ptr{Float64}, Int))], mktempdir(), "sum"; target = "wasm64-unknown-unknown", optimize = true)

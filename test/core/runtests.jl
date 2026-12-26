@@ -59,6 +59,7 @@ run_group("Numbers") do
         include_timed("ffp_contract.jl")
         include_timed("fuse_sincos.jl")
         include_timed("wide_rng.jl")
+        include_timed("vector_math.jl")
     end
 end
 run_group("Strings") do; @testset verbose=true "Strings" include_timed("strings.jl"); end
