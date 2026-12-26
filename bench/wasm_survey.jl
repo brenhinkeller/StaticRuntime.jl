@@ -1,7 +1,7 @@
-# What of the tests works for WebAssembly: `julia bench/survey.jl <report.tsv> <file of test/core or test/packages>...` runs the cases of `check_cases` in those files as programs for
+# What of the tests works for WebAssembly: `julia bench/wasm_survey.jl <report.tsv> <file of test/core or test/packages>...` runs the cases of `check_cases` in those files as programs for
 # `wasm64-unknown-unknown` (compiled here, run with Node.js 24 or later: `STATIC_RUNTIME_NODE`), and compares what they do with what they do in Julia, as the tests do for the host.
 # A line is added to the report for each case: `file<TAB>case<TAB>status<TAB>detail`, with the status of `static_status` (`ok`, `compile_error`, `link_error`, `runtime_error`, `mismatch`).
-# `julia bench/survey.jl classify <report.tsv>...` groups the reasons in a report. (The cases that are not made of `check_cases`, and the tests of the compiler itself, are not run.)
+# `julia bench/wasm_survey.jl classify <report.tsv>...` groups the reasons in a report. (The cases that are not made of `check_cases`, and the tests of the compiler itself, are not run.)
 
 # Groups the reasons in a report (the cases that are not `ok`): the count of each status, and the cases of each reason
 function classify(paths)
