@@ -3,12 +3,12 @@
 # are made of.) The results are within a few units of the last digit of the exact ones, and so can differ from Julia's by
 # that much. The Bessel and Airy functions are in `StaticRuntimeBesselsExt.jl`.
 #
-# `erfc` (what the cumulative distribution of a normal distribution is made of) has a second form, with `vector_math`: the
-# polynomials and the `exp` that LLVM can vectorize, in the place of the call of the math library.
+# `erfc` (what the cumulative distribution of a normal distribution is made of) is made of polynomials and an `exp` that LLVM can vectorize, in the place of
+# the call of the math library, with `libraries = :replace` and with `vector_math`.
 
 module StaticRuntimeSpecialFunctionsExt
 
-using StaticRuntime: StaticRuntime, @override
+using StaticRuntime: StaticRuntime
 using SpecialFunctions: SpecialFunctions, erfc
 
 # exp(x^2), with the rounding of `x^2` corrected for
@@ -63,11 +63,9 @@ end
     return ifelse(x < 0.0, 2.0 - positive, positive)
 end
 
-# (the same as `erfc(x::Number)`, which is what it is without `vector_math`: `invoke` is what finds it, past the methods of the table)
-@noinline julia_erfc(x::Union{Float32, Float64}) = @invoke SpecialFunctions.erfc(x::Number)
-
-@override @inline SpecialFunctions.erfc(x::Float64) = StaticRuntime.program_vector_math() ? vector_erfc(x) : julia_erfc(x)
-@override @inline SpecialFunctions.erfc(x::Float32) = StaticRuntime.program_vector_math() ? Float32(vector_erfc(Float64(x))) : julia_erfc(x)
+# (a method for each of the types that the quotients are for: a call of another type is `erfc` of SpecialFunctions)
+@inline erfc_replacement(x::Float64) = vector_erfc(x)
+@inline erfc_replacement(x::Float32) = Float32(vector_erfc(Float64(x)))
 
 ## --- Dawson's integral, `exp(-x^2)` times the integral of `exp(t^2)` from 0 to `x`
 
@@ -143,6 +141,9 @@ for f in (:static_erfcx, :static_dawson, :static_erfi)
 end
 
 function __init__()
+    # (`erfc` of a number is a call of the math library, which `libraries = :replace` does without; and with `vector_math` it is the same quotients, which the vectorizer can use)
+    StaticRuntime.replace_on_target!(:replace, SpecialFunctions.erfc, erfc_replacement)
+    StaticRuntime.replace_on_target!(:vector_math, SpecialFunctions.erfc, erfc_replacement)
     StaticRuntime.replace_on_target!(:replace, SpecialFunctions._erfcx, static_erfcx)
     StaticRuntime.replace_on_target!(:replace, SpecialFunctions._erfi, static_erfi)
     StaticRuntime.replace_on_target!(:replace, SpecialFunctions._dawson, static_dawson)

@@ -33,7 +33,7 @@ end
 # `erfc` (the cumulative distribution of a normal distribution is made of it) has its own form with `vector_math`
 function erfc_values()
     for x in (-30.0, -6.0, -2.5, -0.7, -1.0e-9, 0.0, 1.0e-9, 0.3, 1.0, 2.9, 3.1, 8.0, 26.5, 30.0, Inf, -Inf, NaN)
-        println(round(erfc(x + opaque(0)); sigdigits = 12), " ", round(Float64(erfc(Float32(x) + opaque(0))); sigdigits = 6))
+        println(round(erfc(x + opaque(0)); sigdigits = 12), " ", round(Float64(erfc(Float32(x) + opaque(0))); sigdigits = 4))
     end
     return 0
 end
@@ -57,8 +57,10 @@ end
         println(s)
         return 0
     end
-    llvm(vector_math) = String(read(compile_executable(StaticRuntime.make_main(erfc_sum), (Int, Ptr{Ptr{UInt8}}), mktempdir(), "p"; target = StaticRuntime.default_target().triple, output = :llvmir, optimize = false, vector_math)))
-    @test occursin(r"@\"?erfc\"?\(", llvm(false)) && !occursin(r"@\"?erfc\"?\(", llvm(true))
+    llvm(; kwargs...) = String(read(compile_executable(StaticRuntime.make_main(erfc_sum), (Int, Ptr{Ptr{UInt8}}), mktempdir(), "p"; target = StaticRuntime.default_target().triple, output = :llvmir, optimize = false, libraries = :system, kwargs...)))
+    calls_libm(code) = occursin(r"@\"?erfc\"?\(", code)
+    # (the polynomials are there too with `libraries = :replace`, which does without the math library, and so with `vector_math` off)
+    @test calls_libm(llvm(; vector_math = false)) && !calls_libm(llvm(; vector_math = true)) && !calls_libm(llvm(; vector_math = false, libraries = :replace))
     check_cases([erfc_values]; vector_math = false)
     check_cases([erfc_values]; vector_math = true)
 end

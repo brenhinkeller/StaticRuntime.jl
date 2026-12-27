@@ -89,10 +89,6 @@
         @test all(x -> same(SR.vector_tand(x), tand(x)), (0.0, -0.0, 45.0, 90.0, 270.0, 180.0, -45.0)) && all(isnan, (SR.vector_sind(Inf), SR.vector_cosd(NaN), SR.vector_tand(-Inf), SR.vector_sind(1.0e16)))
         @test all(x -> same(SR.vector_expm1(x), expm1(x)), (0.0, -0.0, Inf, -Inf, NaN, -50.0, 1.0e-300, 710.0, 1.0e300)) && SR.vector_expm1(709.7) ≈ expm1(709.7)
         @test all(x -> same(SR.vector_log1p(x), log1p(x)), (0.0, -0.0, -1.0, Inf, NaN, 1.0e-300, 5.0e-324)) && isnan(SR.vector_log1p(-2.0)) && isnan(SR.vector_log1p(-Inf))
-        # (what the program has without `vector_math` is Julia's: the same bits, as the functions are copies of theirs)
-        mixed = vcat(randn(2_000), 30 .* randn(2_000), exp.(-46 .* rand(1_000)), -exp.(-46 .* rand(1_000)), [0.0, -0.0, Inf, -Inf, NaN, 709.78, 710.0, -37.5, -38.0])
-        @test all(x -> same(SR.julia_expm1(x), expm1(x)) && same(SR.julia_expm1(Float32(x)), expm1(Float32(x))), mixed)
-        @test all(x -> same(SR.julia_log1p(x), log1p(x)) && same(SR.julia_log1p(Float32(x)), log1p(Float32(x))), filter(x -> isnan(x) || x > -1, mixed))
         q = SR.vector_sqrt
         @test q(4.0) === 2.0 && q(-0.0) === -0.0 && q(Inf) === Inf && isnan(q(-1.0)) && isnan(q(NaN)) && q(2.0f0) === sqrt(2.0f0) && isnan(q(-1.0f0))
     end
@@ -114,9 +110,12 @@
         end
         build(; kwargs...) = compile_executable(StaticRuntime.make_main(loop_math), (Int, Ptr{Ptr{UInt8}}), mktempdir(), "p"; optimize = false, kwargs...)
         ir(vector_math) = String(read(build(; target = host, output = :llvmir, vector_math, fuse_sincos = false))) # (not fused: a sine and a cosine of one number would be one call of `sincos`)
-        # (Julia's functions are functions of their own that the program calls, and the polynomials are inlined into the code that asks for them)
-        @test !occursin(r"@julia_julia_\w+", ir(true))
-        @test all(f -> occursin("@julia_julia_$f", ir(false)), ("exp", "exp2", "log", "log2", "log10", "sin", "cos", "sincos", "tan", "sinh", "cosh", "sinpi", "cospi", "sincospi", "sqrt", "atan", "atan2", "asin", "acos", "tanh", "asinh", "acosh", "atanh", "sind", "cosd", "tand", "log1p", "expm1"))
+        # (the ones that Julia does not inline are functions of their own that the program calls, and so are the errors of a number outside of the domain, which a loop of polynomials has none of)
+        names = ("exp", "exp2", "log", "log2", "log10", "log1p", "atan", "sind", "cosd", "paynehanek")
+        errors = ("throw_complex_domainerror", "throw_complex_domainerror_neg1", "asin_domain_error", "acos_domain_error", "acosh_domain_error", "atanh_domain_error")
+        called(f, code) = occursin(Regex("@julia_$(f)_\\d"), code)
+        on, off = ir(true), ir(false)
+        @test !any(f -> called(f, on), (names..., errors...)) && all(f -> called(f, off), (names..., errors...))
         first_number(s) = parse(Float64, first(split(s))) # (the second line is the status that `make_main` prints)
         function reference()
             s = 0.0
@@ -129,6 +128,16 @@
             end
             return s
         end
+        # (a broadcast calls the function with a splat, `f(args...)`, which is replaced as well)
+        function broadcast_math()
+            x = [opaque_x(i * 0.01 + 0.25) for i in 1:200]
+            println(sum(exp.(x) .+ log.(x) .+ sqrt.(x) .+ atan.(x, 2.0) .+ tanh.(x)))
+            return 0
+        end
+        broadcast_ir(vector_math) = String(read(compile_executable(StaticRuntime.make_main(broadcast_math), (Int, Ptr{Ptr{UInt8}}), mktempdir(), "p"; target = host, output = :llvmir, optimize = false, vector_math)))
+        # (`atan` of two numbers is inlined by Julia where the tests run with `--check-bounds=yes`, as `Pkg.test` does: only `exp` and `log` are looked for in what Julia's own would be)
+        @test !any(f -> called(f, broadcast_ir(true)), ("exp", "log", "atan"))
+        @test all(f -> called(f, broadcast_ir(false)), ("exp", "log"))
         @test first_number(read(`$(build(; vector_math = true))`, String)) ≈ reference() rtol = 1.0e-8 # (the `Float32` ones are rounded from `Float64`, and Julia's are not always, so a number of them is one place of 24 bits away)
         @test first_number(read(`$(build(; vector_math = false))`, String)) ≈ reference() rtol = 1.0e-15
     end

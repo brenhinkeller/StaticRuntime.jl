@@ -74,7 +74,7 @@ function unregister_types!()
 end
 
 # Functions that a target does not have are replaced, in the programs for it, by others that are written in Julia: `replace_on_target!(where, f, g)` makes each call `f(args...)` in a program for
-# `where` (a system, `:wasm`; or `:cross`, any target that is not the host's; or `:replace`, a program that is made with `libraries = :replace`) the call `g(args...)`, which has a method for each form of call of `f`.
+# `where` (a system, `:wasm`; or `:cross`, any target that is not the host's; or `:replace`, a program that is made with `libraries = :replace`; or `:vector_math`, one that is made with `vector_math`: Julia's functions of numbers, replaced by those of overrides/vector_math.jl) the call `g(args...)`, which has a method for each form of call of `f`.
 # A package that gives them (`ext/StaticRuntimeLinearAlgebraExt.jl`: the functions of BLAS and LAPACK, and for a target that has no library to call, the error that says so) registers them when it is loaded.
 function replace_on_target!(where::Symbol, f, g)
     table = get!(Dict{Any, Any}, REGISTRY.replacements, where)

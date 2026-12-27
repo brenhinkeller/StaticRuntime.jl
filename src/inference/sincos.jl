@@ -4,8 +4,7 @@
 # an infinite `x` has the name of the function that is called.
 
 # the pairs: the function of the sine, that of the cosine, and the one that makes both
-# (with the functions of `vector_math` that are called where the sine or the cosine is not made inline: `julia_sin` and the others of overrides/vector_math.jl)
-const SINCOS_PAIRS = ((sin, cos, sincos, julia_sin, julia_cos), (sinpi, cospi, sincospi, julia_sinpi, julia_cospi))
+const SINCOS_PAIRS = ((sin, cos, sincos), (sinpi, cospi, sincospi))
 
 # the calls of the sine and the cosine that Julia did not inline, by the number that they are of, its type and the pair of functions: where each is (the statement and the block), and which it is (1 the sine, 2 the cosine)
 function sincos_groups(ir::CC.IRCode)
@@ -18,8 +17,8 @@ function sincos_groups(ir::CC.IRCode)
         mi isa Core.MethodInstance || continue
         T = CC.widenconst(CC.argextype(st.args[3], ir))
         (T === Float64 || T === Float32) || continue
-        for (k, (sine, cosine, _, julia_sine, julia_cosine)) in enumerate(SINCOS_PAIRS)
-            part = mi.specTypes in (Tuple{typeof(sine), T}, Tuple{typeof(julia_sine), T}) ? 1 : mi.specTypes in (Tuple{typeof(cosine), T}, Tuple{typeof(julia_cosine), T}) ? 2 : 0
+        for (k, (sine, cosine, _)) in enumerate(SINCOS_PAIRS)
+            part = mi.specTypes == Tuple{typeof(sine), T} ? 1 : mi.specTypes == Tuple{typeof(cosine), T} ? 2 : 0
             part == 0 && continue
             push!(get!(Vector{NTuple{3, Int}}, groups, (st.args[3], T, k)), (pc, CC.block_for_inst(ir.cfg, pc), part))
         end
@@ -59,7 +58,7 @@ function fuse_sincos!(ir::CC.IRCode)
             i = findfirst(a -> runs_with(order, first(a), call), anchors)
             i === nothing ? push!(anchors, [call]) : push!(anchors[i], call)
         end
-        both_function = SINCOS_PAIRS[k][3] # (that of Base: the one that the program asked for, and not the override)
+        both_function = SINCOS_PAIRS[k][3] # (that of Base)
         for members in anchors
             any(c -> c[3] == 1, members) && any(c -> c[3] == 2, members) || continue
             mi = Base.method_instance(both_function, Tuple{T})

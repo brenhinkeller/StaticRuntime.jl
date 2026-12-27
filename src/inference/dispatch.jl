@@ -652,14 +652,17 @@ kwcall_with(g, keywords, args...) = Core.kwcall(keywords, g, args...)
 function target_replacement(@nospecialize(f), @nospecialize(argtypes) = nothing)
     c = CURRENT_COMPILATION[]
     c === nothing && return target_replacement(REGISTRY.replacements, default_target(), false, f, argtypes)
-    return target_replacement(c.registered.replacements, c.target, c.settings.replace_libs, f, argtypes)
+    return target_replacement(c.registered.replacements, c.target, c.settings.replace_libs, f, argtypes; vector_math = c.settings.vector_math)
 end
-function target_replacement(replacements, target::Target, replace_libs::Bool, @nospecialize(f), @nospecialize(argtypes) = nothing)
+function target_replacement(replacements, target::Target, replace_libs::Bool, @nospecialize(f), @nospecialize(argtypes) = nothing; vector_math::Bool = false)
     isempty(replacements) && return nothing
     g = covering_replacement(get(replacements, system_symbol(system_of(target)), nothing), f, argtypes)
     g === nothing || return g
     # (`libraries = :replace`: what is written in Julia for a function of a library: the functions of `Base.PCRE`, in `overrides/regex_replace.jl`, those of BLAS and LAPACK, in `ext/StaticRuntimeLinearAlgebraExt.jl`)
     g = covering_replacement(replace_libs ? get(replacements, :replace, nothing) : nothing, f, argtypes)
+    g === nothing || return g
+    # (`:vector_math`, with `vector_math` on: what is made of polynomials that the vectorizer can use, in the place of Julia's, in `overrides/vector_math.jl`)
+    g = covering_replacement(vector_math ? get(replacements, :vector_math, nothing) : nothing, f, argtypes; splats = false)
     g === nothing || return g
     # (`:cross`: for every program that is made for another target than the host's: what a function of a library is, where there is no library to call)
     return covering_replacement(is_cross(target) ? get(replacements, :cross, nothing) : nothing, f, argtypes)
@@ -668,12 +671,12 @@ end
 # The replacement of `f` in a table, if it covers the call: it has a method for the types of the arguments. A call that it has none for is the call of `f` as it is (`lu` of a sparse matrix is replaced, and `lu`
 # of a dense one is not, by a `g` that has methods for the sparse ones). As for an `@override`, what has a method for the call is called, and not one of `f`'s that is more specific; unlike an override it is for
 # the target that the table is for, and a call is not split over the members of a `Union` of the types of its arguments (a `g` with no method for the union as a whole does not cover it). A call that has arguments
-# that are not known in number (a splat) is replaced, and so is any call when the types are not given.
-function covering_replacement(table, @nospecialize(f), @nospecialize(argtypes))
+# that are not known in number (a splat) is replaced, and so is any call when the types are not given. (Not for `:vector_math`, whose functions are the numbers' own: the call of the specialization that has them is replaced.)
+function covering_replacement(table, @nospecialize(f), @nospecialize(argtypes); splats::Bool = true)
     table === nothing && return nothing
     g = get(table, f, nothing)
     (g === nothing || argtypes === nothing) && return g
-    any(t -> t isa Core.TypeofVararg, argtypes) && return g
+    any(t -> t isa Core.TypeofVararg, argtypes) && return splats ? g : nothing
     return hasmethod(g, Tuple{Any[CC.widenconst(t) for t in argtypes]...}) ? g : nothing
 end
 
@@ -692,15 +695,14 @@ end
 
 ## The target of the program, a constant
 
-# `program_system()`, `program_arch()`, `program_nthreads()`, `program_wide_rng()` and `program_vector_math()` (see targets.jl): those of the compilation, as constants. They are not `:consistent`: a function that calls them must not be run by the compiler to find its value,
+# `program_system()`, `program_arch()`, `program_nthreads()`, and `program_wide_rng()` (see targets.jl): those of the compilation, as constants. They are not `:consistent`: a function that calls them must not be run by the compiler to find its value,
 # as what it would find is the host's.
 const TARGET_EFFECTS = CC.Effects(CC.EFFECTS_TOTAL; consistent = CC.ALWAYS_FALSE)
 program_constant(::typeof(program_system), target::Target, settings::Settings) = system_of(target)
 program_constant(::typeof(program_arch), target::Target, settings::Settings) = target.arch
 program_constant(::typeof(program_nthreads), target::Target, settings::Settings) = settings.nthreads
 program_constant(::typeof(program_wide_rng), target::Target, settings::Settings) = settings.wide_rng
-program_constant(::typeof(program_vector_math), target::Target, settings::Settings) = settings.vector_math
-function CC.abstract_call_known(interp::OverridesInterpreter, f::Union{typeof(program_system), typeof(program_arch), typeof(program_nthreads), typeof(program_wide_rng), typeof(program_vector_math)}, arginfo::CC.ArgInfo, si::CC.StmtInfo,
+function CC.abstract_call_known(interp::OverridesInterpreter, f::Union{typeof(program_system), typeof(program_arch), typeof(program_nthreads), typeof(program_wide_rng)}, arginfo::CC.ArgInfo, si::CC.StmtInfo,
                                 vtypes::VTypes, sv::CC.AbsIntState, max_methods::Int = CC.get_max_methods(interp, f, sv))
     if length(arginfo.argtypes) == 1
         c = CURRENT_COMPILATION[]

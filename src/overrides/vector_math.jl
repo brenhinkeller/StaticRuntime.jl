@@ -1,11 +1,11 @@
 # `vector_math` (on by default with `optimize`): `exp`, `exp2`, `log`, `log2`, `log10`, `sin`, `cos`, `sincos`, `tan`, `sinpi`, `cospi`, `sincospi`, `sinh`, `cosh`, `tanh`, `atan` (of one number and of two), `asin`, `acos`, `asinh`, `acosh`, `atanh`, `sind`, `cosd`, `tand`, `log1p`, `expm1` and `sqrt` of a `Float64` (and the same of a `Float32`,
-# which are made by those and rounded) are made of polynomials of the argument, with no table and no branch, so that the vectorizer of LLVM can make a loop of them work on two or four numbers at a time (Julia's look
+# which are made by those and rounded) are made of polynomials of the argument, with no table and no branch (the functions that a program with `vector_math` calls in the place of Julia's, by `replace_on_target!` at the end of this file), so that the vectorizer of LLVM can make a loop of them work on two or four numbers at a time (Julia's look
 # up tables, branch on the quadrant, and are not inlined, so that a loop of them is not done a vector at a time). The time of a loop over an array of random numbers, for a number, in ns, native and WebAssembly:
 # `exp` 1.9 for 2.8 (3.6 for 6.7), `log` 2.0 for 4.1 (3.4 for 8.4), `sin` 3.7 for 12.7 (5.8 for 18), `tan` 5.3 for 15, `sinh` 2.9 for 15, `sqrt` 0.31 for 0.93; and the code of `exp` is a sixth of the size (about 2 KB of
 # the tables and the code of Julia's `exp` less in a program that uses it). `exp2` is as fast as Julia's on a CPU (and 1.6 times as fast on WebAssembly), and `exp10`, which has no gain, is not made. The results are
 # not always those of Julia, so they are only made where the program is optimized, as `wide_rng`: the error, in units in the last place of the true value, is at most 0.65 for `exp`, 0.8 for `log`, `sin`, `cos`, `sinpi`
 # and `cospi` (Julia's are 0.5 to 0.8), 1.3 for `log2`, 1.5 for `log10` and `sinh`, 1.1 for `cosh`, and 1.8 for `tan`; 0.9 for `atan`, `asin`, `acos`, `sind` and `cosd`, 1.5 for `atan` of two numbers and `tanh`, 1.6 for `asinh`, 1.7 for `atanh`, 2.1 for `acosh` and 2.4 for `tand`.
-# (`asin`, `acos`, `acosh` and `atanh` of a number outside of their domain are `NaN`, and `sind`, `cosd` and `tand` of a number of more than 1e15 as well.) `log1p` and `expm1` are made too (1.0 and 1.6 units): their methods are one for each type, so there is nothing generic to call without `vector_math`, and their fallbacks are copies of Julia's methods, which the tests check to give the same bits.
+# (`asin`, `acos`, `acosh` and `atanh` of a number outside of their domain are `NaN`, and `sind`, `cosd` and `tand` of a number of more than 1e15 as well.) `log1p` and `expm1` are made too (1.0 and 1.6 units): their methods are one for each type of Julia's, which a program without `vector_math` calls as it is.
 #
 # What is different from Julia's, because a branch that throws keeps a loop from being vectorized: `log`, `log2`, `log10` and `sqrt` of a negative number are `NaN` (they are a `DomainError` in Julia), and so are
 # `sin`, `cos`, `sincos` and `tan` of an infinity and of a number of more than 1e8 (which is the most that the reduction of the argument is exact for), and `sinpi`, `cospi` and `sincospi` of an infinity and of a number
@@ -412,132 +412,25 @@ end
 @inline narrow(y::Float64) = Float32(y)
 @inline narrow(y::Tuple{Float64, Float64}) = (Float32(y[1]), Float32(y[2]))
 
-## what Julia's functions are, for the programs that do not have `vector_math` (not inlined, as they are not there)
-
-for f in (:exp, :exp2, :sin, :cos, :sincos, :tan, :sinh, :cosh, :sinpi, :cospi, :sincospi, :sqrt)
-    @eval @noinline $(Symbol(:julia_, f))(x::Union{Float32, Float64}) = @invoke Base.$f(x::Union{Float32, Float64})
-end
-for f in (:tanh, :asin, :acos, :atan, :asinh, :acosh, :atanh)
-    @eval @noinline $(Symbol(:julia_, f))(x::Union{Float32, Float64}) = @invoke Base.$f(x::Union{Float32, Float64})
-end
-for f in (:sind, :cosd, :tand)
-    @eval @noinline $(Symbol(:julia_, f))(x::Union{Float32, Float64}) = @invoke Base.$f(x::Real)
-end
-# `log1p` and `expm1` are methods of each type, so that there is nothing generic to call past the ones of the table: these are theirs (Julia 1.14's `special/log.jl` and `special/exp.jl`),
-# with the functions of `Base.Math` that they are made of
-@noinline function julia_log1p(x::Float64)
-    if x > -1.0
-        x == Inf && return x
-        if -1.1102230246251565e-16 < x < 1.1102230246251565e-16
-            return x
-        elseif -0.06058693718652422 < x < 0.06449445891785943
-            return Base.Math.log_proc2(x)
-        end
-        z = 1.0 + x
-        zu = reinterpret(UInt64, z)
-        s = reinterpret(Float64, 0x7fe0_0000_0000_0000 - (zu & 0xfff0_0000_0000_0000))
-        m = ((zu >> 52) % Int) & 0x07ff - 1023
-        c = m > 0 ? 1.0 - (z - x) : x - (z - 1.0)
-        y = reinterpret(Float64, (zu & 0x000f_ffff_ffff_ffff) | 0x3ff0_0000_0000_0000)
-        mf = Float64(m)
-        F = (y + 3.5184372088832e13) - 3.5184372088832e13
-        f = (y - F) + c * s
-        return Base.Math.log_proc1(y, mf, F, f)
-    elseif x == -1.0
-        return -Inf
-    elseif isnan(x)
-        return NaN
-    end
-    Base.Math.throw_complex_domainerror_neg1(:log1p, x)
-end
-
-@noinline function julia_log1p(x::Float32)
-    if x > -1.0f0
-        x == Inf32 && return x
-        if -5.9604645f-8 < x < 5.9604645f-8
-            return x
-        elseif -0.06058694f0 < x < 0.06449446f0
-            return Base.Math.log_proc2(x)
-        end
-        z = 1.0f0 + x
-        zu = reinterpret(UInt32, z)
-        s = reinterpret(Float32, 0x7f000000 - (zu & 0xff80_0000))
-        m = Int(zu >> 23) & 0x00ff - 127
-        c = m > 0 ? 1.0f0 - (z - x) : x - (z - 1.0f0)
-        y = reinterpret(Float32, (zu & 0x007f_ffff) | 0x3f80_0000)
-        mf = Float32(m)
-        F = (y + 65536.0f0) - 65536.0f0
-        f = (y - F) + s * c
-        return Base.Math.log_proc1(y, mf, F, f)
-    elseif x == -1.0f0
-        return -Inf32
-    elseif isnan(x)
-        return NaN32
-    end
-    Base.Math.throw_complex_domainerror_neg1(:log1p, x)
-end
-
-@noinline function julia_expm1(x::Float64)
-    T = Float64
-    if -0.2876820724517809 <= x <= 0.22314355131420976
-        return Base.Math.expm1_small(x)
-    elseif !(abs(x) <= Base.Math.MIN_EXP(Float64))
-        isnan(x) && return x
-        x > Base.Math.MAX_EXP(Float64) && return Inf
-        x < Base.Math.MIN_EXP(Float64) && return -1.0
-    end
-    N_float = muladd(x, Base.Math.LogBo256INV(Val(:ℯ), T), Base.Math.MAGIC_ROUND_CONST(T))
-    N = reinterpret(UInt64, N_float) % Int32
-    N_float -= Base.Math.MAGIC_ROUND_CONST(T)
-    r = muladd(N_float, Base.Math.LogBo256U(Val(:ℯ), T), x)
-    r = muladd(N_float, Base.Math.LogBo256L(Val(:ℯ), T), r)
-    k = Int64(N >> 8)
-    jU, jL = Base.Math.table_unpack(N)
-    p = Base.Math.expm1b_kernel(Val(:ℯ), r)
-    twopk = reinterpret(Float64, (1023 + k) << 52)
-    twopnk = reinterpret(Float64, (1023 - k) << 52)
-    k >= 106 && return reinterpret(Float64, (1022 + k) << 52) * (jU + muladd(jU, p, jL)) * 2
-    k >= 53 && return twopk * (jU + muladd(jU, p, (jL - twopnk)))
-    k <= -2 && return twopk * (jU + muladd(jU, p, jL)) - 1
-    return twopk * ((jU - twopnk) + fma(jU, p, jL))
-end
-
-@noinline function julia_expm1(x::Float32)
-    x > Base.Math.MAX_EXP(Float32) && return Inf32
-    x < Base.Math.MIN_EXP(Float32) && return -1.0f0
-    if -0.2876821f0 <= x <= 0.22314355f0
-        return Base.Math.expm1_small(x)
-    end
-    x = Float64(x)
-    N_float = round(x * Base.Math.Ln2INV(Float64))
-    N = unsafe_trunc(Int64, N_float)
-    r = muladd(N_float, Base.Math.Ln2(Float64), x)
-    hi = evalpoly(r, (1.0, 0.5, 0.16666667546642386, 0.041666183019487026, 0.008332997481506921, 0.0013966479175977883, 0.0002004037059220124))
-    small_part = r * hi
-    twopk = reinterpret(Float64, (N + 1023) << 52)
-    return Float32(muladd(twopk, small_part, twopk - 1.0))
-end
-
-# (the method of two numbers of the same type: its type is what finds it past the ones of the table)
-const ATAN2_SIGNATURE = Tuple{T, T} where T <: Union{Float32, Float64}
-@noinline julia_atan2(y::Union{Float32, Float64}, x::Union{Float32, Float64}) = invoke(Base.atan, ATAN2_SIGNATURE, y, x)
-# (these are methods of their own for each type, so that what is called is the function of `Base.Math` that they call)
-@noinline julia_log(x::Union{Float32, Float64}) = Base.Math._log(x, Val(:ℯ), :log)
-@noinline julia_log2(x::Union{Float32, Float64}) = Base.Math._log(x, Val(2), :log2)
-@noinline julia_log10(x::Union{Float32, Float64}) = Base.Math._log(x, Val(10), :log10)
+## the calls that a program with `vector_math` makes in the place of Julia's (`replace_on_target!`, see registry.jl): a method for each type that the kernel is for, so that a call of another type is Julia's
 
 for (f, kernel) in ((:exp, :vector_exp), (:exp2, :vector_exp2), (:log, :vector_log), (:log2, :vector_log2), (:log10, :vector_log10),
                     (:sin, :vector_sin), (:cos, :vector_cos), (:sincos, :vector_sincos), (:tan, :vector_tan), (:sinh, :vector_sinh), (:cosh, :vector_cosh),
                     (:sinpi, :vector_sinpi), (:cospi, :vector_cospi), (:sincospi, :vector_sincospi),
-                    (:tanh, :vector_tanh), (:asin, :vector_asin), (:acos, :vector_acos), (:atan, :vector_atan), (:asinh, :vector_asinh), (:acosh, :vector_acosh), (:atanh, :vector_atanh),
+                    (:tanh, :vector_tanh), (:asin, :vector_asin), (:acos, :vector_acos), (:asinh, :vector_asinh), (:acosh, :vector_acosh), (:atanh, :vector_atanh),
                     (:sind, :vector_sind), (:cosd, :vector_cosd), (:tand, :vector_tand), (:log1p, :vector_log1p), (:expm1, :vector_expm1))
-    julia_f = Symbol(:julia_, f)
+    call = Symbol(:vector_math_, f)
     @eval begin
-        @override @inline Base.$f(x::Float64) = program_vector_math() ? $kernel(x) : $julia_f(x)
-        @override @inline Base.$f(x::Float32) = program_vector_math() ? narrow($kernel(Float64(x))) : $julia_f(x)
+        @inline $call(x::Float64) = $kernel(x)
+        @inline $call(x::Float32) = narrow($kernel(Float64(x)))
+        replace_on_target!(:vector_math, Base.$f, $call)
     end
 end
-@override @inline Base.sqrt(x::Float64) = program_vector_math() ? vector_sqrt(x) : julia_sqrt(x)
-@override @inline Base.sqrt(x::Float32) = program_vector_math() ? vector_sqrt(x) : julia_sqrt(x)
-@override @inline Base.atan(y::Float64, x::Float64) = program_vector_math() ? vector_atan2(y, x) : julia_atan2(y, x)
-@override @inline Base.atan(y::Float32, x::Float32) = program_vector_math() ? Float32(vector_atan2(Float64(y), Float64(x))) : julia_atan2(y, x)
+@inline vector_math_sqrt(x::Union{Float32, Float64}) = vector_sqrt(x)
+replace_on_target!(:vector_math, Base.sqrt, vector_math_sqrt)
+# (`atan` of one number and of two are one function, which has a method for each)
+@inline vector_math_atan(x::Float64) = vector_atan(x)
+@inline vector_math_atan(x::Float32) = narrow(vector_atan(Float64(x)))
+@inline vector_math_atan(y::Float64, x::Float64) = vector_atan2(y, x)
+@inline vector_math_atan(y::Float32, x::Float32) = Float32(vector_atan2(Float64(y), Float64(x)))
+replace_on_target!(:vector_math, Base.atan, vector_math_atan)

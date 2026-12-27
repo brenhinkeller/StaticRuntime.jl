@@ -232,7 +232,33 @@ function CC.resolve_todo(mi::Core.MethodInstance, call_result::CC.LocalInference
     return CC.InliningTodo(mi, ir, spec_info, debuginfo, inferred.effects)
 end
 
+# A call that is replaced, made with a splat (`f(args...)`: what a broadcast `f.(x)` does) is `Core._apply_iterate(iterate, f, args...)`, with the `RedirectInfo` in the info of the call that is applied (for each
+# of the types that the arguments can have, of `UnionSplitApplyCallInfo`), which the inliner of Julia does not know: it is the call of the replacement that is applied, with what inference has of that. Where
+# the calls of the types are not all replaced by one function, the call is as it is
+redirected_apply(info::CC.ApplyCallInfo) = info.call isa RedirectInfo ? info.call : nothing
+function redirected_apply(info::CC.UnionSplitApplyCallInfo)
+    redirects = [redirected_apply(i) for i in info.infos]
+    return !isempty(redirects) && all(r -> r !== nothing && r.f === first(redirects).f && r.prefix == first(redirects).prefix && r.positions == first(redirects).positions, redirects) ? first(redirects) : nothing
+end
+redirected_apply(info) = nothing
+unwrapped_apply(info::CC.ApplyCallInfo) = CC.ApplyCallInfo(info.call.info, info.arginfo)
+unwrapped_apply(info::CC.UnionSplitApplyCallInfo) = CC.UnionSplitApplyCallInfo(CC.ApplyCallInfo[unwrapped_apply(i) for i in info.infos])
+
+function apply_replacements!(ir::CC.IRCode)
+    for pc in eachindex(ir.stmts.stmt)
+        info = ir.stmts.info[pc]
+        redirect = redirected_apply(info)
+        redirect === nothing && continue
+        st = ir.stmts.stmt[pc]
+        (isempty(redirect.prefix) && first(redirect.positions) == 2 && st isa Expr && st.head === :call && length(st.args) >= 3) || continue
+        st.args[3] = redirect.f
+        ir.stmts.info[pc] = unwrapped_apply(info)
+    end
+    return ir
+end
+
 function CC.ssa_inlining_pass!(ir::CC.IRCode, state::CC.InliningState{<:OverridesInterpreter}, propagate_inbounds::Bool)
+    apply_replacements!(ir)
     mi = ir.debuginfo.def
     c = compilation()
     mi isa Core.MethodInstance && c.slots.mode !== :off && record_slot_facts!(c, ir, mi)
