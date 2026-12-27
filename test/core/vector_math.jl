@@ -34,6 +34,8 @@
                  (SR.vector_asinh, asinh, vcat(uniform(-5, 5, 2_000), exp.(uniform(-20, 28, 3_000)), -exp.(uniform(-20, 28, 1_000))), 1.6),
                  (SR.vector_acosh, acosh, vcat(uniform(1, 5, 2_000), 1 .+ 10.0 .^ uniform(-16, 1, 2_000), exp.(uniform(1, 28, 1_000))), 2.1),
                  (SR.vector_atanh, atanh, vcat(uniform(-1, 1, 3_000), exp.(uniform(-20, -0.001, 2_000)) .* rand((-1, 1), 2_000)), 1.8),
+                 (SR.vector_expm1, expm1, vcat(uniform(-38, 2, 3_000), uniform(-1, 1, 2_000), uniform(0, 709, 1_000), 10.0 .^ uniform(-18, 0, 1_000) .* rand((-1, 1), 1_000)), 1.7),
+                 (SR.vector_log1p, log1p, vcat(uniform(-1, 3, 3_000), 10.0 .^ uniform(-18, 0, 1_000) .* rand((-1, 1), 1_000), 10.0 .^ uniform(0, 300, 1_000), -1 .+ 10.0 .^ uniform(-16, 0, 1_000)), 0.95),
                  (SR.vector_sind, x -> sinpi(mod(x, big(360)) / 180), vcat(uniform(-1000, 1000, 4_000), uniform(-1.0e6, 1.0e6, 1_000), 1.0e-5 .* rand(500)), 0.9),
                  (SR.vector_cosd, x -> cospi(mod(x, big(360)) / 180), vcat(uniform(-1000, 1000, 4_000), uniform(-1.0e6, 1.0e6, 1_000)), 0.9),
                  (SR.vector_tand, x -> sinpi(mod(x, big(360)) / 180) / cospi(mod(x, big(360)) / 180), uniform(-89, 89, 3_000), 2.4)]
@@ -85,6 +87,12 @@
         # (the angles of Julia's exact ones: the multiples of 30 and 45 degrees, and the zeros with their signs)
         @test all(x -> same(SR.vector_sind(x), sind(x)) && same(SR.vector_cosd(x), cosd(x)), (0.0, -0.0, 30.0, 45.0, 60.0, 90.0, 180.0, -180.0, 270.0, 360.0, 720.0, -90.0, 150.0, 1.0e10))
         @test all(x -> same(SR.vector_tand(x), tand(x)), (0.0, -0.0, 45.0, 90.0, 270.0, 180.0, -45.0)) && all(isnan, (SR.vector_sind(Inf), SR.vector_cosd(NaN), SR.vector_tand(-Inf), SR.vector_sind(1.0e16)))
+        @test all(x -> same(SR.vector_expm1(x), expm1(x)), (0.0, -0.0, Inf, -Inf, NaN, -50.0, 1.0e-300, 710.0, 1.0e300)) && SR.vector_expm1(709.7) ≈ expm1(709.7)
+        @test all(x -> same(SR.vector_log1p(x), log1p(x)), (0.0, -0.0, -1.0, Inf, NaN, 1.0e-300, 5.0e-324)) && isnan(SR.vector_log1p(-2.0)) && isnan(SR.vector_log1p(-Inf))
+        # (what the program has without `vector_math` is Julia's: the same bits, as the functions are copies of theirs)
+        mixed = vcat(randn(2_000), 30 .* randn(2_000), exp.(-46 .* rand(1_000)), -exp.(-46 .* rand(1_000)), [0.0, -0.0, Inf, -Inf, NaN, 709.78, 710.0, -37.5, -38.0])
+        @test all(x -> same(SR.julia_expm1(x), expm1(x)) && same(SR.julia_expm1(Float32(x)), expm1(Float32(x))), mixed)
+        @test all(x -> same(SR.julia_log1p(x), log1p(x)) && same(SR.julia_log1p(Float32(x)), log1p(Float32(x))), filter(x -> isnan(x) || x > -1, mixed))
         q = SR.vector_sqrt
         @test q(4.0) === 2.0 && q(-0.0) === -0.0 && q(Inf) === Inf && isnan(q(-1.0)) && isnan(q(NaN)) && q(2.0f0) === sqrt(2.0f0) && isnan(q(-1.0f0))
     end
@@ -97,9 +105,9 @@
             for i in 1:1000
                 x = opaque_x(i * 0.01 + 0.25)
                 s += exp(x) + exp2(x) + log(x) + log2(x) + log10(x) + sin(x) * cos(x) + first(sincos(x)) + tan(x) + sinpi(x) + cospi(x) + first(sincospi(x)) + sinh(x * 0.1) + cosh(x * 0.1) + sqrt(x)
-                s += atan(x) + atan(x, 1.5 - x) + asin(x * 0.09) + acos(x * 0.09) + tanh(x * 0.3) + asinh(x) + acosh(x + 1) + atanh(x * 0.09) + sind(x * 20) + cosd(x * 20) + tand(x * 5)
+                s += atan(x) + atan(x, 1.5 - x) + asin(x * 0.09) + acos(x * 0.09) + tanh(x * 0.3) + asinh(x) + acosh(x + 1) + atanh(x * 0.09) + sind(x * 20) + cosd(x * 20) + tand(x * 5) + log1p(x) + expm1(x * 0.3)
                 y = Float32(x)
-                s += Float64(exp(y) + log(y) + sin(y) + cos(y) + sqrt(y) + atan(y) + tanh(y))
+                s += Float64(exp(y) + log(y) + sin(y) + cos(y) + sqrt(y) + atan(y) + tanh(y) + log1p(y) + expm1(y * 0.3f0))
             end
             println(s)
             return 0
@@ -108,16 +116,16 @@
         ir(vector_math) = String(read(build(; target = host, output = :llvmir, vector_math, fuse_sincos = false))) # (not fused: a sine and a cosine of one number would be one call of `sincos`)
         # (Julia's functions are functions of their own that the program calls, and the polynomials are inlined into the code that asks for them)
         @test !occursin(r"@julia_julia_\w+", ir(true))
-        @test all(f -> occursin("@julia_julia_$f", ir(false)), ("exp", "exp2", "log", "log2", "log10", "sin", "cos", "sincos", "tan", "sinh", "cosh", "sinpi", "cospi", "sincospi", "sqrt", "atan", "atan2", "asin", "acos", "tanh", "asinh", "acosh", "atanh", "sind", "cosd", "tand"))
+        @test all(f -> occursin("@julia_julia_$f", ir(false)), ("exp", "exp2", "log", "log2", "log10", "sin", "cos", "sincos", "tan", "sinh", "cosh", "sinpi", "cospi", "sincospi", "sqrt", "atan", "atan2", "asin", "acos", "tanh", "asinh", "acosh", "atanh", "sind", "cosd", "tand", "log1p", "expm1"))
         first_number(s) = parse(Float64, first(split(s))) # (the second line is the status that `make_main` prints)
         function reference()
             s = 0.0
             for i in 1:1000
                 x = i * 0.01 + 0.25
                 s += exp(x) + exp2(x) + log(x) + log2(x) + log10(x) + sin(x) * cos(x) + first(sincos(x)) + tan(x) + sinpi(x) + cospi(x) + first(sincospi(x)) + sinh(x * 0.1) + cosh(x * 0.1) + sqrt(x)
-                s += atan(x) + atan(x, 1.5 - x) + asin(x * 0.09) + acos(x * 0.09) + tanh(x * 0.3) + asinh(x) + acosh(x + 1) + atanh(x * 0.09) + sind(x * 20) + cosd(x * 20) + tand(x * 5)
+                s += atan(x) + atan(x, 1.5 - x) + asin(x * 0.09) + acos(x * 0.09) + tanh(x * 0.3) + asinh(x) + acosh(x + 1) + atanh(x * 0.09) + sind(x * 20) + cosd(x * 20) + tand(x * 5) + log1p(x) + expm1(x * 0.3)
                 y = Float32(x)
-                s += Float64(exp(y) + log(y) + sin(y) + cos(y) + sqrt(y) + atan(y) + tanh(y))
+                s += Float64(exp(y) + log(y) + sin(y) + cos(y) + sqrt(y) + atan(y) + tanh(y) + log1p(y) + expm1(y * 0.3f0))
             end
             return s
         end
