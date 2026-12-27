@@ -157,6 +157,19 @@ cross_powers(x::Float64, y::Float64) = x^y + log(x) + exp(y) + muladd(x, y, x)
     StaticRuntime.relaxed_fma_requested() || @test !occursin(r"call [^\n]*@llvm\.fma[\.\(]", text[])
 end
 
+# The `fma` of a loop that is vectorized is `llvm.fma.v2f64`, which is also `relaxed_madd` (and not a call of `fma` for each element, which is a call into JavaScript)
+function cross_fma_loop(p::Ptr{Float64}, q::Ptr{Float64}, n::Int)
+    for i in 1:n
+        unsafe_store!(p, fma(unsafe_load(p, i), unsafe_load(q, i), 1.0), i)
+    end
+    return 0
+end
+StaticRuntime.relaxed_fma_requested() && @testset "fma of a vectorized loop for WebAssembly" begin
+    wasm = compile_shlib([(cross_fma_loop, (Ptr{Float64}, Ptr{Float64}, Int))], mktempdir(), "fma_loop"; target = "wasm64-unknown-unknown", optimize = true)
+    # (a call of `fma` of the host is an import of the module, whose name is in it)
+    @test !occursin("fma", String(read(wasm)))
+end
+
 # `optimize = true` has `wasm-opt` optimize the module (here, a script that stands in for it and keeps the arguments, and then the one of `Binaryen_jll`, which has to make a module that runs): it is given the module
 # and replaces it with what it writes, and where there is none the module is as it was linked
 cross_sum(p::Ptr{Float64}, n::Int) = (s = 0.0; for i in 1:n; s += unsafe_load(p, i); end; s)
@@ -186,7 +199,8 @@ Sys.iswindows() || @testset "wasm-opt for WebAssembly" begin
         @test read(wasm, String) != "optimized"
     end
     withenv("STATIC_RUNTIME_WASM_OPT" => nothing) do
-        plain = compile_shlib([(cross_sum, (Ptr{Float64}, Int))], mktempdir(), "sum"; target = "wasm64-unknown-unknown")
+        # (`wasm-opt` does not make the module larger than what it is given: `optimize = :llvm` is the optimizer of LLVM alone, which `optimize = true` is followed by `wasm-opt` for)
+        plain = compile_shlib([(cross_sum, (Ptr{Float64}, Int))], mktempdir(), "sum"; target = "wasm64-unknown-unknown", optimize = :llvm)
         wasm = compile_shlib([(cross_sum, (Ptr{Float64}, Int))], mktempdir(), "sum"; target = "wasm64-unknown-unknown", optimize = true)
         @test read(wasm)[1:4] == UInt8[0x00, 0x61, 0x73, 0x6d]
         @test filesize(wasm) <= filesize(plain)

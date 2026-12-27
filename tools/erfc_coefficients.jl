@@ -1,4 +1,4 @@
-# The coefficients of `erfc` for `vector_math` (in `ext/StaticRuntimeSpecialFunctionsExt.jl`): fits of the scaled complementary error function
+# The coefficients of `erfc` and `erf` for `vector_math` (in `ext/StaticRuntimeSpecialFunctionsExt.jl`): fits of the scaled complementary error function
 # `erfcx(a) = exp(a^2) * erfc(a)` to the minimum of the largest relative error (the Remez exchange, in `BigFloat`), changed to polynomials in `a`
 # (the fit is in Chebyshev polynomials), and then moved a few units in the last place at a time to what is best once they are `Float64` numbers.
 #
@@ -179,3 +179,24 @@ tail_p, tail_q = fit(tail_function, 1 / 27.4^2, 1 / 9.0, 6, 6)
 println("a in [3, 27.4]: largest relative error ", worst_error(tail_function, 1 / 27.4^2, 1 / 9.0, tail_p, tail_q))
 println("tail_p = ", Tuple(reverse(tail_p)))
 println("tail_q = ", Tuple(reverse(tail_q)))
+
+## --- erf (`vector_erf`)
+
+# `erf(a) = a * polynomial(a^2)` for `a` up to 1 (`erf(a) / a` as a function of `u = a^2`, in the Chebyshev form of degree 11, with its first coefficient `2 / sqrt(pi)`),
+# and from there on `1 - exp(-a^2) * erfcx(a)`, where `erfcx` is the quotient on `[1, 3]` and, for `a` up to 6 (where `erfc` is under 3e-17), the tail with fewer terms
+erf_over_x(u) = u == 0 ? 2 / sqrt(big(pi)) : erf(sqrt(u)) / sqrt(u)
+near_coefficients, _ = fit(erf_over_x, 0.0, 1.0, 11, 0)
+near_coefficients[1] = Float64(2 / sqrt(big(pi)))
+println("erf, a in [0, 1]: largest relative error ", worst_error(erf_over_x, 0.0, 1.0, near_coefficients, [1.0]))
+println("near = ", Tuple(near_coefficients))
+
+erf_mid_numerator, erf_mid_denominator = fit(erfcx_exact, 1.0, 3.0, 6, 6)
+error, erf_mid_numerator, erf_mid_denominator = polish(erfcx_exact, 1.0, 3.0, erf_mid_numerator, erf_mid_denominator)
+println("erf, a in [1, 3]: largest relative error of erfcx ", error)
+println("mid_numerator = ", Tuple(erf_mid_numerator))
+println("mid_denominator = ", Tuple(erf_mid_denominator))
+
+erf_tail_p, erf_tail_q = fit(tail_function, 1 / 36, 1 / 9.0, 4, 4)
+println("erf, a in [3, 6]: largest relative error of the tail ", worst_error(tail_function, 1 / 36, 1 / 9.0, erf_tail_p, erf_tail_q))
+println("tail_p = ", Tuple(reverse(erf_tail_p)))
+println("tail_q = ", Tuple(reverse(erf_tail_q)))

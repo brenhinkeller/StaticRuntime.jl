@@ -4,12 +4,12 @@
 # that much. The Bessel and Airy functions are in `StaticRuntimeBesselsExt.jl`.
 #
 # `erfc` (what the cumulative distribution of a normal distribution is made of) is made of polynomials and an `exp` that LLVM can vectorize, in the place of
-# the call of the math library, with `libraries = :replace` and with `vector_math`.
+# the call of the math library, with `libraries = :replace` and with `vector_math`; `erf` the same with `vector_math` (Julia's is its own code, with branches).
 
 module StaticRuntimeSpecialFunctionsExt
 
 using StaticRuntime: StaticRuntime
-using SpecialFunctions: SpecialFunctions, erfc
+using SpecialFunctions: SpecialFunctions, erfc, erf
 
 # exp(x^2), with the rounding of `x^2` corrected for
 expsq(x::Float64) = (s = x * x; exp(s) * (1 + fma(x, x, -s)))
@@ -66,6 +66,31 @@ end
 # (a method for each of the types that the quotients are for: a call of another type is `erfc` of SpecialFunctions)
 @inline erfc_replacement(x::Float64) = vector_erfc(x)
 @inline erfc_replacement(x::Float32) = Float32(vector_erfc(Float64(x)))
+
+## --- erf for `vector_math`
+
+# `erf(a)` for `a >= 0`: a polynomial in `a^2` times `a` up to 1, and `1 - erfc(a)` from there on, with the quotients of `erfc` (the one for `a` up to 3 fitted again
+# from 1, and the tail with fewer terms and for `a` up to 6 only, as what is left of `erfc` there is small next to the one that it is taken from). The error of `exp(-a^2)`
+# from the rounding of `a^2` is under a tenth of a unit in the last place of the result, so `a^2` is one number here. (`tools/erfc_coefficients.jl` makes the coefficients.
+# The error is the 1.3e-16 of the polynomial, and a unit and a half in the last place of the result at most)
+@inline function vector_erf(x::Float64)
+    a = min(abs(x), 6.0)
+    square = a * a
+    near = evalpoly(square, (1.1283791670955126, -0.3761263890318352, 0.11283791670944185, -0.026866170643111472, 0.005223977606118527, -0.0008548325929317104, 0.00012055293576979169, -1.4924712303518526e-5, 1.6447131589827805e-6, -1.6206313899654584e-7, 1.3710981003343107e-8, -7.779469606798535e-10))
+    mid_numerator = evalpoly(a, (0.9999999321135479, 1.346355997790098, 0.8979871380908461, 0.34425911349131066, 0.07552979903355066, 0.007711201130705125, 1.0547244014473585e-8))
+    mid_denominator = evalpoly(a, (1.0, 2.4747344497770345, 2.6904295369220517, 1.6575904927915104, 0.6171435846054171, 0.1338615589435809, 0.013668419003164858))
+    tail_p = evalpoly(square, (-0.8800695043545238, -15.274189779262041, -15.330929990122847, -3.9852439230830847, -0.2820947912840218))
+    tail_q = evalpoly(square, (51.16215375389068, 119.72325526806092, 74.03774291919895, 15.627321543100532, 1.0))
+    tail_numerator = muladd(0.5641895835477563 * square, tail_q, tail_p)
+    tail_denominator = a * square * tail_q
+    tail = a >= 3.0
+    quotient = ifelse(tail, tail_numerator, mid_numerator) / ifelse(tail, tail_denominator, mid_denominator)
+    positive = ifelse(a < 1.0, a * near, 1.0 - StaticRuntime.vector_exp(-square) * quotient)
+    return copysign(positive, x)
+end
+
+@inline erf_replacement(x::Float64) = vector_erf(x)
+@inline erf_replacement(x::Float32) = Float32(vector_erf(Float64(x)))
 
 ## --- Dawson's integral, `exp(-x^2)` times the integral of `exp(t^2)` from 0 to `x`
 
@@ -144,6 +169,7 @@ function __init__()
     # (`erfc` of a number is a call of the math library, which `libraries = :replace` does without; and with `vector_math` it is the same quotients, which the vectorizer can use)
     StaticRuntime.replace_on_target!(:replace, SpecialFunctions.erfc, erfc_replacement)
     StaticRuntime.replace_on_target!(:vector_math, SpecialFunctions.erfc, erfc_replacement)
+    StaticRuntime.replace_on_target!(:vector_math, SpecialFunctions.erf, erf_replacement)
     StaticRuntime.replace_on_target!(:replace, SpecialFunctions._erfcx, static_erfcx)
     StaticRuntime.replace_on_target!(:replace, SpecialFunctions._erfi, static_erfi)
     StaticRuntime.replace_on_target!(:replace, SpecialFunctions._dawson, static_dawson)

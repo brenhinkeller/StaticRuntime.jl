@@ -653,9 +653,11 @@ end
 
 # `fma` of `Float64` and `Float32` for a module that is made with the relaxed SIMD of WebAssembly: there is no instruction for one value, so the call is the one of `relaxed_madd` on a vector of the one value
 # repeated, and its first element. (Where an engine fuses it, which the engines of all the machines of today do, it is `fma`: where it does not, it is `x * y + z`, which is not what `fma` is.)
+# `fma` of the vectors that the vectorizer makes of those (`llvm.fma.v2f64` and `llvm.fma.v4f32`) is `relaxed_madd` itself: the code generator would otherwise make a call of `fma` for each element, which is in JavaScript.
 function lower_fma!(mod::LLVM.Module)
     LLVM.context!(LLVM.context(mod)) do
-        for (name, T, lanes) in (("llvm.fma.f64", LLVM.DoubleType(), 2), ("llvm.fma.f32", LLVM.FloatType(), 4))
+        for (name, T, lanes, scalar) in (("llvm.fma.f64", LLVM.DoubleType(), 2, true), ("llvm.fma.f32", LLVM.FloatType(), 4, true),
+                                         ("llvm.fma.v2f64", LLVM.DoubleType(), 2, false), ("llvm.fma.v4f32", LLVM.FloatType(), 4, false))
             haskey(LLVM.functions(mod), name) || continue
             fma = LLVM.functions(mod)[name]
             calls = [LLVM.user(u) for u in LLVM.uses(fma) if LLVM.user(u) isa LLVM.CallInst]
@@ -673,8 +675,12 @@ function lower_fma!(mod::LLVM.Module)
                         end
                         return r
                     end
-                    r = LLVM.call!(builder, LLVM.function_type(madd), madd, [splat(a), splat(b), splat(c)])
-                    LLVM.replace_uses!(call, LLVM.extract_element!(builder, r, LLVM.ConstantInt(Int32(0))))
+                    if scalar
+                        r = LLVM.call!(builder, LLVM.function_type(madd), madd, [splat(a), splat(b), splat(c)])
+                        LLVM.replace_uses!(call, LLVM.extract_element!(builder, r, LLVM.ConstantInt(Int32(0))))
+                    else
+                        LLVM.replace_uses!(call, LLVM.call!(builder, LLVM.function_type(madd), madd, [a, b, c]))
+                    end
                     LLVM.erase!(call)
                 end
             end

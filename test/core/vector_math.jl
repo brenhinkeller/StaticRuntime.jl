@@ -23,9 +23,9 @@
         logs = vcat(exp.(randn(4_000) .* 50), 1 .+ (rand(2_000) .- 0.5) .* 0.01, 10.0 .^ uniform(-308, 308, 2_000), 5.0e-324, 1.0e-310)
         hyper = vcat(uniform(-5, 5, 3_000), uniform(-710, 710, 2_000), 1.0e-3 .* randn(500))
         cases = [(SR.vector_exp, exp, uniform(-745, 709, 5_000), 0.7), (SR.vector_exp2, exp2, vcat(uniform(-1074, 1023, 4_000), uniform(-2, 2, 1_000)), 0.75),
-                 (SR.vector_log, log, logs, 0.8),
+                 (SR.vector_log, log, logs, 0.8), (SR.vector_exp10, exp10, vcat(uniform(-307, 308, 4_000), uniform(-2, 2, 1_000)), 0.7),
                  (SR.vector_log2, log2, logs, 1.3), (SR.vector_log10, log10, logs, 1.5), (x -> first(SR.vector_sincos(x)), sin, angles, 0.9), (x -> last(SR.vector_sincos(x)), cos, angles, 0.9),
-                 (SR.vector_tan, tan, angles, 2.0), (x -> first(SR.vector_sincospi(x)), sinpi, turns, 0.9), (x -> last(SR.vector_sincospi(x)), cospi, turns, 0.9),
+                 (SR.vector_tan, tan, angles, 2.0), (x -> first(SR.vector_sincospi(x)), sinpi, turns, 0.9), (x -> last(SR.vector_sincospi(x)), cospi, turns, 0.9), (SR.vector_tanpi, tanpi, turns[abs.(turns) .< 1.0e8], 2.0),
                  (SR.vector_sinh, sinh, hyper, 1.6), (SR.vector_cosh, cosh, hyper, 1.2),
                  (SR.vector_atan, atan, vcat(uniform(-3, 3, 3_000), exp.(uniform(-18, 18, 3_000)), -exp.(uniform(-18, 18, 1_000))), 0.9),
                  (SR.vector_asin, asin, vcat(uniform(-1, 1, 4_000), 1 .- 10.0 .^ uniform(-16, 0, 1_000)), 0.95),
@@ -48,6 +48,32 @@
         @test maximum(x -> Float64(abs(big(SR.narrow(first(SR.vector_sincos(Float64(x))))) - sin(big(x))) / big(eps(Float32(sin(big(x)))))), small) < 0.51
     end
 
+    @testset "x^y" begin
+        Random.seed!(11)
+        pow_ulps(x, y) = (t = setprecision(() -> big(x)^big(y), 300); Float64(abs(big(SR.vector_pow(x, y)) - t) / big(eps(Float64(t)))))
+        # (the pairs, where the true value is a normal number: the same ranges that matter for a power law, an equation of state, a density, and the ends of what a result can be)
+        edge(sign) = (x = exp10(6 * rand()); (x, sign * 700 / log(x) * (0.9 + 0.1 * rand())))
+        pairs = vcat([(0.1 + 9.9 * rand(), 6 * rand() - 3) for _ in 1:1500], [(1 + 0.01 * (rand() - 0.5), 200 * (rand() - 0.5)) for _ in 1:500],
+                     [(exp10(-3 + 6 * rand()), 40 * rand() - 20) for _ in 1:1000], [edge(1) for _ in 1:500], [edge(-1) for _ in 1:500],
+                     [(exp10(-300 + 600 * rand()), 2 * rand() - 1) for _ in 1:500], [(10 * rand(), Float64(rand(-8:8))) for _ in 1:500],
+                     [(100 * rand(), rand((0.5, 1 / 3, 1.5, 2.5, -0.5))) for _ in 1:500])
+        normal(x, y) = (t = setprecision(() -> big(x)^big(y), 300); isfinite(Float64(t)) && Float64(t) > floatmin())
+        @test maximum(p -> pow_ulps(p...), filter(p -> normal(p...), pairs)) < 1.0 # (Julia's own are within 0.52)
+        # (a result that is a subnormal number, which is within one place of the true one: the spacing of those is 5e-324)
+        true_value(x, y) = setprecision(() -> big(x)^big(y), 300)
+        subnormal_pairs = filter(p -> 0 < true_value(p...) < floatmin(), [(0.5 * (1 + 0.005 * rand()), 1022.0 + 30 * rand()) for _ in 1:600])
+        @test length(subnormal_pairs) > 100 && all(p -> 0 < SR.vector_pow(p...) < floatmin() && abs(big(SR.vector_pow(p...)) - true_value(p...)) <= 5.0e-324, subnormal_pairs)
+        # (the numbers that are not ordinary ones: every pair of them has the result that Julia's has, or `NaN` where Julia's is a `DomainError`)
+        specials = [0.0, -0.0, 1.0, -1.0, 0.5, -0.5, 2.0, -2.0, 3.0, -3.0, 0.3, -0.3, 1.5, -1.5, Inf, -Inf, NaN, 1.0e-310, 5.0e-324, 1.0e308, floatmax(), 2.0^52, 2.0^53, -2.0^53, 2.0^60, 1.0e-5, 1.0e5, 710.0, -710.0]
+        function same_as_julia(x, y)
+            a = SR.vector_pow(x, y)
+            b = try; x^y; catch e; e; end
+            return b isa DomainError ? isnan(a) : (a === b || (isnan(a) && isnan(b)) || abs(a - b) <= 2 * eps(abs(b)))
+        end
+        @test all(((x, y),) -> same_as_julia(x, y), Iterators.product(specials, specials))
+        @test SR.vector_math_pow(2.0f0, 0.5f0) === Float32(sqrt(2.0)) && SR.vector_math_pow(2.0f0, 10.0f0) === 1024.0f0
+    end
+
     @testset "the numbers that are not ordinary" begin
         same(a, b) = a === b || (isnan(a) && isnan(b))
         v = SR.vector_exp
@@ -59,6 +85,10 @@
             @test isfinite(l(5.0e-324)) && isfinite(l(floatmax()))
         end
         @test SR.vector_log2(8.0) === 3.0 && SR.vector_log10(1000.0) === 3.0 && SR.vector_log2(0.5) === -1.0
+        @test SR.vector_exp10.([0.0, 1.0, -1.0, 2.0, 22.0, 308.0]) == [1.0, 10.0, 0.1, 100.0, 1.0e22, 1.0e308] && SR.vector_exp10(309.0) === Inf && SR.vector_exp10(-324.0) === 0.0
+        @test SR.vector_exp10(Inf) === Inf && SR.vector_exp10(-Inf) === 0.0 && SR.vector_exp10(1.0e300) === Inf && isnan(SR.vector_exp10(NaN))
+        t = SR.vector_tanpi
+        @test t(0.0) === 0.0 && t(-0.0) === -0.0 && t(0.5) === tanpi(0.5) && t(1.5) === tanpi(1.5) && t(1.0) === tanpi(1.0) && t(-1.0) === tanpi(-1.0) && t(2.0^53) === 0.0 && isnan(t(Inf)) && isnan(t(NaN))
         s = SR.vector_sincos
         @test s(0.0) === (0.0, 1.0) && s(-0.0) === (-0.0, 1.0)
         @test all(isnan, s(Inf)) && all(isnan, s(-Inf)) && all(isnan, s(NaN)) && all(isnan, s(1.0e9))
@@ -103,7 +133,8 @@
                 s += exp(x) + exp2(x) + log(x) + log2(x) + log10(x) + sin(x) * cos(x) + first(sincos(x)) + tan(x) + sinpi(x) + cospi(x) + first(sincospi(x)) + sinh(x * 0.1) + cosh(x * 0.1) + sqrt(x)
                 s += atan(x) + atan(x, 1.5 - x) + asin(x * 0.09) + acos(x * 0.09) + tanh(x * 0.3) + asinh(x) + acosh(x + 1) + atanh(x * 0.09) + sind(x * 20) + cosd(x * 20) + tand(x * 5) + log1p(x) + expm1(x * 0.3)
                 y = Float32(x)
-                s += Float64(exp(y) + log(y) + sin(y) + cos(y) + sqrt(y) + atan(y) + tanh(y) + log1p(y) + expm1(y * 0.3f0))
+                s += Float64(exp(y) + log(y) + sin(y) + cos(y) + sqrt(y) + atan(y) + tanh(y) + log1p(y) + expm1(y * 0.3f0) + y^0.7f0)
+                s += x^(1.5 - 0.01 * x) + (-x)^2.0 + exp10(x * 0.1) + tanpi(x * 0.07)
             end
             println(s)
             return 0
@@ -111,7 +142,7 @@
         build(; kwargs...) = compile_executable(StaticRuntime.make_main(loop_math), (Int, Ptr{Ptr{UInt8}}), mktempdir(), "p"; optimize = false, kwargs...)
         ir(vector_math) = String(read(build(; target = host, output = :llvmir, vector_math, fuse_sincos = false))) # (not fused: a sine and a cosine of one number would be one call of `sincos`)
         # (the ones that Julia does not inline are functions of their own that the program calls, and so are the errors of a number outside of the domain, which a loop of polynomials has none of)
-        names = ("exp", "exp2", "log", "log2", "log10", "log1p", "atan", "sind", "cosd", "paynehanek")
+        names = ("exp", "exp2", "log", "log2", "log10", "log1p", "atan", "sind", "cosd", "paynehanek", "pow_body", "exp10")
         errors = ("throw_complex_domainerror", "throw_complex_domainerror_neg1", "asin_domain_error", "acos_domain_error", "acosh_domain_error", "atanh_domain_error")
         called(f, code) = occursin(Regex("@julia_$(f)_\\d"), code)
         on, off = ir(true), ir(false)
@@ -124,7 +155,8 @@
                 s += exp(x) + exp2(x) + log(x) + log2(x) + log10(x) + sin(x) * cos(x) + first(sincos(x)) + tan(x) + sinpi(x) + cospi(x) + first(sincospi(x)) + sinh(x * 0.1) + cosh(x * 0.1) + sqrt(x)
                 s += atan(x) + atan(x, 1.5 - x) + asin(x * 0.09) + acos(x * 0.09) + tanh(x * 0.3) + asinh(x) + acosh(x + 1) + atanh(x * 0.09) + sind(x * 20) + cosd(x * 20) + tand(x * 5) + log1p(x) + expm1(x * 0.3)
                 y = Float32(x)
-                s += Float64(exp(y) + log(y) + sin(y) + cos(y) + sqrt(y) + atan(y) + tanh(y) + log1p(y) + expm1(y * 0.3f0))
+                s += Float64(exp(y) + log(y) + sin(y) + cos(y) + sqrt(y) + atan(y) + tanh(y) + log1p(y) + expm1(y * 0.3f0) + y^0.7f0)
+                s += x^(1.5 - 0.01 * x) + (-x)^2.0 + exp10(x * 0.1) + tanpi(x * 0.07)
             end
             return s
         end

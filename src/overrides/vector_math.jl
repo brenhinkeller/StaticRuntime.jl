@@ -1,13 +1,13 @@
-# `vector_math` (on by default with `optimize`): `exp`, `exp2`, `log`, `log2`, `log10`, `sin`, `cos`, `sincos`, `tan`, `sinpi`, `cospi`, `sincospi`, `sinh`, `cosh`, `tanh`, `atan` (of one number and of two), `asin`, `acos`, `asinh`, `acosh`, `atanh`, `sind`, `cosd`, `tand`, `log1p`, `expm1` and `sqrt` of a `Float64` (and the same of a `Float32`,
+# `vector_math` (on by default with `optimize`): `exp`, `exp2`, `exp10`, `log`, `log2`, `log10`, `sin`, `cos`, `sincos`, `tan`, `sinpi`, `cospi`, `sincospi`, `tanpi`, `sinh`, `cosh`, `tanh`, `atan` (of one number and of two), `asin`, `acos`, `asinh`, `acosh`, `atanh`, `sind`, `cosd`, `tand`, `log1p`, `expm1`, `sqrt` and `^` (of two numbers, with a `y` that is not an integer: as the logarithm of two numbers, see below) of a `Float64` (and the same of a `Float32`,
 # which are made by those and rounded) are made of polynomials of the argument, with no table and no branch (the functions that a program with `vector_math` calls in the place of Julia's, by `replace_on_target!` at the end of this file), so that the vectorizer of LLVM can make a loop of them work on two or four numbers at a time (Julia's look
 # up tables, branch on the quadrant, and are not inlined, so that a loop of them is not done a vector at a time). The time of a loop over an array of random numbers, for a number, in ns, native and WebAssembly:
 # `exp` 1.9 for 2.8 (3.6 for 6.7), `log` 2.0 for 4.1 (3.4 for 8.4), `sin` 3.7 for 12.7 (5.8 for 18), `tan` 5.3 for 15, `sinh` 2.9 for 15, `sqrt` 0.31 for 0.93; and the code of `exp` is a sixth of the size (about 2 KB of
-# the tables and the code of Julia's `exp` less in a program that uses it). `exp2` is as fast as Julia's on a CPU (and 1.6 times as fast on WebAssembly), and `exp10`, which has no gain, is not made. The results are
+# the tables and the code of Julia's `exp` less in a program that uses it). `exp2` is as fast as Julia's on a CPU (and 1.6 times as fast on WebAssembly), and `exp10` is `exp` of the product with the logarithm of 10, which is two numbers (0.62 units; see `exp_pair`). `tanpi` is the quotient of `sinpi` and `cospi` (1.8 units; `NaN` for an infinity, where Julia's is an error). The results are
 # not always those of Julia, so they are only made where the program is optimized, as `wide_rng`: the error, in units in the last place of the true value, is at most 0.65 for `exp`, 0.8 for `log`, `sin`, `cos`, `sinpi`
 # and `cospi` (Julia's are 0.5 to 0.8), 1.3 for `log2`, 1.5 for `log10` and `sinh`, 1.1 for `cosh`, and 1.8 for `tan`; 0.9 for `atan`, `asin`, `acos`, `sind` and `cosd`, 1.5 for `atan` of two numbers and `tanh`, 1.6 for `asinh`, 1.7 for `atanh`, 2.1 for `acosh` and 2.4 for `tand`.
 # (`asin`, `acos`, `acosh` and `atanh` of a number outside of their domain are `NaN`, and `sind`, `cosd` and `tand` of a number of more than 1e15 as well.) `log1p` and `expm1` are made too (1.0 and 1.6 units): their methods are one for each type of Julia's, which a program without `vector_math` calls as it is.
 #
-# What is different from Julia's, because a branch that throws keeps a loop from being vectorized: `log`, `log2`, `log10` and `sqrt` of a negative number are `NaN` (they are a `DomainError` in Julia), and so are
+# What is different from Julia's, because a branch that throws keeps a loop from being vectorized: `log`, `log2`, `log10` and `sqrt` of a negative number, and `x^y` of a negative `x` and a `y` that is not an integer, are `NaN` (they are a `DomainError` in Julia), and so are
 # `sin`, `cos`, `sincos` and `tan` of an infinity and of a number of more than 1e8 (which is the most that the reduction of the argument is exact for), and `sinpi`, `cospi` and `sincospi` of an infinity and of a number
 # of more than 1e15.
 #
@@ -260,6 +260,12 @@ end
 @inline vector_cos(x::Float64) = last(vector_sincos(x))
 @inline vector_sinpi(x::Float64) = first(vector_sincospi(x))
 @inline vector_cospi(x::Float64) = last(vector_sincospi(x))
+# (the quotient, as `vector_tand`'s: a half turn from a multiple of a half turn is an infinity, with the sign of the sine, and a zero has the sign of `x`; a number of 2^52 or more is
+# an integer, and its tangent a zero, which Julia's is as well, where `NaN` is for an infinity, which Julia's is an error for, and for the numbers of 1e15 to 2^52 that `sincospi` leaves out)
+@inline function vector_tanpi(x::Float64)
+    sine, cosine = vector_sincospi(x)
+    return ifelse(abs(x) >= 4.503599627370496e15, ifelse(isfinite(x), copysign(0.0, x), NaN), sine / cosine)
+end
 
 ## atan, atan2, asin, acos
 
@@ -402,6 +408,97 @@ end
     return sine / cosine
 end
 
+## exp of a number that is two numbers, and exp10
+
+# `exp(high + low)` for a `high` and a `low` (at most about 1e-13 of it, and zero where the result is zero or infinity): the `low` is added to the part of the reduced argument that `exp_reduce`
+# leaves out, times `exp(r)`, which is 1 + r + r^2/2 + ... . It is what a result that is `exp` of a product that is known to more than 53 bits is made of (`^`, `exp10`).
+@inline function exp_pair(high::Float64, low::Float64)
+    low = ifelse(abs(high) < 746.0, low, 0.0)
+    r, lost, exp_bits = exp_reduce(clamp(high, -745.2, 709.8))
+    return exp_scale(r, lost + low * evalpoly(r, (1.0, 1.0, 1 / 2, 1 / 6, 1 / 24)), exp_bits)
+end
+
+# `10^x` as `exp(x * log(10))`, with `log(10)` as two numbers (2.302585092994046 and -2.1707562233822494e-16) and the product of it as two: `x` is up to 308, so that the product, which is up to 710, has to be
+# known to 1e-17 for the result to be within an ulp. A `x` of more than 400 is infinity or zero as it is (and its splitting would not overflow).
+@inline function vector_exp10(x::Float64)
+    clamped = clamp(x, -400.0, 400.0)
+    high, high_error = Base.Math.two_mul(clamped, 2.302585092994046)
+    return exp_pair(high, high_error + clamped * -2.1707562233822494e-16)
+end
+
+## ^ of two floating-point numbers
+
+# The sum of two numbers as the pair of their rounded sum and the error of it (Knuth's: no condition on which is the larger)
+@inline function two_sum(a::Float64, b::Float64)
+    sum = a + b
+    bb = sum - a
+    return sum, (a - (sum - bb)) + (b - bb)
+end
+
+# `m * invc - 1` for an `invc` of a few bits, which is exact (and so a Dekker split is not needed where there is an `fma`, and is where there is not)
+@inline function pow_reduced(m::Float64, invc::Float64)
+    if Core.Intrinsics.have_fma(Float64)
+        return fma(m, invc, -1.0)
+    else
+        split = 134217729.0 * m
+        m_high = split - (split - m)
+        return (m_high * invc - 1.0) + (m - m_high) * invc
+    end
+end
+
+# `x^y` as `exp(y * log(x))`, with `log(x)` as the sum of two numbers (`exp(z)` has a relative error of `z` times that of `z`, which is up to 700 times that of a number, so the logarithm
+# has to be known to more than the 53 bits that a number has). `x = 2^k * m` as for `log`, and `m` is made `1 + f` by the one of four numbers of a few bits (1.25, 1, 0.875 and 0.75: so
+# that `f`, which is at most 0.116, is exact) that makes it nearest to 1, and `log(1 + f)` is `2s + t` with `s = f / (2 + f)` as two numbers and `t` a series of `s^2` (of 8 terms) with the `s`
+# that is left out. The pieces are added with `two_sum`, to a pair `high + low` whose `high` is the rounded one, and `y * (high + low)` is made as two numbers. Then it is `exp` of those, where the second (up to
+# 1e-13) is added to the part of the reduced argument that `exp_reduce` leaves out, times `exp(r)`, which is 1 + r + r^2/2 + ... . The error is at most 0.83 units in the last place of the true value (Julia's, 0.52).
+@inline function vector_pow(x::Float64, y::Float64)
+    ax = abs(x)
+    small = ax < 2.2250738585072014e-308
+    scaled = ifelse(small, ax * 2.0^54, ax)
+    bits = reinterpret(UInt64, scaled)
+    shifted = bits - 0x3fe6a09e667f3bcd
+    k = reinterpret(Int64, shifted) >> 52
+    m = reinterpret(Float64, bits - (shifted & 0xfff0000000000000))
+    kf = reinterpret(Float64, reinterpret(UInt64, ROUNDER) + reinterpret(UInt64, k)) - ROUNDER - ifelse(small, 54.0, 0.0)
+    # (the four numbers, the logarithms of their inverses as two numbers, and where `m` goes from one to the next: where two of them give the same `f`)
+    below1 = m < 0.8888888888888888
+    below2 = m < 1.0666666666666667
+    below3 = m < 1.2307692307692308
+    invc = ifelse(below1, 1.25, ifelse(below2, 1.0, ifelse(below3, 0.875, 0.75)))
+    logc_high = ifelse(below1, -0.22314355131420976, ifelse(below2, 0.0, ifelse(below3, 0.13353139262452263, 0.2876820724517809)))
+    logc_low = ifelse(below1, 9.091270597324799e-18, ifelse(below2, 0.0, ifelse(below3, -3.664457663660085e-18, 2.607160616442564e-17)))
+    f = pow_reduced(m, invc)
+    # (`s = f / (2 + f)` and what its rounding left out, from the remainder `f - s_high * (2 + f)` over `2 + f`, which is 1/2 - f/4 + f^2/8 to the 3 digits that it needs)
+    den = 2.0 + f
+    den_low = f - (den - 2.0)
+    s_high = f / den
+    product, product_error = Base.Math.two_mul(s_high, den)
+    remainder = ((f - product) - product_error) - s_high * den_low
+    s_low = remainder * (0.5 - f * (0.25 - 0.125 * f))
+    z = s_high * s_high
+    t = s_high * z * evalpoly(z, (2 / 3, 2 / 5, 2 / 7, 2 / 9, 2 / 11, 2 / 13, 2 / 15, 2 / 17)) + 2.0 * z * s_low
+    h1, e1 = two_sum(kf * LN2_HIGH, logc_high)
+    log_high, e2 = two_sum(h1, 2.0 * s_high)
+    log_low = (e1 + e2) + (kf * LN2_LOW + logc_low) + (2.0 * s_low + t)
+    log_high, log_low = two_sum(log_high, log_low)
+    # (an integer `y` and its parity: a half of an odd integer is not one, and every `y` of 2^53 or more is even)
+    y_integer = y == round(y)
+    half = 0.5 * y
+    y_odd = y_integer & (half != round(half))
+    negative = signbit(x)
+    # (a NaN `x`, and a negative `x` with a `y` that is not an integer (zero is not a negative `x`): the `log` is NaN, as it is for a NaN `y`. A `y` that makes zero, one or
+    # infinity of any `x` that has a logarithm gives that without any of this, but `x` zero and infinity have none that is a number, and are made here)
+    undefined = negative & !y_integer & (ax != 0.0)
+    log_high = ifelse(ax == Inf, Inf, ifelse(ax == 0.0, -Inf, log_high))
+    log_low = ifelse(isfinite(log_high), log_low, 0.0)
+    log_high = log_high + ifelse(undefined | (x != x), NaN, 0.0)
+    # (a `y` of more than 2^70 is zero or infinity as it is, and its Dekker splitting would overflow)
+    clamped = clamp(y, -1.1805916207174113e21, 1.1805916207174113e21)
+    high, high_error = Base.Math.two_mul(clamped, log_high)
+    magnitude = exp_pair(high, high_error + clamped * log_low)
+    return ifelse((y == 0.0) | (x == 1.0), 1.0, ifelse(negative & y_odd, -magnitude, magnitude))
+end
+
 ## sqrt
 
 # (the square root of a negative number is NaN here, as a branch that throws keeps a loop from being vectorized)
@@ -414,9 +511,9 @@ end
 
 ## the calls that a program with `vector_math` makes in the place of Julia's (`replace_on_target!`, see registry.jl): a method for each type that the kernel is for, so that a call of another type is Julia's
 
-for (f, kernel) in ((:exp, :vector_exp), (:exp2, :vector_exp2), (:log, :vector_log), (:log2, :vector_log2), (:log10, :vector_log10),
+for (f, kernel) in ((:exp, :vector_exp), (:exp2, :vector_exp2), (:log, :vector_log), (:log2, :vector_log2), (:log10, :vector_log10), (:exp10, :vector_exp10),
                     (:sin, :vector_sin), (:cos, :vector_cos), (:sincos, :vector_sincos), (:tan, :vector_tan), (:sinh, :vector_sinh), (:cosh, :vector_cosh),
-                    (:sinpi, :vector_sinpi), (:cospi, :vector_cospi), (:sincospi, :vector_sincospi),
+                    (:sinpi, :vector_sinpi), (:cospi, :vector_cospi), (:sincospi, :vector_sincospi), (:tanpi, :vector_tanpi),
                     (:tanh, :vector_tanh), (:asin, :vector_asin), (:acos, :vector_acos), (:asinh, :vector_asinh), (:acosh, :vector_acosh), (:atanh, :vector_atanh),
                     (:sind, :vector_sind), (:cosd, :vector_cosd), (:tand, :vector_tand), (:log1p, :vector_log1p), (:expm1, :vector_expm1))
     call = Symbol(:vector_math_, f)
@@ -428,6 +525,10 @@ for (f, kernel) in ((:exp, :vector_exp), (:exp2, :vector_exp2), (:log, :vector_l
 end
 @inline vector_math_sqrt(x::Union{Float32, Float64}) = vector_sqrt(x)
 replace_on_target!(:vector_math, Base.sqrt, vector_math_sqrt)
+# (`x^y` of two numbers of one type: a call with an integer `y` is Julia's own, which is `x * x * ...`)
+@inline vector_math_pow(x::Float64, y::Float64) = vector_pow(x, y)
+@inline vector_math_pow(x::Float32, y::Float32) = Float32(vector_pow(Float64(x), Float64(y)))
+replace_on_target!(:vector_math, Base.:^, vector_math_pow)
 # (`atan` of one number and of two are one function, which has a method for each)
 @inline vector_math_atan(x::Float64) = vector_atan(x)
 @inline vector_math_atan(x::Float32) = narrow(vector_atan(Float64(x)))

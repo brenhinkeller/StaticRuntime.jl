@@ -36,9 +36,10 @@ base_dot() = (x = fill(0.1f0, 999); y = fill(0.3f0, 999); LinearAlgebra.dot(x, y
 base_mean() = (using_Statistics_mean(fill(0.1f0, 1000)))
 using_Statistics_mean(v) = sum(v) / length(v)
 @testset "Reductions that are vectorized (`@simd`, `sum`, `dot`)" begin
-    # (`reassoc = false`: with `optimize` it is on, and the optimizer adds up in as many lanes as the vectors of the processor are wide, which is not the order that Julia has)
+    # (`optimize = false` and `reassoc = false`: what is promised to be Julia's digits. With `optimize` the optimizer adds up in as many lanes as the vectors of the processor are wide, which is not
+    # the order that Julia has, and nothing is promised: it is for speed)
     for f in (simd_sum32, simd_sum64, base_sum32, base_sum64, base_dot, base_mean)
-        @test static_status(f; reassoc = false)[1] == :ok
+        @test static_status(f; optimize = false, reassoc = false)[1] == :ok
     end
 end
 
@@ -46,11 +47,14 @@ end
 # more than the width, overflow, and how floats are written. (Each is compared with Julia: what it writes, and its result.)
 fastmath_sum(x) = (s = 0.0; (@fastmath for v in x; s += v * v; end); s)
 simd_sin_sum(n) = (s = 0.0f0; (@simd for i in 1:n; s += sin(Float32(i)); end); s)
+# (`foldl` adds in the order of the loop: the optimizer of LLVM after the link may add up the `sum` of a vector in another order than Julia's, as wide as the vectors of the processor,
+# and the sum of `Float16`, which stops growing, is as the order is. So it is without `optimize`, which does not promise Julia's digits.)
+@testset "Sums in the order of Julia's" begin
+    check_cases(["sum of Float32 and Float16" => () -> (println(sum(fill(opaque(0.1f0), 1000)), " ", foldl(+, fill(opaque(Float16(0.1)), 1000)), " ", cumsum(fill(opaque(0.1f0), 100))[end]); 0)]; optimize = false)
+end
+
 @testset "Numeric edge cases" begin
     check_cases([
-        # (`foldl` adds in the order of the loop: the optimizer of LLVM after the link may add up the `sum` of a vector in another order than Julia's, as wide as the vectors of the processor,
-        # and the sum of `Float16`, which stops growing, is as the order is)
-        "sum of Float32 and Float16"   => () -> (println(sum(fill(opaque(0.1f0), 1000)), " ", foldl(+, fill(opaque(Float16(0.1)), 1000)), " ", cumsum(fill(opaque(0.1f0), 100))[end]); 0),
         # (conversions to and from `Float16` made when the program runs: from `Float32` and back, the bits of the result, and the edges of the range. A host whose C library has the conversions that the code generator
         # calls with another convention gives other numbers: it was only the cross-compilation matrix, and a Windows host, that found one)
         "Float16 conversions"          => () -> (n = opaque(5); h = [Float16(Float32(i) * 0.1f0 + 1f-6 * i^3) for i in 0:n*400]; println(sum(Float32, h), " ", reinterpret(UInt16, h[end]), " ", [reinterpret(UInt16, Float16(x)) for x in (1f-8, 6f-8, 6.1f-5, 65504f0, 65520f0, Inf32, -0f0, 3.1415927f0)], " ", Float32(Float16(opaque(65519f0)))); 0),

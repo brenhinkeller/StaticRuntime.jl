@@ -152,7 +152,7 @@ function rename_julia_setjmp!(mod::LLVM.Module)
     return mod
 end
 
-function link_runtime_resolving!(mod::LLVM.Module; system::System = host_system(), arch::Symbol = Sys.ARCH, nthreads::Int = 0, strict::Bool = true, stub_errors::Bool = true, allow = (), gc = Sys.isapple() || Sys.islinux() ? :auto : false, libraries::Symbol = :system, bounded::Bool = false, optimize::Union{Bool, Symbol} = false, align_loops::Int = 0, cfunctions::AbstractVector{CFunctionRoot} = CFunctionRoot[], libraries_used::Base.RefValue{LibraryPlan} = Ref(LibraryPlan()), strip::Bool = false, known_objects::AbstractVector = Any[], random_numbers::Bool = false)
+function link_runtime_resolving!(mod::LLVM.Module; system::System = host_system(), arch::Symbol = Sys.ARCH, nthreads::Int = 0, strict::Bool = true, stub_errors::Bool = true, allow = (), gc = Sys.isapple() || Sys.islinux() ? :auto : false, libraries::Symbol = :system, bounded::Bool = false, machine = nothing, optimize::Union{Bool, Symbol} = false, align_loops::Int = 0, cfunctions::AbstractVector{CFunctionRoot} = CFunctionRoot[], libraries_used::Base.RefValue{LibraryPlan} = Ref(LibraryPlan()), strip::Bool = false, known_objects::AbstractVector = Any[], random_numbers::Bool = false)
     # (`libraries = :error`: what the program calls of libraries is said now, before the lookups are resolved, with where in the Julia code it is)
     if libraries === :error
         calls = library_calls(mod)
@@ -229,7 +229,7 @@ function link_runtime_resolving!(mod::LLVM.Module; system::System = host_system(
     nthreads >= 2 && (linked |= link_thread_sync!(mod, system, arch)) # (again: the heap, which was linked now, waits and wakes with them) # (the shim, and the code, call `static_alloc`)
     haskey(LLVM.functions(mod), "gpu_gc_pool_alloc") && inline_allocation!(mod, gc)
     linked && run!(GlobalDCEPass(), mod)
-    inline_internal_functions!(mod; optimize, align_loops)
+    inline_internal_functions!(mod; optimize, align_loops, machine)
     hide_shared_definitions!(mod)
     return mod
 end
@@ -368,7 +368,20 @@ function is_align_property(p)
     return !isempty(ops) && ops[1] isa LLVM.MDString && convert(String, ops[1]) == "llvm.loop.align"
 end
 
-function inline_internal_functions!(mod::LLVM.Module; optimize::Union{Bool, Symbol} = false, align_loops::Int = 0)
+# The machine that the optimizer is told of (`machine` is that of the target: its triple, CPU and features), so that its vectorizers know the vector registers and what the instructions cost: without it
+# a pass of the optimizer vectorizes nothing, and a loop that is made vectorizable by the inlining (a call of a small function that was not inlined before, `sec(x)`) stays scalar. Nothing for a target that
+# Julia's LLVM has no code generator for (there it is as it was).
+function with_optimizer_machine(f, machine)
+    (machine === nothing || !StaticCompiler.julia_llvm_has(machine.triple)) && return f(nothing)
+    tm = LLVM.TargetMachine(LLVM.Target(; triple = machine.triple), machine.triple; cpu = machine.cpu, features = machine.features)
+    try
+        return f(tm)
+    finally
+        LLVM.dispose(tm)
+    end
+end
+
+function inline_internal_functions!(mod::LLVM.Module; optimize::Union{Bool, Symbol} = false, align_loops::Int = 0, machine = nothing)
     # Only the functions that are internal: the others (`static_alloc` of the heap, the loader of BLAS, ...) are the
     # runtime, which is called and was not inlined before; inlining `static_alloc` into every allocation of a program,
     # with its slow paths, made programs crash (the one that calls BLAS, on the machines of CI).
@@ -401,7 +414,10 @@ function inline_internal_functions!(mod::LLVM.Module; optimize::Union{Bool, Symb
         LLVM.clopts("-slp-threshold=1000000")
         LLVM.clopts("-unroll-threshold=300")
         try
-            run!(optimize === :O3 ? "default<O3>" : "default<O2>", mod)
+            with_optimizer_machine(machine) do tm
+                pipeline = optimize === :O3 ? "default<O3>" : "default<O2>"
+                tm === nothing ? run!(pipeline, mod) : run!(pipeline, mod, tm)
+            end
         finally
             LLVM.clopts("-slp-threshold=0")
             LLVM.clopts("-unroll-threshold=150")
