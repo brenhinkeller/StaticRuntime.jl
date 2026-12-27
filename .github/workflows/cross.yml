@@ -20,6 +20,8 @@ on:
   pull_request:
     branches:
       - main
+    paths-ignore:
+      - 'bench/**'
   workflow_dispatch:
 concurrency:
   # (a push replaces the run that the one before it started, on a branch that is not shared)

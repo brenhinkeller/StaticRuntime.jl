@@ -111,21 +111,21 @@ function default_gc()
 end
 
 # Whether the program is optimized once more after it is linked (`optimize = true`: the pipeline `O2` of the optimizer, on the whole program, see `inline_internal_functions!`, and for WebAssembly
-# `wasm-opt` on the module); `optimize = :llvm` or `:wasm` is only one of the two. Not by default. The environment variable `STATIC_RUNTIME_OPTIMIZE` (`true`, `false`, `llvm` or `wasm`)
-# sets the default, for running all of the tests with it.
+# `wasm-opt` on the module); `optimize = :O2` is the same as `true`, and `:O3` is the pipeline `O3` of the optimizer in its place (and `wasm-opt` as well). `optimize = :llvm` or `:wasm` is only one of
+# the two (`:llvm` is `O2`). Not by default. The environment variable `STATIC_RUNTIME_OPTIMIZE` (`true`, `false`, `llvm`, `wasm`, `O2` or `O3`) sets the default, for running all of the tests with it.
 function default_optimize()
     setting = lowercase(get(ENV, "STATIC_RUNTIME_OPTIMIZE", "false"))
-    return setting in ("true", "1", "yes") ? true : setting in ("llvm", "wasm") ? Symbol(setting) : false
+    return setting in ("true", "1", "yes") ? true : setting in ("llvm", "wasm") ? Symbol(setting) : setting in ("o2", "o3") ? Symbol(uppercase(setting)) : false
 end
 
-# What `optimize` asks for: the optimizer of LLVM after the link, and `wasm-opt` after that (for a target that has one)
+# What `optimize` asks for: the optimizer of LLVM after the link (`llvm`, and `level`, its pipeline: `:O2` or `:O3`), and `wasm-opt` after that (for a target that has one)
 function optimize_stages(optimize)
-    optimize isa Bool || optimize in (:llvm, :wasm) || throw(ArgumentError("`optimize` is `true`, `false`, `:llvm` (the optimizer of LLVM only) or `:wasm` (`wasm-opt` only), not `$(repr(optimize))`"))
-    return (llvm = optimize === true || optimize === :llvm, wasm = optimize === true || optimize === :wasm)
+    optimize isa Bool || optimize in (:llvm, :wasm, :O2, :O3) || throw(ArgumentError("`optimize` is `true`, `false`, `:O2` (as `true`), `:O3`, `:llvm` (the optimizer of LLVM only) or `:wasm` (`wasm-opt` only), not `$(repr(optimize))`"))
+    return (llvm = optimize === true || optimize in (:llvm, :O2, :O3), wasm = optimize === true || optimize in (:wasm, :O2, :O3), level = optimize === :O3 ? :O3 : :O2)
 end
 
 # Whether the multiplications and additions of the code of the author may be fused (`ffp_contract`): `true` or `false` as it is asked, and `:auto` (the default) is whether the program is optimized by
-# LLVM (`optimize = true` or `:llvm`) and the target has a scalar `fma`, which WebAssembly has not (it is a call of the software one there: a program that is asked to fuse is refused)
+# LLVM (`optimize = true`, `:O2`, `:O3` or `:llvm`) and the target has a scalar `fma`, which WebAssembly has not (it is a call of the software one there: a program that is asked to fuse is refused)
 function resolve_ffp_contract(ffp_contract, stages, target)
     ffp_contract isa Bool || ffp_contract === :auto || throw(ArgumentError("`ffp_contract` is `true`, `false` or `:auto`, not `$(repr(ffp_contract))`"))
     fused = system_of(target) isa WebAssembly ? false : ffp_contract === :auto ? stages.llvm : ffp_contract
@@ -133,8 +133,15 @@ function resolve_ffp_contract(ffp_contract, stages, target)
     return fused
 end
 
+# Whether the operations of the code of the author may be reordered (`reassoc`): `true` or `false` as it is asked, and `:auto` (the default) is whether the program is optimized by LLVM (`optimize = true`, `:O2`, `:O3` or `:llvm`),
+# and not for WebAssembly, where the code is not what is run and vectorized sums make a larger module
+function resolve_reassoc(reassoc, stages, target)
+    reassoc isa Bool || reassoc === :auto || throw(ArgumentError("`reassoc` is `true`, `false` or `:auto`, not `$(repr(reassoc))`"))
+    return reassoc === :auto ? stages.llvm && !(system_of(target) isa WebAssembly) : reassoc
+end
+
 # How many bytes the innermost loops are aligned to (`align_loops`; 0 for not at all): `true` is `LOOP_ALIGNMENT`, a number is that many (a power of two), and `:auto` (the default) is `true` when the optimizer of
-# LLVM runs after the link (`optimize = true` or `:llvm`), and `false` when it does not, and on WebAssembly, where the code is not what is run (the engine makes its own)
+# LLVM runs after the link (`optimize = true`, `:O2`, `:O3` or `:llvm`), and `false` when it does not, and on WebAssembly, where the code is not what is run (the engine makes its own)
 const LOOP_ALIGNMENT = 32
 function resolve_align_loops(align_loops, stages, target)
     align_loops isa Union{Bool, Integer} || align_loops === :auto || throw(ArgumentError("`align_loops` is `true`, `false`, `:auto` or a power of two (bytes), not `$(repr(align_loops))`"))
@@ -146,7 +153,7 @@ function resolve_align_loops(align_loops, stages, target)
     return Int(align_loops)
 end
 
-# Whether `rand()` is made of eight lanes (`wide_rng`, see overrides/wide_rng.jl): `:auto` (the default) is `true` when the optimizer of LLVM runs after the link (`optimize = true` or `:llvm`), and `false` when it does not, and on WebAssembly
+# Whether `rand()` is made of eight lanes (`wide_rng`, see overrides/wide_rng.jl): `:auto` (the default) is `true` when the optimizer of LLVM runs after the link (`optimize = true`, `:O2`, `:O3` or `:llvm`), and `false` when it does not, and on WebAssembly
 # (where the vectors are those of the engine, and a program that is run there has not the instructions)
 function resolve_wide_rng(wide_rng, stages, target)
     wide_rng isa Bool || wide_rng === :auto || throw(ArgumentError("`wide_rng` is `true`, `false` or `:auto`, not `$(repr(wide_rng))`"))
@@ -155,7 +162,7 @@ function resolve_wide_rng(wide_rng, stages, target)
     return wide_rng
 end
 
-# Whether `exp` is made of the polynomial that vectorizes (`vector_math`, see overrides/vector_math.jl): `:auto` (the default) is `true` when the optimizer of LLVM runs after the link (`optimize = true` or `:llvm`), and `false`
+# Whether `exp` is made of the polynomial that vectorizes (`vector_math`, see overrides/vector_math.jl): `:auto` (the default) is `true` when the optimizer of LLVM runs after the link (`optimize = true`, `:O2`, `:O3` or `:llvm`), and `false`
 # when it does not. (The results are within one unit in the last place of the true ones, and are not Julia's.)
 function resolve_vector_math(vector_math, stages)
     vector_math isa Bool || vector_math === :auto || throw(ArgumentError("`vector_math` is `true`, `false` or `:auto`, not `$(repr(vector_math))`"))
@@ -401,7 +408,7 @@ end
 # `make(entry_args, job, kw)` makes the code of the entry point: `job` is what StaticCompiler is asked with (`method_table`, `params`, `target` (a `Target`: see cross.jl), `llvm_postprocess`, `strip`, `small`), and `kw` the other keywords.
 function front_end(make, name::Symbol, @nospecialize(args...); program::Bool = false, foreign::Bool = false, bounded::Bool = false, product::Symbol = :executable,
                    method_table = method_table, params = nothing, strict::Bool = true, stub_errors::Bool = true, allow = (), gc = default_gc(), target = default_target(),
-                   libraries::Union{Symbol, Nothing} = nothing, small::Bool = false, optimize::Union{Bool, Symbol} = default_optimize(), merge_functions::Bool = true, ffp_contract::Union{Bool, Symbol} = :auto, reassoc::Bool = false, align_loops::Union{Bool, Integer, Symbol} = :auto, wide_rng::Union{Bool, Symbol} = :auto, fuse_sincos::Union{Bool, Symbol} = :auto, vector_math::Union{Bool, Symbol} = :auto, strip::Bool = true, llvm_postprocess = nothing, inspect_llvm = nothing,
+                   libraries::Union{Symbol, Nothing} = nothing, small::Bool = false, optimize::Union{Bool, Symbol} = default_optimize(), merge_functions::Bool = true, ffp_contract::Union{Bool, Symbol} = :auto, reassoc::Union{Bool, Symbol} = :auto, align_loops::Union{Bool, Integer, Symbol} = :auto, wide_rng::Union{Bool, Symbol} = :auto, fuse_sincos::Union{Bool, Symbol} = :auto, vector_math::Union{Bool, Symbol} = :auto, strip::Bool = true, llvm_postprocess = nothing, inspect_llvm = nothing,
                    split_limit::Int = DEFAULT_SPLIT_LIMIT, dispatch_limit::Int = DEFAULT_DISPATCH_LIMIT, slot_limit::Int = DEFAULT_SLOT_LIMIT, regexes = (), cpu::Union{Symbol, AbstractString} = :auto, nthreads::Union{Nothing, Integer} = nothing, kwargs...)
     # (before the target is looked at: what the toolchain is says which C library a program for Windows has)
     get(kwargs, :llvm_to_clang, false) === true && target isa Target && (target = ir_target(target))
@@ -410,19 +417,20 @@ function front_end(make, name::Symbol, @nospecialize(args...); program::Bool = f
     # With a postprocess of the caller's, the code is given to it as `strip` says.
     stages = optimize_stages(optimize)
     ffp_contract = resolve_ffp_contract(ffp_contract, stages, made_for)
+    reassoc = resolve_reassoc(reassoc, stages, made_for)
     align_loops = resolve_align_loops(align_loops, stages, made_for)
     wide_rng = resolve_wide_rng(wide_rng, stages, made_for)
     fuse_sincos = resolve_fuse_sincos(fuse_sincos)
     vector_math = resolve_vector_math(vector_math, stages)
     ours = llvm_postprocess === nothing
-    postprocess = ours ? link_step(; bounded, strict, stub_errors, allow, gc, libraries, optimize = stages.llvm, merge_functions, ffp_contract, reassoc, align_loops,
+    postprocess = ours ? link_step(; bounded, strict, stub_errors, allow, gc, libraries, optimize = stages.llvm ? stages.level : false, merge_functions, ffp_contract, reassoc, align_loops,
                                    strip, replace_libs, inspect_llvm, nthreads) : llvm_postprocess
     kw = NamedTuple(kwargs)
     # (the closures below take the arguments from `entry`: a closure has the types of what it captures, so that one that captured the function of the program would be compiled again
     # for each program, and `Ref{Any}` is the same type for all of them)
     entry = Ref{Any}(args)
     regex_keys = regex_keys_of(regexes) # (the patterns that the program makes when it runs: of this compilation, and of no other)
-    result, c = compile_passes(; target = made_for, strict, replace_libs, split_limit, dispatch_limit, slot_limit, regexes = regex_keys, nthreads, wide_rng, fuse_sincos, vector_math) do c
+    result, c = compile_passes(; target = made_for, strict, replace_libs, split_limit, dispatch_limit, slot_limit, regexes = regex_keys, nthreads, wide_rng, fuse_sincos, vector_math, reassoc) do c
         job_params = params === nothing ? OverridesParams(c) : params
         entry_args = rooted_arguments(c, entry[])
         # (in the latest world once more: `rooted_arguments` defines the functions that the `@cfunction`s of the program call, which are what the code of this pass is made of)
@@ -503,14 +511,14 @@ The argument `types` may be specified as a tuple of types, or as the equivalent 
 * `gc` says whether the program has a garbage collector: `:auto` (the default, where the collector is available) has one only if the program needs it, `true` always, `false` never, and a number (`gc = 100`) is `true` that also collects every that many allocations, for finding bugs in the collector (see [Memory and the garbage collector](@ref)).
 * `nthreads` says how the tasks of the program run: `0` (the default; the environment variable `STATIC_RUNTIME_NTHREADS` is for running all the tests with another) each task runs to its end, on the stack of the one that waits, with no stacks and the smallest programs; `1`, each task has a stack of its own and the scheduler is that of Julia on one thread (AArch64 and x86-64 programs, but AArch64 not for Windows). `2` or more is experimental: that many OS threads (macOS, Linux and Windows, not cosmopolitan; for programs, not libraries), with the collector stopping them, each with a scheduler of its own: `Threads.@spawn`, `Threads.@threads`, locks and channels run on them (see [Tasks](@ref)).
 * `cpu` is the CPU that the program is made for: `:auto` (the default) is the host's own for a program for the host, and the generic one of the architecture for any other target and for `output = :object` and `:llvmir`; `:native` is the host's CPU for those too, `:generic` the generic CPU, and a name (`"skylake"`) that CPU (see [The CPU that a program is made for](@ref)). It is not for a target that was made already (`cross_target(triple; cpu = ...)`).
-* `optimize = true` optimizes the program once more after it is linked, which can make recursion and allocation faster, and for WebAssembly has `wasm-opt` of [Binaryen](https://github.com/WebAssembly/binaryen) optimize the module too (see [WebAssembly](@ref)). `optimize = :llvm` is the first only, and `optimize = :wasm` the second only (it does not change the order of the sums of a reduction, as the first can). And `small = true` makes a smaller file, by leaving out what the program does not look at (see [Binary size](@ref)).
+* `optimize = true` optimizes the program once more after it is linked, which can make recursion and allocation faster, and for WebAssembly has `wasm-opt` of [Binaryen](https://github.com/WebAssembly/binaryen) optimize the module too (see [WebAssembly](@ref)). `optimize = :O2` is the same as `true`, and `optimize = :O3` runs the pipeline `O3` of LLVM in place of `O2`: `true` already has the one thing of it that was found to matter (loops of a few iterations, such as those over the five bodies of an n-body program, are unrolled completely, which makes that program twice as fast), and the rest of `O3` made no program faster in the benchmarks and `fib` 15% slower. `optimize = :llvm` is the first only (with `O2`), and `optimize = :wasm` the second only (it does not change the order of the sums of a reduction, as the first can). And `small = true` makes a smaller file, by leaving out what the program does not look at (see [Binary size](@ref)).
 * `merge_functions` (`true` by default; `false` leaves them) merges the functions that are the same code before the runtime is linked (LLVM's `MergeFunctions`): the specializations of one method for types that are laid out alike (`print` of each kind of number) become one. A program that prints and shows many types is up to a fifth smaller; one that does not is as it was.
 * `ffp_contract` (`:auto` by default) lets the multiplications and additions of your code be fused: `a * b + c` is one `fma` instruction where the CPU has it (all of AArch64, and x86-64 with `cpu = :native` on a CPU that has `fma`), which is faster for loops of arithmetic (the same as C compiled by `clang`, which does this by default: 1.2 to 1.3 times for an ensemble of ODEs and a molecular dynamics) and rounds once instead of twice, so the result is not the last digit that Julia gives. `:auto` is `true` with `optimize = true` (or `:llvm`) and `false` without, and always `false` for WebAssembly (which has no scalar `fma`: `true` is an error there); `true` and `false` are as they say. It is what `muladd` and `@fastmath` do for the code that they are in, for all of the code that is yours: not `Base`, the standard libraries, or the code of this package (functions such as `x^y` are exact only if each operation is rounded). Where the sum of a loop is a chain that is made in the order of the program and the product is not in it (`s += a[i] * b[j]`), it is not fused: the `fma` takes longer than the addition, and makes the loop slower.
 * `fuse_sincos` (`:auto` by default, which is on) makes the sine and the cosine of the same number (`sin(x)` and `cos(x)`, or `sinpi(x)` and `cospi(x)`), where one is always followed by the other (in one block of the code, or in blocks that are always run together), one call of `sincos` (or `sincospi`), which does the reduction of the argument once: a loop of `sin(x) * cos(x)` is about 1.4 times as fast. The results are the same as those of the separate calls, bit for bit; only the message of the error for an infinite `x` has the name of `sincos`. `false` leaves the calls as they are.
 * `wide_rng` (`:auto` by default) makes `rand()` of eight xoshiro256++ generators side by side (eight numbers for one step of vector instructions: a loop of random numbers is about 30% faster): `:auto` is on with `optimize` (`true` or `:llvm`) and off without, and off for WebAssembly. The numbers are not Julia's, for the same seed, but they are reproducible: the same for a seed, in each task, whatever the threads do. A task that stops, `getstate` (`rand!` of an array, `copy` and `seed!` ask for it) and a task that is made put the state of the lanes in the four words of the task, and the lanes are made again from them.
 * `vector_math` (`:auto` by default) makes `exp`, `exp2`, `log`, `log2`, `log10`, `sin`, `cos`, `sincos`, `tan`, `sinpi`, `cospi`, `sincospi`, `sinh`, `cosh`, `tanh`, `atan` (of one number and of two), `asin`, `acos`, `asinh`, `acosh`, `atanh`, `sind`, `cosd`, `tand`, `log1p`, `expm1` and `sqrt` of `Float64` (and the same of `Float32`, by rounding those) of polynomials of the argument and no table, which the vectorizer of LLVM can use: a loop over an array of random numbers takes about 1.4 times less time for `exp` (1.9 for WebAssembly), 2 times less for `log`, 3 times less for `sin`, `cos` and `tan`, 5 times for `sinh` and `cosh`, 3 times for `sqrt`, 2 to 4 times for `tanh`, the inverse trigonometric and hyperbolic functions, 4 for `sind`, `cosd` and `tand` of large angles, and 4 to 5 for `log1p` and `expm1`. With SpecialFunctions.jl loaded, `erfc` of a `Float64` or `Float32` is made so as well (with `libraries = :replace` too, which does without the math library that it calls) (2 times less for a loop on a CPU and 20 times less on WebAssembly, which is what the cumulative distribution of a normal distribution is made of), within 6 units in the last place. The other results are within 0.65 to 1.8 units in the last place of the true ones (Julia's are within 0.5 to 0.8: `src/overrides/vector_math.jl` has each), so a digit can differ from Julia's. Two things are not as Julia has them, as a branch that throws keeps a loop from being vectorized: `log`, `log2`, `log10` and `sqrt` of a negative number are `NaN` and not a `DomainError`, and `sin`, `cos`, `sincos` and `tan` of an infinity, or of a number of more than 1e8 (`sinpi`, `cospi`, `sincospi`, `sind`, `cosd` and `tand`: 1e15), are `NaN`, and so are `asin`, `acos`, `acosh`, `atanh` and `log1p` outside of their domains. `:auto` is on with `optimize` (`true` or `:llvm`) and off without.
 * `align_loops` (`:auto` by default) starts the innermost loops at a multiple of 32 bytes (`true`, or a power of two of bytes), by the metadata `llvm.loop.align`: the same loop can be a few percent faster or slower for where it is in memory. `:auto` is on with `optimize` (`true` or `:llvm`) and off without, and always off for WebAssembly. The padding is at most that many bytes for a loop.
-* `reassoc` (`false` by default) lets the additions, subtractions, multiplications and divisions of your code be reordered, as `@fastmath` does but without `nnan` and `ninf` (numbers that are not finite are as they are): the sum of a loop is vectorized or made in several sums that are done together, a division by a constant is a multiplication by its reciprocal, and the sign of a zero is not kept. The result is not always the last digit that Julia gives (the sum of a loop is in another order). It is for the code that is yours only, as `ffp_contract` is, and it is more useful with `optimize = true`.
+* `reassoc` (`:auto` by default, which is on when the optimizer of LLVM runs: `optimize = true`, `:O2`, `:O3` or `:llvm`, except for WebAssembly) lets the additions, subtractions, multiplications and divisions of your code be reordered, as `@fastmath` does but without `nnan` and `ninf` (numbers that are not finite are as they are): the sum of a loop is vectorized or made in several sums that are done together, a division by a constant is a multiplication by its reciprocal, and the sign of a zero is not kept. The result is not always the last digit that Julia gives (the sum of a loop is in another order). It is for the code that is yours only, as `ffp_contract` is, and it is marked before the first optimization of LLVM, which vectorizes, so the sums of loops are vectorized with no other option (`nbody` 40% and `cg` 25% faster).
 * `method_table` is the table of overrides that is compiled with ([`StaticRuntime.method_table`](@ref) by default, see [`@override`](@ref)).
 """
 compile_executable(f::Function; kwargs...) = compile_executable(f, NoArguments; kwargs...)

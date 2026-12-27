@@ -36,8 +36,9 @@ base_dot() = (x = fill(0.1f0, 999); y = fill(0.3f0, 999); LinearAlgebra.dot(x, y
 base_mean() = (using_Statistics_mean(fill(0.1f0, 1000)))
 using_Statistics_mean(v) = sum(v) / length(v)
 @testset "Reductions that are vectorized (`@simd`, `sum`, `dot`)" begin
+    # (`reassoc = false`: with `optimize` it is on, and the optimizer adds up in as many lanes as the vectors of the processor are wide, which is not the order that Julia has)
     for f in (simd_sum32, simd_sum64, base_sum32, base_sum64, base_dot, base_mean)
-        @test static_status(f)[1] == :ok
+        @test static_status(f; reassoc = false)[1] == :ok
     end
 end
 

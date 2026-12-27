@@ -152,7 +152,7 @@ function rename_julia_setjmp!(mod::LLVM.Module)
     return mod
 end
 
-function link_runtime_resolving!(mod::LLVM.Module; system::System = host_system(), arch::Symbol = Sys.ARCH, nthreads::Int = 0, strict::Bool = true, stub_errors::Bool = true, allow = (), gc = Sys.isapple() || Sys.islinux() ? :auto : false, libraries::Symbol = :system, bounded::Bool = false, optimize::Bool = false, align_loops::Int = 0, cfunctions::AbstractVector{CFunctionRoot} = CFunctionRoot[], libraries_used::Base.RefValue{LibraryPlan} = Ref(LibraryPlan()), strip::Bool = false, known_objects::AbstractVector = Any[], random_numbers::Bool = false)
+function link_runtime_resolving!(mod::LLVM.Module; system::System = host_system(), arch::Symbol = Sys.ARCH, nthreads::Int = 0, strict::Bool = true, stub_errors::Bool = true, allow = (), gc = Sys.isapple() || Sys.islinux() ? :auto : false, libraries::Symbol = :system, bounded::Bool = false, optimize::Union{Bool, Symbol} = false, align_loops::Int = 0, cfunctions::AbstractVector{CFunctionRoot} = CFunctionRoot[], libraries_used::Base.RefValue{LibraryPlan} = Ref(LibraryPlan()), strip::Bool = false, known_objects::AbstractVector = Any[], random_numbers::Bool = false)
     # (`libraries = :error`: what the program calls of libraries is said now, before the lookups are resolved, with where in the Julia code it is)
     if libraries === :error
         calls = library_calls(mod)
@@ -368,7 +368,7 @@ function is_align_property(p)
     return !isempty(ops) && ops[1] isa LLVM.MDString && convert(String, ops[1]) == "llvm.loop.align"
 end
 
-function inline_internal_functions!(mod::LLVM.Module; optimize::Bool = false, align_loops::Int = 0)
+function inline_internal_functions!(mod::LLVM.Module; optimize::Union{Bool, Symbol} = false, align_loops::Int = 0)
     # Only the functions that are internal: the others (`static_alloc` of the heap, the loader of BLAS, ...) are the
     # runtime, which is called and was not inlined before; inlining `static_alloc` into every allocation of a program,
     # with its slow paths, made programs crash (the one that calls BLAS, on the machines of CI).
@@ -390,17 +390,21 @@ function inline_internal_functions!(mod::LLVM.Module; optimize::Bool = false, al
     end
     run!(GlobalDCEPass(), mod)
     optimize_cold_for_size!(mod)
-    if optimize
+    if optimize !== false
         drop_type_based_aliasing!(mod)
         # (Without the SLP vectorizer, which the pipeline of the first stage has run already on what it sees as worth it: after the inlining it finds sums of loads that are not, and makes them a
         # gather and a reduction of a vector, which is slower than a few loads and additions when what follows is a branch that cannot be predicted: `ising` was a third slower. It is the cost threshold
         # of the vectorizer that is set, as the option of the pass builder for it is not taken into account by `default<O2>`. That is a setting of LLVM as a whole, and it is put back to LLVM's own (0) when this is done: compilations are made one
         # at a time (`COMPILATION_LOCK`), so no other pass runs while it is set)
+        # (And the loops are unrolled completely up to the cost of `O3`, 300 and not 150, which is the one thing of `O3` that makes the n-body program twice as fast as with `O2`: the loops over the five bodies are
+        # unrolled, and what they read and write is in registers. The rest of `O3` makes `fib` 15% slower, so it is the `O2` pipeline that is run, with this: the threshold is LLVM's, put back to its own after, as above)
         LLVM.clopts("-slp-threshold=1000000")
+        LLVM.clopts("-unroll-threshold=300")
         try
-            run!("default<O2>", mod)
+            run!(optimize === :O3 ? "default<O3>" : "default<O2>", mod)
         finally
             LLVM.clopts("-slp-threshold=0")
+            LLVM.clopts("-unroll-threshold=150")
         end
         run!(GlobalDCEPass(), mod)
         restore_global_offsets!(mod)

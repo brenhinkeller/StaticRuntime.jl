@@ -51,10 +51,11 @@ struct Settings
     wide_rng::Bool                  # `wide_rng` of `compile_executable`: `rand()` is made of eight lanes (overrides/wide_rng.jl)
     fuse_sincos::Bool               # `fuse_sincos` of `compile_executable`: a sine and a cosine of one number are made by one call (inference/sincos.jl)
     vector_math::Bool               # `vector_math` of `compile_executable`: `exp` is made of the polynomial that vectorizes (overrides/vector_math.jl)
+    reassoc::Bool                   # `reassoc` of `compile_executable`: the operations of the author's code may be reordered (marked before the first optimization: see `optimize!` in llvm.jl)
 end
 
 function Settings(; strict::Bool = true, replace_libs::Bool = false, split_limit::Int = DEFAULT_SPLIT_LIMIT, dispatch_limit::Int = DEFAULT_DISPATCH_LIMIT, slot_limit::Int = DEFAULT_SLOT_LIMIT,
-                  regexes::Vector{Tuple{String, UInt32}} = Tuple{String, UInt32}[], nthreads::Int = 0, wide_rng::Bool = false, fuse_sincos::Bool = false, vector_math::Bool = false)
+                  regexes::Vector{Tuple{String, UInt32}} = Tuple{String, UInt32}[], nthreads::Int = 0, wide_rng::Bool = false, fuse_sincos::Bool = false, vector_math::Bool = false, reassoc::Bool = false)
     mode = get(ENV, "STATIC_RUNTIME_SLOTS", "on")
     check = get(ENV, "STATIC_RUNTIME_CHECK_TYPES", "")
     return Settings(strict,
@@ -69,7 +70,7 @@ function Settings(; strict::Bool = true, replace_libs::Bool = false, split_limit
                     split_limit, dispatch_limit, slot_limit,
                     get(ENV, "STATIC_RUNTIME_OBJECTS", "1") != "0",
                     get(ENV, "STATIC_RUNTIME_REUSE", "1") != "0",
-                    replace_libs, regexes, nthreads, wide_rng, fuse_sincos, vector_math)
+                    replace_libs, regexes, nthreads, wide_rng, fuse_sincos, vector_math, reassoc)
 end
 
 # (`hash` of a struct that has a `Vector` is not that of what is in it)

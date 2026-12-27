@@ -182,6 +182,9 @@ function GPUCompiler.optimize!(job::GPUCompiler.CompilerJob{<:StaticCompiler.Sta
     is_ours(job) || return invoke(GPUCompiler.optimize!, Tuple{GPUCompiler.CompilerJob, LLVM.Module, GPUCompiler.Relocations},
                                   job, mod, relocs; opt_level)
     started = time()
+    # (`reassoc = true`: the flags are on the instructions before the vectorizer sees them, as a sum that has been vectorized in order is not reordered afterwards. The link step marks the code that it adds)
+    c = CURRENT_COMPILATION[]
+    c !== nothing && c.settings.reassoc && Runtime.allow_reassociation!(mod)
     GPUCompiler.with_llvm_machine(job.config.target) do tm
         tti = GPUCompiler.llvm_targetinfo(job.config.target)
         @dispose pb = PassBuilder() begin

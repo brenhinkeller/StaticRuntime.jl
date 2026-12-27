@@ -363,6 +363,15 @@ end
     @test resolve(true, false) == 32 && resolve(false, true) == 0 && resolve(16, false) == 16
     @test_throws ArgumentError resolve(24)
     @test_throws ArgumentError resolve(:sometimes)
+    # (`:O2` is `true`, and `:O3` is the same stages with the other pipeline of the optimizer)
+    @test stages(:O2) == stages(true) && stages(:O3) == (llvm = true, wasm = true, level = :O3) && stages(true).level === :O2 && stages(:llvm).level === :O2 && stages(false) == (llvm = false, wasm = false, level = :O2)
+    @test resolve(:auto, :O3) == 32 && resolve(:auto, :O2) == 32
+    @test_throws ArgumentError stages(:O1)
+    # (`reassoc` is on with the optimizer of LLVM, as `ffp_contract` is)
+    reassoc(r, optimize = true, for_target = target) = StaticRuntime.resolve_reassoc(r, stages(optimize), for_target)
+    @test reassoc(:auto, true) && reassoc(:auto, :llvm) && !reassoc(:auto, false) && !reassoc(:auto, :wasm) && !reassoc(:auto, true, wasm)
+    @test reassoc(true, false) && !reassoc(false, true)
+    @test_throws ArgumentError reassoc(:sometimes)
 end
 
 # The address of a part of a global that the optimizer writes as `inttoptr (add (ptrtoint (getelementptr (i8, @g, 16)), 24))` is a `getelementptr` again (`restore_global_offsets!`): StaticCompiler warns of raw pointers in the code for the first

@@ -125,10 +125,12 @@ end
         return read(compile_executable(main, (Int, Ptr{Ptr{UInt8}}), mktempdir(), "p"; target = host, output = :llvmir, kwargs...), String)
     end
     marked(text) = count(r"f(add|mul|sub|div) reassoc", text)
-    @test marked(ir(reassoc_main)) == 0
+    @test marked(ir(reassoc_main; reassoc = false)) == 0
     @test marked(ir(reassoc_main; reassoc = true)) > 0
     # (the flag is there after the optimizer too: the sum of the loop is made of instructions that have it)
     @test occursin("fadd reassoc", ir(reassoc_main; reassoc = true, optimize = true))
+    # (and it is there before the first optimization: the vectorizer, which runs in it, makes the sum in lanes that are added together, and not in the order of the loop)
+    @test occursin(r"fadd reassoc[a-z ]* <\d+ x double>", ir(reassoc_main; reassoc = true))
     # (the result is the sum, up to the order that it is made in)
     main = StaticRuntime.make_main(reassoc_main)
     exe = compile_executable(main, (Int, Ptr{Ptr{UInt8}}), mktempdir(), "p"; reassoc = true, optimize = true)
