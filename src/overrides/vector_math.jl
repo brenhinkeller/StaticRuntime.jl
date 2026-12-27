@@ -1,10 +1,11 @@
-# `vector_math` (on by default with `optimize`): `exp`, `exp2`, `log`, `log2`, `log10`, `sin`, `cos`, `sincos`, `tan`, `sinpi`, `cospi`, `sincospi`, `sinh`, `cosh` and `sqrt` of a `Float64` (and the same of a `Float32`,
+# `vector_math` (on by default with `optimize`): `exp`, `exp2`, `log`, `log2`, `log10`, `sin`, `cos`, `sincos`, `tan`, `sinpi`, `cospi`, `sincospi`, `sinh`, `cosh`, `tanh`, `atan` (of one number and of two), `asin`, `acos`, `asinh`, `acosh`, `atanh`, `sind`, `cosd`, `tand` and `sqrt` of a `Float64` (and the same of a `Float32`,
 # which are made by those and rounded) are made of polynomials of the argument, with no table and no branch, so that the vectorizer of LLVM can make a loop of them work on two or four numbers at a time (Julia's look
 # up tables, branch on the quadrant, and are not inlined, so that a loop of them is not done a vector at a time). The time of a loop over an array of random numbers, for a number, in ns, native and WebAssembly:
 # `exp` 1.9 for 2.8 (3.6 for 6.7), `log` 2.0 for 4.1 (3.4 for 8.4), `sin` 3.7 for 12.7 (5.8 for 18), `tan` 5.3 for 15, `sinh` 2.9 for 15, `sqrt` 0.31 for 0.93; and the code of `exp` is a sixth of the size (about 2 KB of
 # the tables and the code of Julia's `exp` less in a program that uses it). `exp2` is as fast as Julia's on a CPU (and 1.6 times as fast on WebAssembly), and `exp10`, which has no gain, is not made. The results are
 # not always those of Julia, so they are only made where the program is optimized, as `wide_rng`: the error, in units in the last place of the true value, is at most 0.65 for `exp`, 0.8 for `log`, `sin`, `cos`, `sinpi`
-# and `cospi` (Julia's are 0.5 to 0.8), 1.3 for `log2`, 1.5 for `log10` and `sinh`, 1.1 for `cosh`, and 1.8 for `tan`.
+# and `cospi` (Julia's are 0.5 to 0.8), 1.3 for `log2`, 1.5 for `log10` and `sinh`, 1.1 for `cosh`, and 1.8 for `tan`; 0.9 for `atan`, `asin`, `acos`, `sind` and `cosd`, 1.5 for `atan` of two numbers and `tanh`, 1.6 for `asinh`, 1.7 for `atanh`, 2.1 for `acosh` and 2.4 for `tand`.
+# (`asin`, `acos`, `acosh` and `atanh` of a number outside of their domain are `NaN`, and `sind`, `cosd` and `tand` of a number of more than 1e15 as well.) `log1p` and `expm1` are not made as functions of their own, as their methods are the functions of Julia that there is nothing else to call for without `vector_math`; the inverse hyperbolic functions have the `log1p` that they need inside them.
 #
 # What is different from Julia's, because a branch that throws keeps a loop from being vectorized: `log`, `log2`, `log10` and `sqrt` of a negative number are `NaN` (they are a `DomainError` in Julia), and so are
 # `sin`, `cos`, `sincos` and `tan` of an infinity and of a number of more than 1e8 (which is the most that the reduction of the argument is exact for), and `sinpi`, `cospi` and `sincospi` of an infinity and of a number
@@ -123,9 +124,18 @@ end
 # zero, infinity, a negative number and NaN, which `m` and `k` do not say: the logarithm of a negative number is NaN here, as is that of NaN
 @inline log_limits(x::Float64, result::Float64) = ifelse(x >= 0.0, ifelse(x == Inf, Inf, ifelse(x == 0.0, -Inf, result)), NaN)
 
-@inline function vector_log(x::Float64)
+# `log(x) + c` for a small `c` (which is added where the rounding of the sum cannot lose it: `-0.0` is no change)
+@inline function log_plus(x::Float64, c::Float64)
     kf, f, s, hfsq, R = log_reduce(x)
-    return log_limits(x, kf * LN2_HIGH - ((hfsq - (s * (hfsq + R) + kf * LN2_LOW)) - f))
+    return log_limits(x, kf * LN2_HIGH - ((hfsq - (s * (hfsq + R) + kf * LN2_LOW + c)) - f))
+end
+
+@inline vector_log(x::Float64) = log_plus(x, -0.0)
+
+# `1 + u` as a number and what its rounding left out (relative to it), for the `log1p` of what the inverse hyperbolic functions are made of
+@inline function log1p_parts(u::Float64)
+    z = 1.0 + u
+    return z, ifelse(z == Inf, 0.0, (u - (z - 1.0)) / z)
 end
 
 @inline function vector_log2(x::Float64)
@@ -228,6 +238,147 @@ end
 @inline vector_sinpi(x::Float64) = first(vector_sincospi(x))
 @inline vector_cospi(x::Float64) = last(vector_sincospi(x))
 
+## atan, atan2, asin, acos
+
+# `atan(a)` for `a >= 0` (and NaN) as FreeBSD's `s_atan.c` has it, with the range that `a` is in chosen by selects: the argument is `t = (a - c) / (1 + a * c)`
+# for the nearest of 0, 1/2, 1, 3/2 and (for the largest) `-1/a`, and `atan(c)` is added to `atan(t)` as two numbers
+@inline function atan_positive(a::Float64)
+    k1 = a >= 0.4375
+    k2 = a >= 0.6875
+    k3 = a >= 1.1875
+    k4 = a >= 2.4375
+    numerator = ifelse(k4, -1.0, ifelse(k3, a - 1.5, ifelse(k2, a - 1.0, ifelse(k1, muladd(2.0, a, -1.0), a))))
+    denominator = ifelse(k4, a, ifelse(k3, muladd(1.5, a, 1.0), ifelse(k2, a + 1.0, ifelse(k1, a + 2.0, 1.0))))
+    high = ifelse(k4, 1.57079632679489655800, ifelse(k3, 9.82793723247329054082e-01, ifelse(k2, 7.85398163397448278999e-01, ifelse(k1, 4.63647609000806093515e-01, 0.0))))
+    low = ifelse(k4, 6.12323399573676603587e-17, ifelse(k3, 1.39033110312309984516e-17, ifelse(k2, 3.06161699786838301793e-17, ifelse(k1, 2.26987774529616870924e-17, 0.0))))
+    t = numerator / denominator
+    w = t * t
+    v = w * w
+    odd = w * evalpoly(v, (3.33333333333329318027e-01, 1.42857142725034663711e-01, 9.09088713343650656196e-02, 6.66107313738753120669e-02, 4.97687799461593236017e-02, 1.62858201153657823623e-02))
+    even = v * evalpoly(v, (-1.99999999998764832476e-01, -1.11111104054623557880e-01, -7.69187620504482999495e-02, -5.83357013379057348645e-02, -3.65315727442169155270e-02))
+    return high - ((t * (odd + even) - low) - t)
+end
+
+@inline vector_atan(x::Float64) = copysign(atan_positive(abs(x)), x)
+
+# the angle of `(x, y)`: of the smaller of `|x|` and `|y|` over the larger, which is at most 1 (and 0 for 0 over 0, and 1 for infinity over infinity), moved to the quadrant
+@inline function vector_atan2(y::Float64, x::Float64)
+    larger = max(abs(x), abs(y))
+    smaller = min(abs(x), abs(y))
+    ratio = ifelse(larger == 0.0, 0.0, ifelse(smaller == larger, 1.0, smaller / larger))
+    angle = atan_positive(ratio)
+    steep = abs(y) > abs(x)
+    behind = signbit(x)
+    # (a quarter turn or a half, with `angle` taken from it or added to it)
+    turns = ifelse(steep, 1.5707963267948966, ifelse(behind, 3.141592653589793, 0.0))
+    turns_lost = ifelse(steep, 6.123233995736766e-17, ifelse(behind, 1.2246467991473532e-16, 0.0))
+    return copysign((turns + ifelse(steep != behind, -angle, angle)) + turns_lost, y)
+end
+
+# `asin(t^(1/2))` is `sqrt(t) * (1 + R(t))`, with `R` this quotient (`t` is `x^2` for a small `x`, and `(1 - |x|)/2` for the others)
+@inline function arc_ratio(t::Float64)
+    p = t * evalpoly(t, (1.66666666666666657415e-01, -3.25565818622400915405e-01, 2.01212532134862925881e-01, -4.00555345006794114027e-02, 7.91534994289814532176e-04, 3.47933107596021167570e-05))
+    q = evalpoly(t, (1.0, -2.40339491173441421878e+00, 2.02094576023350569471e+00, -6.88283971605453293030e-01, 7.70381505559019352791e-02))
+    return p / q
+end
+
+# (the part of the number that is its high 32 bits: the square of it is exact)
+@inline high_word(x::Float64) = reinterpret(Float64, (reinterpret(UInt64, x) >> 32) << 32)
+
+# `asin` and `acos` as FreeBSD's `e_asin.c` and `e_acos.c` have them: a polynomial quotient for `|x| < 1/2`, and the square root of `(1 - |x|)/2` for the others. A number of more than 1 is `NaN` (the square root of a negative number)
+@inline function vector_asin(x::Float64)
+    a = abs(x)
+    small = a < 0.5
+    t = ifelse(small, x * x, (1.0 - a) * 0.5)
+    ratio = arc_ratio(t)
+    s = Base.sqrt_llvm(t)
+    near_one = 1.5707963267948966 - (2.0 * (s + s * ratio) - 6.123233995736766e-17)
+    s_high = high_word(s)
+    c = (t - s_high * s_high) / (s + s_high)
+    p = 2.0 * s * ratio - (6.123233995736766e-17 - 2.0 * c)
+    elsewhere = 0.7853981633974483 - (p - (0.7853981633974483 - 2.0 * s_high))
+    return ifelse(small, muladd(x, ratio, x), copysign(ifelse(a >= 0.975, near_one, elsewhere), x))
+end
+
+@inline function vector_acos(x::Float64)
+    a = abs(x)
+    small = a < 0.5
+    z = ifelse(small, x * x, (1.0 - a) * 0.5)
+    ratio = arc_ratio(z)
+    s = Base.sqrt_llvm(z)
+    s_high = high_word(s)
+    c = (z - s_high * s_high) / (s + s_high)
+    negative = 3.141592653589793 - 2.0 * (s + (ratio * s - 6.123233995736766e-17))
+    positive = ifelse(x == 1.0, 0.0, 2.0 * (s_high + (ratio * s + c)))
+    middle = 1.5707963267948966 - (x - (6.123233995736766e-17 - x * ratio))
+    return ifelse(small, middle, ifelse(x < 0.0, negative, positive))
+end
+
+## tanh, asinh, acosh, atanh
+
+# `tanh(x)` is `x` times a polynomial of `x^2` (Julia's) up to a half, and `1 - 2 / (exp(2x) + 1)` from there on (which is 1 where the `exp` is infinite)
+@inline function vector_tanh(x::Float64)
+    z = x * x
+    series = x * evalpoly(z, (1.0, -0.33333333333332904, 0.13333333333267555, -0.05396825393066753, 0.02186948742242217, -0.008863215974794633, 0.003591910693118715, -0.0014542587440487815, 0.0005825521659411748, -0.00021647574085351332, 5.5752458452673005e-5))
+    return ifelse(abs(x) <= 0.5, series, copysign(1.0 - 2.0 / (vector_exp(2.0 * abs(x)) + 1.0), x))
+end
+
+# the three inverses are `log` of a number and a small correction to it, for each of its ranges (with the number and the correction chosen by selects, so that there is one `log`):
+# `asinh(a)` is `log1p(a + a^2 / (1 + sqrt(1 + a^2)))`, and `log(a) + log(2)` where `a^2` is too large for that
+@inline function vector_asinh(x::Float64)
+    a = abs(x)
+    large = a > 2.68435456e8
+    w = a * a
+    z, c = log1p_parts(a + w / (1.0 + Base.sqrt_llvm(1.0 + w)))
+    return copysign(log_plus(ifelse(large, a, z), ifelse(large, 0.6931471805599453, c)), x)
+end
+
+# `acosh(x)` is `log(2x - 1 / (x + sqrt(x^2 - 1)))` from 2 on, `log1p(t + sqrt(2t + t^2))` with `t = x - 1` below that, and `log(x) + log(2)` where `x^2` is too large; it is `NaN` below 1
+@inline function vector_acosh(x::Float64)
+    large = x > 2.68435456e8
+    t = x - 1.0
+    z_near, c_near = log1p_parts(t + Base.sqrt_llvm(muladd(t, t, 2.0 * t)))
+    from_two = x >= 2.0
+    z_two = muladd(2.0, x, -1.0 / (x + Base.sqrt_llvm(muladd(x, x, -1.0))))
+    z = ifelse(large, x, ifelse(from_two, z_two, z_near))
+    c = ifelse(large, 0.6931471805599453, ifelse(from_two, 0.0, c_near))
+    return ifelse(x < 1.0, NaN, log_plus(z, c))
+end
+
+# `atanh(x)` is half of `log1p(2|x| / (1 - |x|))` (infinite at 1, `NaN` above it)
+@inline function vector_atanh(x::Float64)
+    a = abs(x)
+    z, c = log1p_parts(2.0 * a / (1.0 - a))
+    return copysign(0.5 * log_plus(z, c), x)
+end
+
+## sind, cosd, tand: the angle in degrees is reduced by a quarter turn (90 degrees, so that the reduced number is exact), then made radians as two numbers
+
+@inline function reduce_degrees(x::Float64)
+    shifted = muladd(x, 0.011111111111111112, ROUNDER)
+    r = x - (shifted - ROUNDER) * 90.0
+    z, z_lost = two_product(r, 0.017453292519943295)
+    z_lost = muladd(r, 2.9486522708701687e-19, z_lost)
+    hi = z + z_lost
+    return hi, z_lost - (hi - z), shifted
+end
+
+# (as for `sinpi`: the sign of a zero, and `NaN` where the reduction is not exact)
+@inline function vector_sincosd(x::Float64)
+    hi, lo, shifted = reduce_degrees(x)
+    sine, cosine = sincos_kernels(hi, lo)
+    sin_value, cos_value = sincos_quadrant(sine, cosine, shifted)
+    inside = abs(x) < 1.0e15
+    return ifelse(inside, ifelse(sin_value == 0.0, copysign(0.0, x), sin_value), NaN), ifelse(inside, ifelse(cos_value == 0.0, 0.0, cos_value), NaN)
+end
+
+@inline vector_sind(x::Float64) = first(vector_sincosd(x))
+@inline vector_cosd(x::Float64) = last(vector_sincosd(x))
+@inline function vector_tand(x::Float64)
+    sine, cosine = vector_sincosd(x)
+    return sine / cosine
+end
+
 ## sqrt
 
 # (the square root of a negative number is NaN here, as a branch that throws keeps a loop from being vectorized)
@@ -243,6 +394,15 @@ end
 for f in (:exp, :exp2, :sin, :cos, :sincos, :tan, :sinh, :cosh, :sinpi, :cospi, :sincospi, :sqrt)
     @eval @noinline $(Symbol(:julia_, f))(x::Union{Float32, Float64}) = @invoke Base.$f(x::Union{Float32, Float64})
 end
+for f in (:tanh, :asin, :acos, :atan, :asinh, :acosh, :atanh)
+    @eval @noinline $(Symbol(:julia_, f))(x::Union{Float32, Float64}) = @invoke Base.$f(x::Union{Float32, Float64})
+end
+for f in (:sind, :cosd, :tand)
+    @eval @noinline $(Symbol(:julia_, f))(x::Union{Float32, Float64}) = @invoke Base.$f(x::Real)
+end
+# (the method of two numbers of the same type: its type is what finds it past the ones of the table)
+const ATAN2_SIGNATURE = Tuple{T, T} where T <: Union{Float32, Float64}
+@noinline julia_atan2(y::Union{Float32, Float64}, x::Union{Float32, Float64}) = invoke(Base.atan, ATAN2_SIGNATURE, y, x)
 # (these are methods of their own for each type, so that what is called is the function of `Base.Math` that they call)
 @noinline julia_log(x::Union{Float32, Float64}) = Base.Math._log(x, Val(:ℯ), :log)
 @noinline julia_log2(x::Union{Float32, Float64}) = Base.Math._log(x, Val(2), :log2)
@@ -250,7 +410,9 @@ end
 
 for (f, kernel) in ((:exp, :vector_exp), (:exp2, :vector_exp2), (:log, :vector_log), (:log2, :vector_log2), (:log10, :vector_log10),
                     (:sin, :vector_sin), (:cos, :vector_cos), (:sincos, :vector_sincos), (:tan, :vector_tan), (:sinh, :vector_sinh), (:cosh, :vector_cosh),
-                    (:sinpi, :vector_sinpi), (:cospi, :vector_cospi), (:sincospi, :vector_sincospi))
+                    (:sinpi, :vector_sinpi), (:cospi, :vector_cospi), (:sincospi, :vector_sincospi),
+                    (:tanh, :vector_tanh), (:asin, :vector_asin), (:acos, :vector_acos), (:atan, :vector_atan), (:asinh, :vector_asinh), (:acosh, :vector_acosh), (:atanh, :vector_atanh),
+                    (:sind, :vector_sind), (:cosd, :vector_cosd), (:tand, :vector_tand))
     julia_f = Symbol(:julia_, f)
     @eval begin
         @override @inline Base.$f(x::Float64) = program_vector_math() ? $kernel(x) : $julia_f(x)
@@ -259,3 +421,5 @@ for (f, kernel) in ((:exp, :vector_exp), (:exp2, :vector_exp2), (:log, :vector_l
 end
 @override @inline Base.sqrt(x::Float64) = program_vector_math() ? vector_sqrt(x) : julia_sqrt(x)
 @override @inline Base.sqrt(x::Float32) = program_vector_math() ? vector_sqrt(x) : julia_sqrt(x)
+@override @inline Base.atan(y::Float64, x::Float64) = program_vector_math() ? vector_atan2(y, x) : julia_atan2(y, x)
+@override @inline Base.atan(y::Float32, x::Float32) = program_vector_math() ? Float32(vector_atan2(Float64(y), Float64(x))) : julia_atan2(y, x)
