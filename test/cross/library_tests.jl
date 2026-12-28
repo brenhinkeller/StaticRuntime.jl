@@ -170,6 +170,19 @@ StaticRuntime.relaxed_fma_requested() && @testset "fma of a vectorized loop for 
     @test !occursin("fma", String(read(wasm)))
 end
 
+# `reassoc` is on with `optimize` for WebAssembly as well: the engine does not reorder the sum of a loop, and it is vectorized (two or four numbers in a `v128`) only if LLVM may do it
+cross_plain_sum(x::Vector{Float64}) = (s = 0.0; for v in x; s += v; end; s)
+@testset "reassoc vectorizes a sum for WebAssembly" begin
+    sum_ir(; kwargs...) = String(read(compile_executable(StaticRuntime.make_main(() -> (println(cross_plain_sum(fill(opaque(0.5), 1000))); 0)), (Int, Ptr{Ptr{UInt8}}), mktempdir(), "p";
+                                                       target = "wasm64-unknown-unknown", output = :llvmir, optimize = :llvm, kwargs...)))
+    vector_adds(text) = occursin(r"= fadd [a-z ]*<2 x double>", text) # (the ordered sum of `reassoc = false` is `llvm.vector.reduce.fadd`, which is not this)
+    @test vector_adds(sum_ir())
+    @test !vector_adds(sum_ir(reassoc = false))
+    @test vector_adds(sum_ir(ffp_contract = true, wide_rng = true)) # (asked for: made, and not refused)
+    # (`optimize = :wasm` is only `wasm-opt`: the options that follow the optimizer of LLVM are off, so the sum is not vectorized, and the module is the one that `wasm-opt` makes of it)
+    @test !vector_adds(sum_ir(optimize = :wasm))
+end
+
 # `optimize = true` has `wasm-opt` optimize the module (here, a script that stands in for it and keeps the arguments, and then the one of `Binaryen_jll`, which has to make a module that runs): it is given the module
 # and replaces it with what it writes, and where there is none the module is as it was linked
 cross_sum(p::Ptr{Float64}, n::Int) = (s = 0.0; for i in 1:n; s += unsafe_load(p, i); end; s)

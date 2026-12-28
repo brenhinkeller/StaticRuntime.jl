@@ -140,7 +140,7 @@
             return 0
         end
         build(; kwargs...) = compile_executable(StaticRuntime.make_main(loop_math), (Int, Ptr{Ptr{UInt8}}), mktempdir(), "p"; optimize = false, kwargs...)
-        ir(vector_math) = String(read(build(; target = host, output = :llvmir, vector_math, fuse_sincos = false))) # (not fused: a sine and a cosine of one number would be one call of `sincos`)
+        ir(vector_math) = String(read(build(; target = host, output = :llvmir, vector_math)))
         # (the ones that Julia does not inline are functions of their own that the program calls, and so are the errors of a number outside of the domain, which a loop of polynomials has none of)
         names = ("exp", "exp2", "log", "log2", "log10", "log1p", "atan", "sind", "cosd", "paynehanek", "pow_body", "exp10")
         errors = ("throw_complex_domainerror", "throw_complex_domainerror_neg1", "asin_domain_error", "acos_domain_error", "acosh_domain_error", "atanh_domain_error")
@@ -172,5 +172,34 @@
         @test all(f -> called(f, broadcast_ir(false)), ("exp", "log"))
         @test first_number(read(`$(build(; vector_math = true))`, String)) ≈ reference() rtol = 1.0e-8 # (the `Float32` ones are rounded from `Float64`, and Julia's are not always, so a number of them is one place of 24 bits away)
         @test first_number(read(`$(build(; vector_math = false))`, String)) ≈ reference() rtol = 1.0e-15
+    end
+
+    @testset "the loops of them are vectorized by LLVM" begin
+        # (Julia does not inline the calls that replace its functions, so that a derivative can have a rule for each: LLVM does, and then makes a loop of them work on several numbers at a time)
+        host = StaticRuntime.default_target().triple
+        function make_loop(f)
+            function main()
+                n = 1000 + Int(time_ns() >> 63)
+                x = Vector{Float64}(undef, n)
+                y = Vector{Float64}(undef, n)
+                for i in 1:n
+                    x[i] = 0.001 * i
+                end
+                @inbounds for i in 1:n
+                    y[i] = f(x[i])
+                end
+                println(y[n])
+                return 0
+            end
+            return main
+        end
+        loop_ir(f; vector_math) = String(read(compile_executable(StaticRuntime.make_main(make_loop(f)), (Int, Ptr{Ptr{UInt8}}), mktempdir(), "p"; target = host, output = :llvmir, optimize = true, vector_math)))
+        vector_ops(code) = count(_ -> true, eachmatch(r"(fmul|fadd|fsub) [a-z ]*<[248] x (double|float)>", code))
+        for (name, f) in (("sin", sin), ("exp", exp), ("log", log), ("tanh", tanh), ("x^y", x -> x^1.7), ("atan", atan))
+            on = loop_ir(f; vector_math = true)
+            # (What is asked is that the loop of the replacements is vectorized, which is a number of vector operations that a loop of calls has none of: the loop of Julia's own function is not compared with, as it may be vectorized better one day)
+            @test vector_ops(on) > 20 # (`$name`)
+            @test !occursin("@julia_vector_math_", on)
+        end
     end
 end

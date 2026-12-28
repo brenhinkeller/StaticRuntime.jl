@@ -73,7 +73,8 @@ const STATSBASE_BROKEN = ("summarystats",)
                 "autocor"           => () -> r6(sum(autocor(data(), 0:5))),
                 "autocov"           => () -> r6(sum(autocov(data(), 0:5))),
                 "crosscor"          => () -> r6(sum(crosscor(data(), reverse(data()), 0:3))),
-                "pacf"              => () -> r6(sum(pacf(data(), 1:4))),
+                # (the series of `data()` is a line and a sine, so that the regressions of `pacf` are nearly singular: a change of 1e-15 in it changes the sum by 20%, in Julia as well. This one is not)
+                "pacf"              => () -> r6(sum(pacf(Float64[sin(1.3 * i * i) + 0.5 * cos(0.7 * i) for i in 1:50], 1:4))),
                 "spearman"          => () -> r6(corspearman(data(), reverse(data()))),
                 "kendall"           => () -> r6(corkendall(data(), reverse(data()))),
             ], broken = STATSBASE_BROKEN)

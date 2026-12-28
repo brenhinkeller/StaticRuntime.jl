@@ -16,6 +16,8 @@ function en_loop(x, n)
 end
 en_alloc(n::Int, x) = (v = Vector{Float64}(undef, n); for i in 1:n; v[i] = sin(i * x); end; sum(v))
 en_math(x) = exp(x) + log(x + 2) + sqrt(x + 1) + tanh(x) + atan(x) + cbrt(x + 3) + abs(x) + max(x, 0.2)
+# (the functions that `vector_math` replaces with polynomials, which Enzyme has rules for: see `ext/StaticRuntimeEnzymeExt.jl`)
+en_vector(x) = exp(x) + log(x + 1) + sin(x) * cos(x) + tan(x) + first(sincos(x)) + atan(x, 2.0) + x^1.3 + asinh(x) + log10(x + 1) + expm1(x)
 en_pow_int(x, n::Int) = x^n
 en_pow(x, y) = x^y
 en_f32(x::Float32) = x^2 * sin(x)
@@ -45,6 +47,8 @@ en_show(x) = (println(round.(x; digits = 6)); 0)
         "reverse, a loop"           => () -> en_show(Enzyme.autodiff(Reverse, en_loop, Active, Active(opaque(0.3)), Const(50))[1][1]),
         "reverse, allocation"       => () -> en_show(Enzyme.autodiff(Reverse, en_alloc, Active, Const(8), Active(opaque(0.9)))[1][2]),
         "reverse, math functions"   => () -> en_show(Enzyme.autodiff(Reverse, en_math, Active, Active(opaque(0.4)))[1][1]),
+        "reverse, vector math"      => () -> en_show(Enzyme.autodiff(Reverse, en_vector, Active, Active(opaque(0.6)))[1][1]),
+        "forward, vector math"      => () -> en_show(Enzyme.autodiff(Forward, en_vector, Duplicated(opaque(0.6), 1.0))[1]),
         "reverse, x^n"              => () -> en_show(Enzyme.autodiff(Reverse, en_pow_int, Active, Active(opaque(0.9)), Const(5))[1][1]),
         "reverse, x^n, large n"     => () -> en_show(Enzyme.autodiff(Reverse, en_pow_int, Active, Active(opaque(1.0001)), Const(5000))[1][1]),
         "reverse, x^y"              => () -> (g = Enzyme.autodiff(Reverse, en_pow, Active, Active(opaque(0.9)), Active(1.7))[1]; en_show([g[1], g[2]])),

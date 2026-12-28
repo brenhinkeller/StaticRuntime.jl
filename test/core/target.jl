@@ -48,7 +48,7 @@ end
     main = StaticRuntime.make_main(f)
     types = (Int, Ptr{Ptr{UInt8}})
     for cpu in (:auto, :generic)
-        exe = compile_executable(main, types, mktempdir(), "cpu_$cpu"; small = true, strict = false, cpu)
+        exe = compile_executable(main, types, mktempdir(), "cpu_$cpu"; small = true, allow_unsafe = true, cpu)
         @test readchomp(`$exe`) == "5050.0\n0"
     end
 end

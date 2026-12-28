@@ -69,7 +69,7 @@ end
         target = StaticRuntime.cross_target("aarch64-apple-darwin")
         @test StaticRuntime.resolve_wide_rng(:auto, stages(true), target) && !StaticRuntime.resolve_wide_rng(:auto, stages(false), target)
         @test StaticRuntime.resolve_wide_rng(true, stages(false), target) && !StaticRuntime.resolve_wide_rng(false, stages(true), target)
-        @test !StaticRuntime.resolve_wide_rng(:auto, stages(true), wasm) && !StaticRuntime.resolve_wide_rng(true, stages(true), wasm)
+        @test !StaticRuntime.resolve_wide_rng(:auto, stages(true), wasm) && !StaticRuntime.resolve_wide_rng(false, stages(true), wasm) && StaticRuntime.resolve_wide_rng(true, stages(true), wasm)
         @test_throws ArgumentError StaticRuntime.resolve_wide_rng(:sometimes, stages(true), target)
         # the vector instructions that make eight numbers, in the program that has the lanes and in none of the others
         has_lanes(text) = occursin("fshl.v4i64", text)

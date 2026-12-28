@@ -1,5 +1,5 @@
 # Strict mode: what a program that needs libjulia (or the addresses of objects of the process that compiled it) is
-# refused with, and what it does if it is compiled anyway (`strict = false`): calls that abort, with a message that says
+# refused with, and what it does if it is compiled anyway (`allow_unsafe = true`): calls that abort, with a message that says
 # what could not be done.
 
 # Runtime functions that throw. Without unwinding, the best we can do is to report and exit.
@@ -16,7 +16,7 @@ const ABORTING_RUNTIME_FUNCTIONS = (
 
 # Runtime functions for dynamic behavior (dispatch on types only known at run time, ...), which
 # a standalone binary can't provide. Code that calls them is rejected (`UnsupportedCodeError`)
-# unless compiled with `strict = false`; they are then defined to abort if one is reached, which is
+# unless compiled with `allow_unsafe = true`; they are then defined to abort if one is reached, which is
 # often fine, as they typically sit on the way to an error, e.g. building its message.
 const DYNAMIC_RUNTIME_FUNCTIONS = Tuple(
     name => "Dynamic behavior is not supported in standalone binaries ($name)" for name in (
@@ -369,8 +369,8 @@ end
 
 The code that was compiled contains things that cannot work in a standalone binary: calls that
 need the Julia runtime (such as dynamic dispatch), or references to Julia objects by address. They
-would crash the program, or abort it if they are reached. Compile with `strict = false` to
-allow these (see `compile_executable`), or `allow = (...)` to allow specific runtime functions.
+would crash the program, or abort it if they are reached. Compile with `allow_unsafe = true` to
+allow these (see `compile_executable`), or `allow_unsafe = ("function_name", ...)` to allow specific runtime functions.
 """
 struct UnsupportedCodeError <: Exception
     dynamic::Vector{Pair{String, Vector{String}}} # runtime function => where it is called from
@@ -443,13 +443,14 @@ end
 # `seeds` to begin with (so the whole of one is on the way to an error: the part of an error message that is made by a
 # function of its own, as `print` of a value, is there only for the message). Stubbing starts from none (a function that
 # is only rarely run, which Julia marks `cold`, can return: what is replaced has to be on a path that never does); the
-# optimization for size of the code that is rarely run starts from those (see `cold_functions`)
-function error_functions(mod::LLVM.Module, cache::Dict{LLVM.Function, Set{LLVM.BasicBlock}}; seeds = ())
+# optimization for size of the code that is rarely run starts from those (see `cold_functions`). The `entries` are functions that never return and are not on the way to an error (a call in one is not in a block that is)
+function error_functions(mod::LLVM.Module, cache::Dict{LLVM.Function, Set{LLVM.BasicBlock}}; seeds = (), entries = ())
     errors = Set{LLVM.Function}(seeds)
     sites = Dict{LLVM.Function, Vector{LLVM.Instruction}}() # the calls of each function, for those whose calls can all be found
     for fn in LLVM.functions(mod)
         LLVM.isdeclaration(fn) && continue
         isempty(LLVM.uses(fn)) && continue # (the entry points: nothing calls them)
+        fn in entries && continue
         list = call_sites(fn)
         list === nothing || (sites[fn] = list)
     end
@@ -461,7 +462,7 @@ function error_functions(mod::LLVM.Module, cache::Dict{LLVM.Function, Set{LLVM.B
             all(list) do inst
                 bb = LLVM.parent(inst)
                 caller = LLVM.parent(bb)
-                caller in errors || bb in get!(() -> error_blocks(caller), cache, caller)
+                caller in errors || !(caller in entries) && bb in get!(() -> error_blocks(caller), cache, caller)
             end || continue
             push!(errors, fn)
             changed = true
@@ -613,8 +614,8 @@ function show_unsupported_code_error(io::IO, e::UnsupportedCodeError)
               "any type, which is only known when the program runs, so a call on it can't be resolved when compiling. Make it `const` (`const x = ...`; a `Ref` or a container ",
               "can still be changed), or give it a type (`x::Vector{Int} = ...`: then a read of it is known to be of that type, and it can be assigned).")
     end
-    print(io, "\n\nPass `strict = false` to compile it anyway: calls that need the runtime will then abort the program if they are reached, and the addresses will crash it.")
-    print(io, " Use `allow = (\"function_name\", ...)` to allow specific runtime functions only.")
+    print(io, "\n\nPass `allow_unsafe = true` to compile it anyway: calls that need the runtime will then abort the program if they are reached, and the addresses will crash it.")
+    print(io, " Use `allow_unsafe = (\"function_name\", ...)` to allow specific runtime functions only.")
     if !isempty(e.calls) && !isempty(e.dynamic)
         print(io, "\n\nCalls on a value of the type `Any` that were not split over the types that it can have, or only over the registered types (`add_dispatch_candidates!`):")
         for text in first(e.calls, 6)
@@ -679,7 +680,7 @@ end
 is_libjulia_function(name::AbstractString) = startswith(name, "ijl_") || startswith(name, "jl_")
 
 # Define the runtime functions for dynamic behavior as ones that abort, as the ones that are
-# still used, which is what happens if `strict = false`.
+# still used, which is what happens if `allow_unsafe = true`.
 function define_dynamic_stubs!(mod::LLVM.Module)
     fns = LLVM.functions(mod)
     for (name, msg) in DYNAMIC_RUNTIME_FUNCTIONS

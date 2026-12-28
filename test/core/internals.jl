@@ -31,7 +31,7 @@ end
     @test err isa UnsupportedCodeError
     @test !isempty(err.dynamic)
     @test occursin("ijl_apply_generic", sprint(showerror, err)) # says which, and what to do
-    @test occursin("strict = false", sprint(showerror, err))
+    @test occursin("allow_unsafe = true", sprint(showerror, err))
     @test "ijl_apply_generic" in undefined_symbols(printing)    # reported by the diagnostics too
 
     # and where in the Julia code the call is: the function, the types of its arguments (`<unknown type>` for an argument that is not known), the source line, and the way from the entry point
@@ -48,17 +48,27 @@ end
     @test occursin("by their address", sprint(showerror, err2))
     @test !isempty(err2.pointers) # references to Julia objects by their address are reported too
 
-    # strict = false compiles code that has dynamic dispatch anyway (and the call aborts the program if
-    # it is reached); `allow` accepts specific runtime functions, and keeps the check for the rest
+    # allow_unsafe = true compiles code that has dynamic dispatch anyway (and the call aborts the program if
+    # it is reached); a collection of names accepts specific runtime functions, and keeps the check for the rest
     dynamic() = (io = Base.inferencebarrier(STDOUT)::IO; println(io, 3); 1)
     dyn_main = StaticRuntime.make_main(dynamic)
     compile_dynamic(; kwargs...) = compile_executable(dyn_main, (Int, Ptr{Ptr{UInt8}}), mktempdir(), string(nameof(dyn_main)); kwargs...)
     @test_throws UnsupportedCodeError compile_dynamic()
-    @test isfile(compile_dynamic(strict = false))
-    @test isfile(compile_dynamic(allow = ("ijl_apply_generic",)))
+    @test isfile(compile_dynamic(allow_unsafe = true))
+    @test isfile(compile_dynamic(allow_unsafe = ("ijl_apply_generic",)))
+    @test isfile(compile_dynamic(allow_unsafe = ["ijl_apply_generic"]))
+    @test StaticRuntime.unsafe_options(nothing) == (; strict = true, allow = ())
+    @test StaticRuntime.unsafe_options(true) == (; strict = false, allow = ())
+    @test StaticRuntime.unsafe_options("x") == (; strict = true, allow = ("x",))
+    # (the limits: any of the three, and no other)
+    @test StaticRuntime.resolve_limits((;)) == (; split_limit = 64, dispatch_limit = 16, slot_limit = 64)
+    @test StaticRuntime.resolve_limits((; slot = 8)).slot_limit == 8
+    @test_throws ArgumentError StaticRuntime.resolve_limits((; splits = 8))
+    @test_throws ArgumentError compile_dynamic(allow_unsafe = :yes)
+    @test_throws ArgumentError compile_dynamic(allow_unsafe = (:ijl_apply_generic,))
     # (not enough when there are other problems, here references to Julia objects by their address)
     @test_throws UnsupportedCodeError compile_executable(stderr_main, (Int, Ptr{Ptr{UInt8}}), mktempdir(),
-                                                         string(nameof(stderr_main)); allow = ("ijl_apply_generic",))
+                                                         string(nameof(stderr_main)); allow_unsafe = ("ijl_apply_generic",))
     # code that is supported is not affected
     ok() = 1
     ok_main = StaticRuntime.make_main(ok)
@@ -211,8 +221,6 @@ cold_reflection(f, x::Int) = x > 0 ? x : error("no method like ", first(methods(
     err_path = tempname()
     proc = run(pipeline(ignorestatus(`$exe`); stdout = devnull, stderr = err_path))
     @test proc.exitcode == 1
-    # (and with `stub_errors = false` it is refused, as the same call is where the program goes on)
-    @test_throws UnsupportedCodeError compile_executable(main, (Int, Ptr{Ptr{UInt8}}), mktempdir(), string(nameof(main)); stub_errors = false)
     hot = StaticRuntime.make_main(@opaque(() -> cold_dynamic_hot(opaque(3))))
     @test_throws UnsupportedCodeError compile_executable(hot, (Int, Ptr{Ptr{UInt8}}), mktempdir(), string(nameof(hot)))
 end
@@ -241,7 +249,7 @@ harness_throws() = (Base.inferencebarrier(1) > 0 ? throw(ArgumentError("it is no
         end
         @test static_status(harness_dynamic)[1] == :compile_error
         @test static_status(harness_throws)[1] == :runtime_error
-        @test static_status(harness_dynamic; strict = false)[1] == :runtime_error # (the dynamic call aborts the program)
+        @test static_status(harness_dynamic; allow_unsafe = true)[1] == :runtime_error # (the dynamic call aborts the program)
     end
 
     @testset "`static_status_batch`" begin
@@ -369,7 +377,10 @@ end
     @test_throws ArgumentError stages(:O1)
     # (`reassoc` is on with the optimizer of LLVM, as `ffp_contract` is)
     reassoc(r, optimize = true, for_target = target) = StaticRuntime.resolve_reassoc(r, stages(optimize), for_target)
-    @test reassoc(:auto, true) && reassoc(:auto, :llvm) && !reassoc(:auto, false) && !reassoc(:auto, :wasm) && !reassoc(:auto, true, wasm)
+    @test reassoc(:auto, true) && reassoc(:auto, :llvm) && !reassoc(:auto, false) && !reassoc(:auto, :wasm) && reassoc(:auto, true, wasm) && !reassoc(false, true, wasm)
+    # (and `ffp_contract` is never on by default for WebAssembly, and is on where it is asked for)
+    ffp(f, optimize = true, for_target = target) = StaticRuntime.resolve_ffp_contract(f, stages(optimize), for_target)
+    @test ffp(:auto, true) && !ffp(:auto, true, wasm) && ffp(true, true, wasm) && !ffp(false, true)
     @test reassoc(true, false) && !reassoc(false, true)
     @test_throws ArgumentError reassoc(:sometimes)
 end

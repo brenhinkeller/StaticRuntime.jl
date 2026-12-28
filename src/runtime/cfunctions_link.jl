@@ -39,6 +39,19 @@ function merge_functions!(mod::LLVM.Module)
     return mod
 end
 
+# The calls that replace Julia's functions of numbers with `vector_math` (`overrides/vector_math.jl`) are not inlined by Julia, so that they are still calls when a differentiator (Enzyme) looks for the ones that it has a
+# rule for. Here, where that has been done, they are made to be inlined by LLVM, which is what the vectorizer needs
+function inline_vector_math!(mod::LLVM.Module)
+    for fn in LLVM.functions(mod)
+        LLVM.isdeclaration(fn) && continue
+        startswith(LLVM.name(fn), "julia_vector_math_") || continue
+        attributes = LLVM.function_attributes(fn)
+        delete!(attributes, LLVM.EnumAttribute("noinline"))
+        push!(attributes, LLVM.EnumAttribute("alwaysinline"))
+    end
+    return mod
+end
+
 # The function that a thunk of `jl_get_abi_converter` calls by dispatch: the roots that are for the type of its
 # function, and have the types that it has
 function cfunction_root_function(mod::LLVM.Module, thunk::LLVM.Function, roots::AbstractVector{CFunctionRoot})

@@ -21,11 +21,20 @@ authors_file(file::AbstractString, runtime_dir::AbstractString) = isabspath(file
 # whose an instruction is: the first location up the chain of inlining that is not an operator's (`nothing`: not the author's)
 function authors_instruction(loc, runtime_dir::AbstractString)
     while loc !== nothing
-        file = LLVM.filename(LLVM.file(LLVM.scope(loc)))
+        scope = LLVM.scope(loc)
+        file = LLVM.filename(LLVM.file(scope))
         operator_file(file) || return authors_file(file, runtime_dir)
+        conversion(scope) && return false
         loc = LLVM.inlined_at(loc)
     end
     return false
+end
+
+# whether the code is of a conversion of `Base` (`Float64(x::Int128)`, named by its type), which is not an operator: it has a number made with an addition and a subtraction that are exact where they are made in
+# the order that is written, and are not what they should be when they are reordered (`reassoc` made the `Float64` of an `Int128` zero)
+function conversion(scope)
+    name = attempt(() -> String(first(split(LLVM.name(scope), ';'))), "")
+    return !isempty(name) && isuppercase(first(name))
 end
 
 const CONTRACTED = (LLVM.API.LLVMFMul, LLVM.API.LLVMFAdd, LLVM.API.LLVMFSub)
@@ -101,11 +110,12 @@ end
 add_flags!(inst::LLVM.Instruction, flags) = LLVM.API.LLVMSetFastMathFlags(inst, LLVM.API.LLVMGetFastMathFlags(inst) | flags)
 
 # `reassoc = true`: the additions, subtractions, multiplications and divisions of the author's code may be reordered (`reassoc`: a sum of a loop is made in several, which are not a chain and are done together, and
-# vectorized), have the sign of a zero not kept (`nsz`) and a division be a multiplication by the reciprocal (`arcp`). The result is not the last digit that Julia gives, but there is no `nnan` or `ninf`: the numbers
-# that are not finite are as they are. Returns the number of instructions that were marked.
+# vectorized) and a division be a multiplication by the reciprocal (`arcp`). The result is not the last digit that Julia gives, but there is no `nnan` or `ninf`: the numbers that are not finite are as they are, and
+# there is no `nsz`: the sign of a zero is kept (with it, a bouncing ball whose height is a zero at the bounce fell through the floor in `ContinuousCallback`, and nothing that is vectorized needed it).
+# Returns the number of instructions that were marked.
 const REASSOCIATED = (LLVM.API.LLVMFAdd, LLVM.API.LLVMFSub, LLVM.API.LLVMFMul, LLVM.API.LLVMFDiv)
 function allow_reassociation!(mod::LLVM.Module)
-    flags = LLVM.API.LLVMFastMathAllowReassoc | LLVM.API.LLVMFastMathNoSignedZeros | LLVM.API.LLVMFastMathAllowReciprocal
+    flags = LLVM.API.LLVMFastMathAllowReassoc | LLVM.API.LLVMFastMathAllowReciprocal
     insts = authors_instructions(mod, REASSOCIATED)
     foreach(inst -> add_flags!(inst, flags), insts)
     return length(insts)

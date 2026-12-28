@@ -626,7 +626,7 @@ function allocation_sites(f, types; kwargs...)
     LLVM = StaticCompiler.LLVM
     # (before the runtime is linked in: the allocation functions are inlined there, when the collector is used,
     # and then they are not calls any more)
-    with_static_module(f, types; strict = false, llvm_postprocess = mod -> nothing, kwargs...) do mod, _
+    with_static_module(f, types; allow_unsafe = true, llvm_postprocess = mod -> nothing, kwargs...) do mod, _
         n = 0
         for fn in LLVM.functions(mod), bb in LLVM.blocks(fn), inst in LLVM.instructions(bb)
             inst isa LLVM.CallInst || continue

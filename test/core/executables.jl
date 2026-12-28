@@ -111,6 +111,19 @@ end
     @test !any(l -> occursin("@julia__parse_", l) && minsize(l), defined) # (what `parse` does when it does not throw)
 end
 
+# The code of a task is the program, though the function a task begins in never returns (it is told to go on with another task): a task is not "on the way to an error", so its loops are not optimized for size
+# (which `minsize` is: with it LLVM does not make a vector loop that needs an epilogue, so the sum of a few thousand sines was a third slower in a task than outside one).
+task_sum(n::Int) = (s = 0.0; for i in 1:n; s += sin(i * 1.0e-6); end; s)
+task_main() = (println(fetch(Threads.@spawn(task_sum(1000 + Int(time_ns() >> 63))))); 0)
+@testset "The code of a task is not optimized for size" begin
+    ir = String(read(compile_executable(StaticRuntime.make_main(task_main), (Int, Ptr{Ptr{UInt8}}), mktempdir(), "task_main"; nthreads = 1, output = :llvmir)))
+    groups = Dict(m.captures[1] => m.captures[2] for m in eachmatch(r"^attributes #(\d+) = \{ ([^}]*) \}"m, ir))
+    entry = only(l for l in split(ir, '\n') if startswith(l, "define ") && occursin("@julia_task_entry_", l))
+    attributes = get(groups, match(r"\) [^{]*#(\d+) \{", entry).captures[1], "")
+    @test !occursin("minsize", attributes)
+    @test !occursin("optsize", attributes)
+end
+
 # On Apple Silicon, a floating-point constant is loaded from the constant pool, as the C library does. With the CPU model of the Apple cores (`fuse-literals`), the code generator makes each from a `mov`, three `movk` and a `fmov`, which makes the math functions (`log`, `exp`, `atan`, ...) 15% to 35% slower.
 if Sys.isapple() && Sys.ARCH === :aarch64
     @testset "Constants of the math functions are loaded, not built" begin

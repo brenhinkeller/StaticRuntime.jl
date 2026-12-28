@@ -132,7 +132,7 @@ const DETAIL_CHARS = something(tryparse(Int, get(ENV, "TEST_DETAIL", "")), 300)
 check_folded() = get(ENV, "TEST_FOLDED", "1") != "0" # (on unless `TEST_FOLDED=0`; `TEST_FOLDED=report` lists the cases instead of failing them)
 
 """
-    check_cases(cases; broken = (), folded_ok = (), batch = true, chunk = 24, kwargs...)
+    check_cases(cases; broken = (), folded_ok = (), exact = (), batch = true, chunk = 24, kwargs...)
 
 Each element of `cases` is a testset: the program of a zero-argument function has to compile, and give what the function gives in Julia (what it writes, and its result: see
 `static_status`). An element is `name => f`, or a function (named by its name). The names in `broken` are the cases that don't work yet: when one does, it is an unexpected pass
@@ -141,9 +141,18 @@ that has to be taken off the list. A case fails if the compiler runs it (unless 
 
 The cases have to be independent of each other: they are compiled in groups of `chunk` (`batch = true`), each group as one program that runs them in turn, which is much faster than a
 program for each; a group that does not pass is compiled again case by case, so that what is said of a case is what it would be on its own. `kwargs` are the options of the compilation.
+
+The names in `exact` are cases whose output is made of every digit of a number (a checksum of the bits of a result, a count of the steps of a solver, a plot of a trajectory): they are compiled with
+`optimize = false`, since an optimized program is not promised to give Julia's last digits (`reassoc`, `ffp_contract` and `vector_math` change them), where the others are compiled as the keywords say.
 """
-function check_cases(cases; broken = (), folded_ok = (), batch::Bool = true, chunk::Int = 24, kwargs...)
+function check_cases(cases; broken = (), folded_ok = (), exact = (), batch::Bool = true, chunk::Int = 24, kwargs...)
     named = [c isa Pair ? c : string(nameof(c)) => c for c in cases]
+    if !isempty(exact) && !haskey(kwargs, :optimize) && StaticRuntime.default_optimize() !== false
+        pinned = filter(c -> first(c) in exact, named)
+        rest = filter(c -> !(first(c) in exact), named)
+        isempty(rest) || check_cases(rest; broken, folded_ok, batch, chunk, kwargs...)
+        return check_cases(pinned; broken, folded_ok, batch, chunk, optimize = false, kwargs...)
+    end
     # (`STATIC_RUNTIME_SURVEY=<report.tsv>`: not the tests, a survey of what the cases do as programs for WebAssembly (see `bench/wasm_survey.jl`), which needs Node.js 24: `STATIC_RUNTIME_NODE`)
     if !isempty(get(ENV, "STATIC_RUNTIME_SURVEY", ""))
         frames = [string(f.file) for f in stacktrace() if occursin(r"test[/\\](core|packages)[/\\]", string(f.file))]

@@ -73,7 +73,7 @@ sc_ensemble_problem() = EnsembleProblem(ODEProblem(sc_decay!, [1.0, 1.0], (0.0, 
         "Rosenbrock23, in place" => sc_coupled(Rosenbrock23()),
         "ImplicitEuler, in place" => () -> (sol = solve(ODEProblem(sc_decay!, [1.0, 1.0], (0.0, 1.0), opaque(2.0)), ImplicitEuler()); println(round.(sol.u[end]; digits = 3)); 0),
         "the README example: Lorenz, plotted with UnicodePlots" => () -> sc_readme_example([opaque("28")]),
-    ]; batch = false) # (a program for each case: the first 24 as one program had not been compiled after half an hour, and the cases one by one take 5 to 15 seconds each, a minute for the stiff solvers in place, of which there are two: the others
+    ], batch = false, exact = ("ODEProblem(f, ...), SVector", "the README example: Lorenz, plotted with UnicodePlots")) # (a program for each case: the first 24 as one program had not been compiled after half an hour, and the cases one by one take 5 to 15 seconds each, a minute for the stiff solvers in place, of which there are two: the others
     # of them (`Rodas5P`, and `FullSpecialize` for `Rosenbrock23`) would take the test over the six minutes that a package may have)
 
     @testset "Other stiff methods, and the integrator" begin
@@ -91,12 +91,12 @@ sc_ensemble_problem() = EnsembleProblem(ODEProblem(sc_decay!, [1.0, 1.0], (0.0, 
             "init and solve!"            => () -> (integ = init(ODEProblem(sc_decay!, [1.0, 1.0], (0.0, 1.0), opaque(2.0)), Tsit5()); sol = solve!(integ); println(round(sol.u[end][1]; digits = 5)); 0),
             "reinit!"                    => () -> (integ = init(ODEProblem(sc_decay!, [1.0, 1.0], (0.0, 1.0), opaque(2.0)), Tsit5()); solve!(integ); reinit!(integ); solve!(integ); println(round(integ.u[1]; digits = 5)); 0),
             "retcode"                    => () -> (sol = solve(ODEProblem(sc_decay!, [1.0, 1.0], (0.0, 1.0), opaque(2.0)), Tsit5()); println(sol.retcode == ReturnCode.Success); 0),
-        ]; batch = false)
+        ], batch = false, exact = ("QNDF, in place",)) # (the number of steps)
         check_cases([
             "FBDF, in place"             => sc_coupled(FBDF()),
             "sparse jac_prototype, Rodas5P, default linsolve" => () -> (f = ODEFunction(sc_heat!; jac_prototype = sc_tridiagonal()); sol = solve(ODEProblem(f, sc_heat_u0(), (0.0, 1.0), opaque(1.0)), Rodas5P()); println(round(sum(sol.u[end]); digits = 5)); 0),
             "sparse jac_prototype, FBDF" => () -> (f = ODEFunction(sc_heat!; jac_prototype = sc_tridiagonal()); sol = solve(ODEProblem(f, sc_heat_u0(), (0.0, 1.0), opaque(1.0)), FBDF(linsolve = KLUFactorization())); println(round(sum(sol.u[end]); digits = 5)); 0),
-        ]; batch = false)
+        ], batch = false, exact = ("FBDF, in place",)) # (the number of steps)
         # (what does not compile yet: an `EnsembleProblem`)
         check_cases([
             "EnsembleProblem, serial"    => () -> (sol = solve(sc_ensemble_problem(), Tsit5(), EnsembleSerial(); trajectories = 4); println(round(sum(s.u[end][1] for s in sol.u); digits = 5)); 0),

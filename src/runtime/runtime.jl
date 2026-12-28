@@ -152,7 +152,7 @@ function rename_julia_setjmp!(mod::LLVM.Module)
     return mod
 end
 
-function link_runtime_resolving!(mod::LLVM.Module; system::System = host_system(), arch::Symbol = Sys.ARCH, nthreads::Int = 0, strict::Bool = true, stub_errors::Bool = true, allow = (), gc = Sys.isapple() || Sys.islinux() ? :auto : false, libraries::Symbol = :system, bounded::Bool = false, machine = nothing, optimize::Union{Bool, Symbol} = false, align_loops::Int = 0, cfunctions::AbstractVector{CFunctionRoot} = CFunctionRoot[], libraries_used::Base.RefValue{LibraryPlan} = Ref(LibraryPlan()), strip::Bool = false, known_objects::AbstractVector = Any[], random_numbers::Bool = false)
+function link_runtime_resolving!(mod::LLVM.Module; system::System = host_system(), arch::Symbol = Sys.ARCH, nthreads::Int = 0, strict::Bool = true, allow = (), gc = Sys.isapple() || Sys.islinux() ? :auto : false, libraries::Symbol = :system, bounded::Bool = false, machine = nothing, optimize::Union{Bool, Symbol} = false, align_loops::Int = 0, cfunctions::AbstractVector{CFunctionRoot} = CFunctionRoot[], libraries_used::Base.RefValue{LibraryPlan} = Ref(LibraryPlan()), strip::Bool = false, known_objects::AbstractVector = Any[], random_numbers::Bool = false)
     # (`libraries = :error`: what the program calls of libraries is said now, before the lookups are resolved, with where in the Julia code it is)
     if libraries === :error
         calls = library_calls(mod)
@@ -185,10 +185,8 @@ function link_runtime_resolving!(mod::LLVM.Module; system::System = host_system(
     link_finalizers!(mod)
     resolve_lazy_lookups!(mod, system)
     define_aborting_functions!(mod)
-    if stub_errors
-        stubbed = stub_error_paths!(mod; allow)
-        isempty(stubbed) || @debug "Code that needs the Julia runtime, and is only on the way to an error, was replaced by a stop with a message" count = length(stubbed) first = first(stubbed, 5) _id = :static_error_paths
-    end
+    stubbed = stub_error_paths!(mod; allow)
+    isempty(stubbed) || @debug "Code that needs the Julia runtime, and is only on the way to an error, was replaced by a stop with a message" count = length(stubbed) first = first(stubbed, 5) _id = :static_error_paths
     if strict
         dynamic = dynamic_runtime_calls(mod; allow)
         addresses = UInt[]
@@ -316,9 +314,36 @@ end
 # that are only called from them. A path that is rarely run and returns is not here (it can be that, and not an error):
 # this is what is known, and not all that is cold.
 function cold_functions(mod::LLVM.Module)
-    marked = Set{LLVM.Function}(fn for fn in LLVM.functions(mod) if !LLVM.isdeclaration(fn) &&
+    entries = entry_functions(mod)
+    marked = Set{LLVM.Function}(fn for fn in LLVM.functions(mod) if !LLVM.isdeclaration(fn) && !(fn in entries) &&
                                 any(a -> a in collect(LLVM.function_attributes(fn)), (LLVM.EnumAttribute("cold"), LLVM.EnumAttribute("noreturn"))))
-    return error_functions(mod, Dict{LLVM.Function, Set{LLVM.BasicBlock}}(); seeds = marked)
+    return error_functions(mod, Dict{LLVM.Function, Set{LLVM.BasicBlock}}(); seeds = marked, entries)
+end
+
+# The functions that are where the code of the program begins, and never return, so that all of what they do is on a path to an `unreachable`, as an error is: the target of a `@cfunction` (which the entry point
+# calls where it can't be reached, to keep it), and what only those call and do not return from: a task begins in one, and the code of the task is the program, not the way to an error.
+function entry_functions(mod::LLVM.Module)
+    noreturn = LLVM.EnumAttribute("noreturn")
+    entries = Set{LLVM.Function}(fn for fn in LLVM.functions(mod) if !LLVM.isdeclaration(fn) && startswith(LLVM.name(fn), "julia_cfunction_target_"))
+    sites = Dict{LLVM.Function, Vector{LLVM.Instruction}}()
+    for fn in LLVM.functions(mod)
+        LLVM.isdeclaration(fn) && continue
+        fn in entries && continue
+        noreturn in collect(LLVM.function_attributes(fn)) || continue
+        list = call_sites(fn)
+        list === nothing || isempty(list) || (sites[fn] = list)
+    end
+    changed = true
+    while changed
+        changed = false
+        for (fn, list) in sites
+            fn in entries && continue
+            all(inst -> LLVM.parent(LLVM.parent(inst)) in entries, list) || continue
+            push!(entries, fn)
+            changed = true
+        end
+    end
+    return entries
 end
 
 # The code that is rarely run is optimized for size (`optsize` and `minsize`, as `-Oz` does): the code that runs only to

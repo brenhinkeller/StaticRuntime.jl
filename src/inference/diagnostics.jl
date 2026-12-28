@@ -72,7 +72,7 @@ function show_inference_error(io::IO, e::InferenceError)
         println(io, "\n", note)
     end
     print(io, "\nHints: a type that is only known when the program runs (`Val(n)`, `SVector{n}`, a `Vector` where a `Tuple` or `SVector` is meant) is the usual cause; ",
-          "give it as a constant, or in the type of an argument. `strict = false` does not help here: the return type has to be concrete.")
+          "give it as a constant, or in the type of an argument. `allow_unsafe = true` does not help here: the return type has to be concrete.")
 end
 
 # the global variable that is not `const` that an argument is (read directly, or by a statement before), or `nothing`

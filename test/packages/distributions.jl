@@ -6,10 +6,10 @@ using Distributions
         check_cases([
                 "Normal pdf" => @opaque(() -> r6(pdf(Normal(1.0, 2.0), 0.5))),
                 "Normal logpdf" => @opaque(() -> r6(logpdf(Normal(1.0, 2.0), 0.5))),
-                "Normal cdf"        => () -> r6(cdf(Normal(1.0, 2.0), 0.5)),
+                "Normal cdf"        => @opaque(() -> r6(cdf(Normal(1.0, 2.0), 0.5))),
                 "Normal quantile" => @opaque(() -> r6(quantile(Normal(1.0, 2.0), 0.3))),
                 "Normal mean/var" => @opaque(() -> (d = Normal(1.0, 2.0); r6(mean(d) + var(d) + std(d) + entropy(d)))),
-                "Normal ccdf"       => () -> r6(ccdf(Normal(), 1.5)),
+                "Normal ccdf"       => @opaque(() -> r6(ccdf(Normal(), 1.5))),
                 "Normal mgf" => @opaque(() -> r6(mgf(Normal(0.1, 0.5), 0.3))),
             ])
     end
@@ -25,7 +25,7 @@ using Distributions
                 "Beta quantile"     => () -> r6(quantile(Beta(2.0, 3.0), 0.3)),
                 "Beta mean/var"     => () -> (d = Beta(2.0, 3.0); r6(mean(d) + var(d) + entropy(d))),
                 "Cauchy" => @opaque(() -> (d = Cauchy(0.0, 2.0); r6(pdf(d, 1.0) + cdf(d, 1.0) + quantile(d, 0.7)))),
-                "LogNormal"         => () -> (d = LogNormal(0.5, 0.8); r6(pdf(d, 1.0) + cdf(d, 1.0) + quantile(d, 0.7) + mean(d))),
+                "LogNormal"         => @opaque(() -> (d = LogNormal(0.5, 0.8); r6(pdf(d, 1.0) + cdf(d, 1.0) + quantile(d, 0.7) + mean(d)))),
                 "Weibull"           => () -> (d = Weibull(1.5, 2.0); r6(pdf(d, 1.0) + cdf(d, 1.0) + quantile(d, 0.7) + mean(d))),
                 "Laplace" => @opaque(() -> (d = Laplace(0.5, 2.0); r6(pdf(d, 1.0) + cdf(d, 1.0) + quantile(d, 0.7)))),
                 "Logistic" => @opaque(() -> (d = Logistic(0.5, 2.0); r6(pdf(d, 1.0) + cdf(d, 1.0) + quantile(d, 0.7)))),
@@ -47,7 +47,7 @@ using Distributions
     end
     @testset "Truncated distributions and mixtures" begin
         check_cases([
-                "Truncated Normal"  => () -> (d = truncated(Normal(0, 1), -1, 2); r6(pdf(d, 0.5) + cdf(d, 0.5) + mean(d))),
+                "Truncated Normal"  => @opaque(() -> (d = truncated(Normal(0, 1), -1, 2); r6(pdf(d, 0.5) + cdf(d, 0.5) + mean(d)))),
                 "MixtureModel"      => () -> (d = MixtureModel([Normal(0, 1), Normal(3, 1)], [0.4, 0.6]); r6(pdf(d, 1.0) + cdf(d, 1.0) + mean(d))),
             ])
     end
@@ -105,7 +105,7 @@ using Distributions
     @testset "Special functions" begin
         check_cases([
                 "logsumexp"         => () -> r6(Distributions.StatsFuns.logsumexp([1.0, 2.0, 3.0])),
-                "erf/erfc"          => () -> r6(Distributions.StatsFuns.normcdf(0.3) + Distributions.StatsFuns.normpdf(0.3)),
+                "erf/erfc"          => @opaque(() -> r6(Distributions.StatsFuns.normcdf(0.3) + Distributions.StatsFuns.normpdf(0.3))),
                 "gamma_inc"         => () -> r6(Distributions.StatsFuns.gammacdf(2.0, 1.5, 1.2)),
                 "betacdf"           => () -> r6(Distributions.StatsFuns.betacdf(2.0, 3.0, 0.3)),
             ])

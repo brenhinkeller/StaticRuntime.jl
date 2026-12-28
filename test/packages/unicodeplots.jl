@@ -43,5 +43,5 @@ using UnicodePlots
         "scatterplot"                 => () -> (println(scatterplot([1.0, 2.0, 3.5, 4.0 + opaque(0.0)], [2.0, 1.0, 3.0, 5.0]; width = 30, height = 8)); 0),
         "barplot of floats"           => () -> (println(barplot(["a", "bb", "ccc"], [1.5, 2.25 + opaque(0.0), 3.0]; title = "Bars")); 0),
         "histogram of floats"         => () -> (println(histogram([1.0, 2.5, 2.7, 3.1, 3.3, 3.9 + opaque(0.0), 4.4, 4.6, 5.0]; nbins = 4)); 0),
-    ])
+    ]; exact = ("BlockCanvas",)) # (which character a point is drawn in depends on the last digits)
 end

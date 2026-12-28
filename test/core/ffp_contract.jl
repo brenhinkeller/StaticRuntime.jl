@@ -28,10 +28,10 @@ power_main() = (println(power(hidden(1.2345), hidden(7.5))); 0)
         @test split(read(`$(exe(contract_main; ffp_contract = true))`, String))[1] == string(fma(1.0 + 2.0^-27, 1.0 + 2.0^-27, -(1.0 + 2.0^-26)))
     end
     @test split(read(`$(exe(power_main; ffp_contract = true))`, String))[1] == string(power(1.2345, 7.5))
-    # (WebAssembly has no scalar `fma`: `:auto` is off there, with `optimize` too)
+    # (WebAssembly has no scalar `fma`: `:auto` is off there, with `optimize` too, and `true` asks for it: the fused operations are made, and not refused)
     wasm_ir(; optimize = false, kwargs...) = read(compile_executable(StaticRuntime.make_main(contract_main), (Int, Ptr{Ptr{UInt8}}), mktempdir(), "p"; target = "wasm64-unknown-unknown", output = :llvmir, optimize, kwargs...), String)
     @test flagged(wasm_ir(; optimize = :llvm)) == flagged(wasm_ir(; optimize = :llvm, ffp_contract = false))
-    @test_throws ArgumentError compile_executable(StaticRuntime.make_main(contract_main), (Int, Ptr{Ptr{UInt8}}), mktempdir(), "p"; target = "wasm64-unknown-unknown", ffp_contract = true)
+    @test flagged(wasm_ir(; ffp_contract = true)) > flagged(wasm_ir(; optimize = :llvm))
 end
 
 # The sum of a loop is not fused where its product is not in the chain of the sum (`chain_product` of src/runtime/contract.jl): the loop of a dot product, which is made longer by the fusing

@@ -301,7 +301,7 @@ shell> node build/primes.mjs 30
 The 10 primes up to 30: [2, 3, 5, 7, 11, 13, 17, 19, 23, 29]
 ```
 
-`optimize = true` runs `wasm-opt` of Binaryen over the module afterwards, which optimizes the module. In a page, the program belongs in a Web Worker, and `run('primes.wasm', { args, files, stdout })` of `primes.browser.mjs` gives it the files that it may open and what to do with its output. Programs that use processes or `Mmap` are refused when compiling, with a list of what they need. See [Cross-compiling](docs/src/cross.md) for the memory, the collector, and the browser host.
+`optimize = true` runs `wasm-opt` of Binaryen over the module afterwards, which optimizes the module (and, as for any target, the optimizer of LLVM once more on the whole program: `optimize = :wasm` is `wasm-opt` alone, see [Options that change speed and size](docs/src/performance.md)). In a page, the program belongs in a Web Worker, and `run('primes.wasm', { args, files, stdout })` of `primes.browser.mjs` gives it the files that it may open and what to do with its output. Programs that use processes or `Mmap` are refused when compiling, with a list of what they need. See [Cross-compiling](docs/src/cross.md) for the memory, the collector, and the browser host.
 
 Regular expressions, linear algebra (most of BLAS and LAPACK, `lu`, `qr`, `svd`, the eigenproblems, ...), sparse factorizations (with `using PureKLU`), and `MersenneTwister` are written in Julia for WebAssembly (see `libraries=:replace` above). Big numbers (`BigInt`, `BigFloat`) and the packages that need a native library are not available there.
 
@@ -364,7 +364,7 @@ What compiles to a standalone binary (the arguments of the command line included
 
 `test/` is the up-to-date list of what is checked, and `test/core/limitations.jl` of what is refused, and what happens then.
 
-Code that we know can't work in a standalone binary is rejected when compiling, with an explanation (one can set `strict = false` to compile it anyway, though this is not recommended).
+Code that we know can't work in a standalone binary is rejected when compiling, with an explanation (one can set `allow_unsafe = true` to compile it anyway, though this is not recommended).
 
 ### How it works
 

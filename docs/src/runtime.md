@@ -97,7 +97,7 @@ The following cases stop the program with a message on the **standard error** (w
 * `rethrow()` outside a `catch`: `fatal: rethrow() outside catch`.
 * A call that no method fits (`nothing + 1`; a constructor given arguments that none takes) says which function or type it was. A type assertion that fails says the type that was wanted and where it is (`TypeError: in typeassert, expected String (in f, at file.jl:12 in `f`)`), and `BoundsError`s and `UndefVarError`s of the runtime say where they are.
 
-Code that needs dynamic dispatch, or other things from the Julia runtime, is not an exception matter: it is rejected when compiling, by default (see [Code that needs the Julia runtime is rejected](@ref)). With `strict = false`, it compiles and aborts with `Dynamic behavior is not supported in standalone binaries (...)` if the call is reached.
+Code that needs dynamic dispatch, or other things from the Julia runtime, is not an exception matter: it is rejected when compiling, by default (see [Code that needs the Julia runtime is rejected](@ref)). With `allow_unsafe = true`, it compiles and aborts with `Dynamic behavior is not supported in standalone binaries (...)` if the call is reached.
 
 ## Type tags
 

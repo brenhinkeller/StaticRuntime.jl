@@ -16,8 +16,8 @@
 const SLOT_PASS_LIMIT = 8
 # Every read of a slot that was given the types that were stored in it is checked (`check_slot_reads!`, optimize.jl):
 # the program stops if the value is of another type, as it would be if a store were missed. It is on when the
-# compilation is `strict` (the default), and `STATIC_RUNTIME_CHECK_TYPES=0` turns it off (`1` turns it on for `strict =
-# false`); it costs nothing that could be measured in the benchmarks of `bench/dispatch.jl` (see `Settings`)
+# compilation is `strict` (the default), and `STATIC_RUNTIME_CHECK_TYPES=0` turns it off (`1` turns it on for `allow_unsafe =
+# true`); it costs nothing that could be measured in the benchmarks of `bench/dispatch.jl` (see `Settings`)
 # the number of the types of the universe that a compilation adds (the types of a program that is compiled: more are not
 # added, so that what is found settles)
 const UNIVERSE_LIMIT = 512
