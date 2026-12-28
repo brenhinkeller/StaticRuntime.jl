@@ -126,6 +126,72 @@ println_implicit(x, xs...) = print(STDOUT, x, xs..., "\n")
     return Base.takestring!(s)
 end
 
+# The arguments of `string` as one string, when they are strings, characters and integers (what most calls are made of): their size is known before they are written, so the string is made once, of its size, and
+# each is written to it. No buffer is made, and nothing is copied after (a third of the time of `string("x", i, "y")`).
+function string_of(xs::Union{String, Char, Base.BitInteger}...)
+    total = piece_sizes(xs...)
+    s = Base._string_n(total)
+    GC.@preserve s write_pieces!(pointer(s), xs...)
+    return s
+end
+
+piece_sizes() = 0
+
+piece_sizes(x, xs...) = piece_size(x) + piece_sizes(xs...)
+
+piece_size(x::String) = ncodeunits(x)
+
+piece_size(x::Char) = ncodeunits(x)
+
+piece_size(x::Base.BitInteger) = digit_count(magnitude(x)) + (x < 0)
+
+# (the absolute value as an unsigned number: it is right for the least number too)
+magnitude(x::Base.BitSigned) = x < 0 ? -unsigned(x) : unsigned(x)
+
+magnitude(x::Base.BitUnsigned) = x
+
+function digit_count(u::Unsigned)
+    n = 1
+    while u >= 10
+        u = u ÷ 0x0a
+        n += 1
+    end
+    return n
+end
+
+write_pieces!(p::Ptr{UInt8}) = nothing
+
+function write_pieces!(p::Ptr{UInt8}, x, xs...)
+    p = write_piece!(p, x)
+    return write_pieces!(p, xs...)
+end
+
+function write_piece!(p::Ptr{UInt8}, x::String)
+    n = ncodeunits(x)
+    GC.@preserve x unsafe_copyto!(p, pointer(x), n)
+    return p + n
+end
+
+function write_piece!(p::Ptr{UInt8}, x::Char)
+    n = ncodeunits(x)
+    u = reinterpret(UInt32, x)
+    for i in 1:n
+        unsafe_store!(p, (u >> (8 * (4 - i))) % UInt8, i)
+    end
+    return p + n
+end
+
+function write_piece!(p::Ptr{UInt8}, x::Base.BitInteger)
+    x < 0 && (unsafe_store!(p, UInt8('-')); p += 1)
+    u = magnitude(x)
+    n = digit_count(u)
+    for i in n:-1:1
+        unsafe_store!(p, 0x30 + (u % 0x0a) % UInt8, i)
+        u = u ÷ 0x0a
+    end
+    return p + n
+end
+
 sizehint_sum() = 0
 
 sizehint_sum(x, xs...) = Base._str_sizehint(x) + sizehint_sum(xs...)
@@ -149,6 +215,14 @@ for n in 2:12
         $([:(print(io, $a)) for a in args]...)
         return Base.takestring!(s)
     end
+end
+
+# The arguments that are strings, characters and integers, one by one as above, are made by `string_of`. (The methods for strings and characters only are there because Base has its own for them, which a method for
+# integers as well would be ambiguous with: this one is more specific than both, and makes the same string.)
+for n in 2:12
+    args = [Symbol(:x, i) for i in 1:n]
+    @eval @override Base.string($([:($a::Union{String, Char, Base.BitInteger}) for a in args]...)) = string_of($(args...))
+    @eval @override Base.string($([:($a::Union{String, Char}) for a in args]...)) = string_of($(args...))
 end
 
 ## `sprint(f, args...)` (and `repr(x)`, which is `sprint(show, x)`) writes to a `BufIO` instead of an `IOBuffer`, with

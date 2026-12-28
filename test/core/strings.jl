@@ -72,6 +72,20 @@ end
         ])
 end
 
+# `string` of strings, characters and integers makes the string of its size at once, and writes each to it (the others are printed to a buffer)
+@testset "string of pieces of a known size" begin
+    check_cases([
+            "negative and zero"       => () -> (println(string("a", -45, 0, "b", 7)); 0),
+            "the least and greatest"  => () -> (println(string(typemin(Int64), "|", typemax(Int64), "|", typemin(Int8), "|", typemax(UInt64), "|", typemin(Int128))); 0),
+            "unsigned and small ints" => () -> (println(string(0x05, UInt16(65535), Int8(-128), UInt8(255), 'x')); 0),
+            "characters of each size" => () -> (println(string('a', 'é', '€', '😀', "ü")); 0),
+            "empty strings"           => () -> (println(string("", 12, "", "", 'c', "")); 0),
+            "a pair of ints"          => () -> (n = 0; for i in (-1000, -99, -10, -9, 0, 9, 10, 99, 100, 12345, 999999); n += 31n + length(string(i, i)); end; n),
+            "with a Bool and a float" => () -> (println(string("a", 1, true, 2.5, 'c', "z")); 0),
+            "ints parsed back"        => () -> (s = 0; for i in -50:50:5000; s += parse(Int, string(i, "")); end; s),
+        ])
+end
+
 
 # the keys of a dictionary that are Strings are compared by their text (`===` of two Strings is `jl_egal__unboxed`),
 # also when they are not the same object
