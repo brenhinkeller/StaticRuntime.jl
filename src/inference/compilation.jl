@@ -30,6 +30,11 @@ const DEFAULT_SLOT_LIMIT = 64     # the most types that a slot holds before it i
 
 What the keywords of the compilation and the environment (`STATIC_RUNTIME_...`, for debugging and the tests) say when it starts.
 """
+# What `vector_math` is for a compilation: for all the functions that have a polynomial, for none, or for those whose names are in the tuple (`vector_math = :auto` on a target that some of them are no faster on)
+const VectorMath = Union{Bool, Tuple{Vararg{Symbol}}}
+vector_math_selected(vector_math::Bool, @nospecialize(f)) = vector_math
+vector_math_selected(vector_math::Tuple{Vararg{Symbol}}, @nospecialize(f)) = f isa Function && nameof(f) in vector_math
+
 struct Settings
     strict::Bool
     slots::Symbol                   # slot types: `:on`, `:observe` (found, not used) or `:off` (`STATIC_RUNTIME_SLOTS` = 1, observe, 0)
@@ -49,12 +54,12 @@ struct Settings
     regexes::Vector{Tuple{String, UInt32}} # `regexes`: the patterns of the `Regex`es that the program makes when it runs, which `libraries = :replace` makes a program for (the others are those that are constants of the program)
     nthreads::Int                   # `nthreads` of `compile_executable`: 0 (tasks run to their end on one stack) or 1 (tasks have stacks of their own: see overrides/tasks.jl)
     wide_rng::Bool                  # `wide_rng` of `compile_executable`: `rand()` is made of eight lanes (overrides/wide_rng.jl)
-    vector_math::Bool               # `vector_math` of `compile_executable`: `exp` is made of the polynomial that vectorizes (overrides/vector_math.jl)
+    vector_math::VectorMath         # `vector_math` of `compile_executable`: `exp` is made of the polynomial that vectorizes (overrides/vector_math.jl): of all the functions that have one, or of those that are named
     reassoc::Bool                   # `reassoc` of `compile_executable`: the operations of the author's code may be reordered (marked before the first optimization: see `optimize!` in llvm.jl)
 end
 
 function Settings(; strict::Bool = true, replace_libs::Bool = false, split_limit::Int = DEFAULT_SPLIT_LIMIT, dispatch_limit::Int = DEFAULT_DISPATCH_LIMIT, slot_limit::Int = DEFAULT_SLOT_LIMIT,
-                  regexes::Vector{Tuple{String, UInt32}} = Tuple{String, UInt32}[], nthreads::Int = 0, wide_rng::Bool = false, vector_math::Bool = false, reassoc::Bool = false)
+                  regexes::Vector{Tuple{String, UInt32}} = Tuple{String, UInt32}[], nthreads::Int = 0, wide_rng::Bool = false, vector_math::VectorMath = false, reassoc::Bool = false)
     mode = get(ENV, "STATIC_RUNTIME_SLOTS", "on")
     check = get(ENV, "STATIC_RUNTIME_CHECK_TYPES", "")
     return Settings(strict,

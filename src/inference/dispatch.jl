@@ -654,7 +654,7 @@ function target_replacement(@nospecialize(f), @nospecialize(argtypes) = nothing)
     c === nothing && return target_replacement(REGISTRY.replacements, default_target(), false, f, argtypes)
     return target_replacement(c.registered.replacements, c.target, c.settings.replace_libs, f, argtypes; vector_math = c.settings.vector_math)
 end
-function target_replacement(replacements, target::Target, replace_libs::Bool, @nospecialize(f), @nospecialize(argtypes) = nothing; vector_math::Bool = false)
+function target_replacement(replacements, target::Target, replace_libs::Bool, @nospecialize(f), @nospecialize(argtypes) = nothing; vector_math::VectorMath = false)
     isempty(replacements) && return nothing
     g = covering_replacement(get(replacements, system_symbol(system_of(target)), nothing), f, argtypes)
     g === nothing || return g
@@ -662,7 +662,7 @@ function target_replacement(replacements, target::Target, replace_libs::Bool, @n
     g = covering_replacement(replace_libs ? get(replacements, :replace, nothing) : nothing, f, argtypes)
     g === nothing || return g
     # (`:vector_math`, with `vector_math` on: what is made of polynomials that the vectorizer can use, in the place of Julia's, in `overrides/vector_math.jl`)
-    g = covering_replacement(vector_math ? get(replacements, :vector_math, nothing) : nothing, f, argtypes; splats = false)
+    g = covering_replacement(vector_math_selected(vector_math, f) ? get(replacements, :vector_math, nothing) : nothing, f, argtypes; splats = false)
     g === nothing || return g
     # (`:cross`: for every program that is made for another target than the host's: what a function of a library is, where there is no library to call)
     return covering_replacement(is_cross(target) ? get(replacements, :cross, nothing) : nothing, f, argtypes)

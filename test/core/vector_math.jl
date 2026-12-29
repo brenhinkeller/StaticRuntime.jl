@@ -10,11 +10,39 @@
 
     @testset "the option" begin
         stages(o) = StaticRuntime.optimize_stages(o)
-        @test StaticRuntime.resolve_vector_math(:auto, stages(true)) && !StaticRuntime.resolve_vector_math(:auto, stages(false))
-        @test StaticRuntime.resolve_vector_math(true, stages(false)) && !StaticRuntime.resolve_vector_math(false, stages(true))
-        @test_throws ArgumentError StaticRuntime.resolve_vector_math(:sometimes, stages(true))
+        target(triple) = StaticRuntime.cross_target(triple)
+        x86, wasm, arm = target("x86_64-unknown-linux-gnu"), target("wasm64-unknown-unknown"), target("aarch64-unknown-linux-gnu")
+        @test StaticRuntime.resolve_vector_math(:auto, stages(false), x86) === false
+        @test StaticRuntime.resolve_vector_math(true, stages(false), x86) === true && StaticRuntime.resolve_vector_math(false, stages(true), x86) === false
+        @test_throws ArgumentError StaticRuntime.resolve_vector_math(:sometimes, stages(true), x86)
         # (`:O2`, `:O3` and `:llvm` are the optimizer of LLVM alone: what the program computes is Julia's)
-        @test !any(o -> StaticRuntime.resolve_vector_math(:auto, stages(o)), (:O2, :O3, :llvm)) && StaticRuntime.resolve_vector_math(true, stages(:O2))
+        @test all(o -> StaticRuntime.resolve_vector_math(:auto, stages(o), x86) === false, (:O2, :O3, :llvm)) && StaticRuntime.resolve_vector_math(true, stages(:O2), x86) === true
+        # (what `:auto` is for vectors of 128, 256 and 512 bits: each has the functions of the one before and more)
+        group(bits) = StaticRuntime.auto_vector_math(StaticRuntime.system_of(x86), bits)
+        @test group(128) == StaticRuntime.VECTOR_MATH_128 && group(256) == StaticRuntime.VECTOR_MATH_256 && group(512) == StaticRuntime.VECTOR_MATH_512
+        @test issubset(group(128), group(256)) && issubset(group(256), group(512)) && length(group(128)) < length(group(256)) < length(group(512))
+        @test !any(f -> f in group(512), (:asin, :acos, :tanh, :exp10)) && :exp in group(256) && !(:exp in group(128)) && :sin in group(512) && !(:sin in group(256))
+        # (the width of the vectors of a program for x86-64: the CPU, or `vector_width`; AArch64 has 128)
+        machine(cpu, features = "") = (; triple = "x86_64-unknown-linux-gnu", cpu, features)
+        bits(args...) = StaticRuntime.x86_vector_bits(machine(args...))
+        @test bits("generic") == 128 && bits("x86-64") == 128 && bits("sandybridge") == 128
+        @test bits("haswell") == 256 && bits("znver3") == 256 && bits("generic", "+avx2,+fma") == 256
+        @test bits("skylake-avx512") == 256 && bits("skylake-avx512", "-prefer-128-bit,-prefer-256-bit") == 512 && bits("generic", "+avx512f,-prefer-256-bit") == 512
+        @test bits("skylake-avx512", "+prefer-128-bit") == 128 && bits("haswell", "+prefer-128-bit") == 128
+        @test StaticRuntime.vector_bits(x86) == 128 && StaticRuntime.vector_bits(arm) == 128
+        # (the CPUs of AArch64 with SVE that is wider than the 128 bits of NEON; the others, with their own, are 128)
+        wide(cpu) = StaticRuntime.vector_bits(StaticRuntime.cross_target("aarch64-unknown-linux-gnu"; cpu))
+        @test wide("neoverse-v1") == 256 && wide("a64fx") == 512 && wide("neoverse-n2") == 128 && wide("neoverse-v2") == 128 && wide("apple-m1") == 128 && wide("generic") == 128
+        @test StaticRuntime.vector_bits(StaticRuntime.with_vector_width(StaticRuntime.cross_target("x86_64-unknown-linux-gnu"; cpu = "skylake-avx512"), 512)) == 512
+        # (`:auto` on the vectors of 128 bits is the functions that are faster there, `true` is all of them, and WebAssembly has all of them: there is no `libm` there)
+        picked = StaticRuntime.resolve_vector_math(:auto, stages(true), arm)
+        @test picked isa Tuple{Vararg{Symbol}} && :log in picked && :sqrt in picked && !(:sin in picked) && !(:exp in picked)
+        @test StaticRuntime.resolve_vector_math(true, stages(true), arm) === true && StaticRuntime.resolve_vector_math(:auto, stages(true), wasm) === true
+        @test StaticRuntime.resolve_vector_math(:auto, stages(false), arm) === false
+        # (the calls that are replaced are those that are named: `log` and `sqrt` are, `sin` and `exp` are not, and every one is with `true`)
+        replaced(f, vm) = StaticRuntime.target_replacement(StaticRuntime.REGISTRY.replacements, arm, false, f; vector_math = vm) !== nothing
+        @test replaced(Base.log, picked) && replaced(Base.sqrt, picked) && !replaced(Base.sin, picked) && !replaced(Base.exp, picked)
+        @test replaced(Base.sin, true) && replaced(Base.exp, true) && !replaced(Base.sin, false) && !replaced(Base.log, false)
     end
 
     @testset "how far they are from the true values" begin
@@ -77,6 +105,7 @@
     end
 
     @testset "the numbers that are not ordinary" begin
+        Random.seed!(13)
         same(a, b) = a === b || (isnan(a) && isnan(b))
         v = SR.vector_exp
         @test v(0.0) === 1.0 && v(-0.0) === 1.0 && v(Inf) === Inf && v(-Inf) === 0.0 && isnan(v(NaN))
