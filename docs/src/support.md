@@ -567,7 +567,7 @@ Two things that these packages do are done by extensions: `FunctionWrappers` kee
 Enzyme makes the code of a derivative when `autodiff` is called, and calls it at an address of the process that compiles, which a program does not have. An extension (`ext/StaticRuntimeEnzymeExt.jl`) compiles a call of `autodiff` as one of `autodiff_deferred`, which Enzyme made for the kernels of GPUs, and which leaves the code of the derivative to the compiler that the call is in. It gives the same values: `autodiff_deferred` can also be called by name.
 `x^y` of two floats is a function of Julia (`pow_body`) that works on the bits of the number, whose derivative Enzyme can't find once it is inlined, and the extension gives it as a rule (`EnzymeRules`). The compiled code for a derivative is for `Float32` and `Float64`, and as small as other code (a derivative of a scalar function is 50 to 100 kB for WebAssembly or an executable).
 Not tested on Windows: the tests need Enzyme itself to run in Julia there, which fails (`jl_get_pgcstack_resolved` is not found by its JIT, with Julia 1.14.0-beta2). Not tested: `autodiff_thunk` and the split modes, `BatchDuplicated`, rules of your own (`EnzymeRules` for a function of your program should work, as they are Julia code that the compiler sees), and derivatives through linear algebra or other libraries.
-Enzyme needs its `main` branch for Julia 1.14 (the release of Enzyme does not load there yet: `]add Enzyme#main`).
+Enzyme 0.13.233 or later (the registered releases) works with Julia 1.14.
 
 ### JuMP
 

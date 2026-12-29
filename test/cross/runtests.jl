@@ -13,6 +13,7 @@ include("check.jl") # (`run_program`: what a program prints and its exit status)
     include_timed("targets.jl")
     include_timed("cosmopolitan.jl")
     include_timed("wasm.jl")
+    include_timed("vectorize.jl")
     include_timed("windows.jl")
     include_timed("library_tests.jl")
 end

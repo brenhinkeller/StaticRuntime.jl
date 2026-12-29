@@ -180,6 +180,33 @@ function discover_llc(triple::AbstractString)
                                Base.libllvm_version.major, " and have the code generator for ", arch, " (the `LLVM_full_jll` of the host's other architecture has, and runs under Rosetta on macOS).")))
 end
 
+# The `opt` that is next to the `llc` of a target that Julia's LLVM has no code generator for, with the pipeline that the optimizer of the program runs (see `inline_internal_functions!`), for the target's objects: it
+# optimizes the IR for the CPU of the target, as the vectorizer of Julia's LLVM is not told what the CPU has (with `cpu = "skylake-avx512"`, vectors of 4 or 8 numbers where the generic CPU has 2). Without one, the
+# optimizer is told the host's generic machine (`optimizer_machine`). `llvm` says whether the program is optimized by LLVM, and `level` which pipeline (`:O2` or `:O3`).
+function with_external_optimizer(target::Target, llvm::Bool, level::Symbol)
+    (llvm && !julia_llvm_has(target.triple) && isnothing(target.static.opt)) || return target
+    llc = try
+        isnothing(target.static.llc) ? discover_llc(target.triple) : target.static.llc # (not `something`: the `llc` that is given is not looked for)
+    catch e
+        e isa ArgumentError || rethrow() # (none: the optimizer is told the generic machine)
+        return target
+    end
+    # (the `opt` is the one beside the program that the `llc` command starts with: a wrapper (`arch -x86_64 llc`) has none beside it, and the target is as it was)
+    program = Sys.which(first(llc.exec))
+    program === nothing && return target
+    opt = Sys.which(joinpath(dirname(program), "opt")) # (`opt.exe` on Windows)
+    opt === nothing && return target
+    # (the thresholds that the optimizer of the program is run with, as LLVM's own are not those that made the programs fast)
+    cmd = `$opt -passes=$(level === :O3 ? "default<O3>" : "default<O2>") -slp-threshold=1000000 -unroll-threshold=300`
+    return with_static(target, StaticCompiler.StaticTarget(target.static; opt = cmd))
+end
+
+# a target without the `opt` that it has: for the IR and for what a C compiler makes into code, which it does not optimize
+function without_external_optimizer(target::Target)
+    isnothing(target.static.opt) && return target
+    return with_static(target, StaticCompiler.StaticTarget(target.static; opt = nothing))
+end
+
 # the target with the `llc` that makes its objects, if Julia's LLVM has not the code generator and none was given (the IR needs none: this is for the objects)
 function with_llc(target::Target)
     (julia_llvm_has(target.triple) || !isnothing(target.static.llc)) && return target

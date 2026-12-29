@@ -463,3 +463,70 @@ end
     @test StaticRuntime.ir_target(StaticRuntime.with_static(host, StaticRuntime.StaticCompiler.StaticTarget(host.static; toolchain = StaticRuntime.StaticCompiler.LLDToolchain(:gnu; sysroot = "/opt/sysroot")))).static.toolchain.sysroot == "/opt/sysroot"
     @test StaticRuntime.resolve_target(StaticRuntime.StaticCompiler.StaticTarget(StaticRuntime.default_target().static; toolchain = given)).static.toolchain === given
 end
+
+# (the optimizer of a program that is made through IR, and compiled by a C compiler, is told a generic CPU: the host's may have vectors, of SVE, that the compiler does not select)
+@testset "The machine of a program made through IR is generic" begin
+    machine = StaticRuntime.resolve_target(StaticRuntime.default_target()).static.machine
+    generic = StaticRuntime.portable_machine(machine)
+    @test generic.triple == machine.triple && generic.cpu == "generic" && isempty(generic.features)
+end
+
+# The `opt` that optimizes the objects of a target that Julia's LLVM has no code generator for (see `with_external_optimizer`): found next to the `llc`, and the generic machine of the host is what the optimizer is told without it
+@testset "The optimizer of an object for another architecture" begin
+    SR = StaticRuntime
+    candidates = ("riscv64-unknown-linux-gnu", "s390x-unknown-linux-gnu", "mips64el-unknown-linux-gnu", "loongarch64-unknown-linux-gnu")
+    found = findfirst(t -> !SR.julia_llvm_has(t), candidates)
+    foreign = found === nothing ? nothing : candidates[found]
+    if foreign === nothing
+        @info "Julia's LLVM has the code generator of every architecture tried: `with_external_optimizer` is not looked at"
+    else
+        # (programs that the lookup of a program finds: `.exe` on Windows)
+        ext = Sys.iswindows() ? ".exe" : ""
+        tools(names...) = (dir = mktempdir(); foreach(n -> (write(joinpath(dir, n * ext), "#!/bin/sh\n"); chmod(joinpath(dir, n * ext), 0o755)), names); dir)
+        both, only_llc = tools("llc", "opt"), tools("llc")
+        target(dir) = SR.cross_target(foreign; llc = joinpath(dir, "llc" * ext))
+        optimizer(target) = target.static.opt
+        made = SR.with_external_optimizer(target(both), true, :O2)
+        @test optimizer(made).exec[1] == joinpath(both, "opt" * ext)
+        args = optimizer(made).exec[2:end]
+        @test "-passes=default<O2>" in args && "-slp-threshold=1000000" in args && "-unroll-threshold=300" in args
+        @test "-passes=default<O3>" in optimizer(SR.with_external_optimizer(target(both), true, :O3)).exec
+        # (what is not optimized by LLVM, and what has no `opt` beside its `llc`, is as it was)
+        @test optimizer(SR.with_external_optimizer(target(both), false, :O2)) === nothing
+        @test optimizer(SR.with_external_optimizer(target(only_llc), true, :O2)) === nothing
+        # (one that is there is not looked for again)
+        @test SR.with_external_optimizer(made, true, :O3) === made
+        # (the optimizer of the program is told the machine of the target, or of the host where the target has none that Julia's LLVM can make, and nothing where the `opt` is what knows the CPU)
+        @test SR.optimizer_machine(made.static) === nothing
+        @test SR.optimizer_machine(target(only_llc).static) == target(only_llc).static.codegen
+        # (the IR and what a C compiler makes into code are not run through the `opt`: it is taken away, and the optimizer is told the generic machine instead)
+        bare = SR.without_external_optimizer(made)
+        @test optimizer(bare) === nothing && SR.optimizer_machine(bare.static) == made.static.codegen
+        @test SR.without_external_optimizer(bare) === bare
+        # (the target that Julia's LLVM has the code generator of has its own machine: nothing is added to it)
+        host = SR.cross_target(SR.default_target().triple)
+        @test SR.with_external_optimizer(host, true, :O2) === host
+        @test SR.optimizer_machine(host.static) === host.static.machine
+    end
+end
+
+# `vector_width`: the tuning features that make the vectorizer choose vectors of 128, 256 or 512 bits on x86-64
+@testset "vector_width" begin
+    SR = StaticRuntime
+    x86 = SR.cross_target("x86_64-unknown-linux-gnu")
+    features(width, target = x86) = SR.static_target(SR.with_vector_width(target, width)).machine.features
+    @test SR.with_vector_width(x86, :auto) === x86
+    @test occursin("+prefer-128-bit", features(128))
+    @test occursin("+prefer-256-bit", features(256)) && !occursin("-prefer-256-bit", features(256))
+    @test occursin("-prefer-256-bit", features(512)) && occursin("-prefer-128-bit", features(512)) && !occursin("+prefer", features(512))
+    # (a copy: the target that was given keeps its features, and what it had is kept, before what is added, as the later of two says which)
+    @test SR.static_target(x86).machine.features == ""
+    @test startswith(features(512, SR.cross_target("x86_64-unknown-linux-gnu"; features = "+avx2")), "+avx2,")
+    @test SR.static_target(SR.with_vector_width(x86, 512)).machine.cpu == SR.static_target(x86).machine.cpu
+    # (it is a choice that x86-64 has: another architecture and a number that is not a width are refused)
+    for triple in ("aarch64-unknown-linux-gnu", "wasm64-unknown-unknown")
+        @test_throws ArgumentError SR.with_vector_width(SR.cross_target(triple), 512)
+    end
+    @test_throws ArgumentError SR.with_vector_width(x86, 100)
+    @test_throws ArgumentError SR.with_vector_width(x86, :wide)
+end

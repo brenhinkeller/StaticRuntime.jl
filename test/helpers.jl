@@ -143,11 +143,11 @@ The cases have to be independent of each other: they are compiled in groups of `
 program for each; a group that does not pass is compiled again case by case, so that what is said of a case is what it would be on its own. `kwargs` are the options of the compilation.
 
 The names in `exact` are cases whose output is made of every digit of a number (a checksum of the bits of a result, a count of the steps of a solver, a plot of a trajectory): they are compiled with
-`optimize = false`, since an optimized program is not promised to give Julia's last digits (`reassoc`, `ffp_contract` and `vector_math` change them), where the others are compiled as the keywords say.
+`optimize = false`, where the default is `optimize = true`, since that is not promised to give Julia's last digits (`reassoc`, `ffp_contract` and `vector_math` change them: `:O2` and `:O3` do not), where the others are compiled as the keywords say.
 """
 function check_cases(cases; broken = (), folded_ok = (), exact = (), batch::Bool = true, chunk::Int = 24, kwargs...)
     named = [c isa Pair ? c : string(nameof(c)) => c for c in cases]
-    if !isempty(exact) && !haskey(kwargs, :optimize) && StaticRuntime.default_optimize() !== false
+    if !isempty(exact) && !haskey(kwargs, :optimize) && StaticRuntime.default_optimize() === true
         pinned = filter(c -> first(c) in exact, named)
         rest = filter(c -> !(first(c) in exact), named)
         isempty(rest) || check_cases(rest; broken, folded_ok, batch, chunk, kwargs...)

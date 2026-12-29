@@ -13,6 +13,8 @@
         @test StaticRuntime.resolve_vector_math(:auto, stages(true)) && !StaticRuntime.resolve_vector_math(:auto, stages(false))
         @test StaticRuntime.resolve_vector_math(true, stages(false)) && !StaticRuntime.resolve_vector_math(false, stages(true))
         @test_throws ArgumentError StaticRuntime.resolve_vector_math(:sometimes, stages(true))
+        # (`:O2`, `:O3` and `:llvm` are the optimizer of LLVM alone: what the program computes is Julia's)
+        @test !any(o -> StaticRuntime.resolve_vector_math(:auto, stages(o)), (:O2, :O3, :llvm)) && StaticRuntime.resolve_vector_math(true, stages(:O2))
     end
 
     @testset "how far they are from the true values" begin
@@ -172,6 +174,23 @@
         @test all(f -> called(f, broadcast_ir(false)), ("exp", "log"))
         @test first_number(read(`$(build(; vector_math = true))`, String)) ≈ reference() rtol = 1.0e-8 # (the `Float32` ones are rounded from `Float64`, and Julia's are not always, so a number of them is one place of 24 bits away)
         @test first_number(read(`$(build(; vector_math = false))`, String)) ≈ reference() rtol = 1.0e-15
+    end
+
+    @testset "the width of the vectors" begin
+        loop(; kwargs...) = (f = x -> sin(x); main = () -> (n = 1000 + Int(time_ns() >> 63); x = Vector{Float64}(undef, n); y = Vector{Float64}(undef, n);
+                             for i in 1:n; x[i] = 0.001 * i; end; @inbounds for i in 1:n; y[i] = f(x[i]); end; println(y[n]); 0);
+                             String(read(compile_executable(StaticRuntime.make_main(main), (Int, Ptr{Ptr{UInt8}}), mktempdir(), "p"; output = :llvmir, optimize = true, vector_math = true, kwargs...))))
+        count_of(code, width) = count(_ -> true, eachmatch(Regex("(fmul|fadd|fsub) [a-z ]*<$width x double>"), code))
+        # (it is for x86-64: another architecture does not have the choice)
+        if Sys.ARCH === :x86_64
+            @test count_of(loop(; cpu = "x86-64-v3"), 4) > 20
+            @test count_of(loop(; cpu = "x86-64-v3", vector_width = 128), 4) == 0
+            @test count_of(loop(; cpu = "skylake-avx512"), 8) == 0
+            @test count_of(loop(; cpu = "skylake-avx512", vector_width = 512), 8) > 20
+        else
+            @test_throws ArgumentError loop(; vector_width = 512)
+        end
+        @test_throws ArgumentError loop(; vector_width = 100)
     end
 
     @testset "the loops of them are vectorized by LLVM" begin

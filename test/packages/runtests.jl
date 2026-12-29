@@ -40,12 +40,17 @@ function include_package_test(name::AbstractString)
     return nothing
 end
 
-# (in one testset, so that a file that fails does not keep those after it from running)
-@testset verbose=true "Packages" begin
-    for name in ALL
-        any(s -> occursin(s, name) || occursin(name, s), selected) || continue
+# Each file has testsets of its own, which print their summary when the file is done (as the groups of the Core tests do), and a file that fails does not keep those after it from running
+const FAILED_FILES = String[]
+for name in ALL
+    any(s -> occursin(s, name) || occursin(name, s), selected) || continue
+    try
         include_package_test(name)
+    catch e
+        e isa Test.TestSetException || rethrow()
+        push!(FAILED_FILES, name)
     end
 end
 
 # End of Package tests
+isempty(FAILED_FILES) || error("Package tests failed in: ", join(FAILED_FILES, ", "))

@@ -149,6 +149,11 @@ end
 function wasm_print_program()
     println("main")
     t = Threads.@spawn (println("task on ", Threads.threadid()); Threads.threadid())
+    # (the first thread waits for the worker to take the task, for as long as it needs to start: a thread that fetches a task that has not been taken runs it itself, which is what is done when the program
+    # is fast, and not what is looked at here)
+    start = time_ns()
+    while time_ns() - start < 1_000_000_000
+    end
     println("fetched ", fetch(t))
     return 0
 end

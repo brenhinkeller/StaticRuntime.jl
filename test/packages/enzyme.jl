@@ -1,6 +1,5 @@
 # Enzyme: automatic differentiation. `Enzyme.autodiff` of a function that is in the program is compiled with the code of the derivative in it (as `autodiff_deferred`, see `ext/StaticRuntimeEnzymeExt.jl`):
 # forward and reverse modes, with numbers, structs and vectors (`Duplicated`), loops, allocation in the function that is differentiated, the functions of the math library, and `x^y`.
-# Enzyme needs its `main` branch for Julia 1.14 (the release does not load: see `test/packages/Project.toml`).
 using Enzyme
 
 en_f(x) = x^3 + sin(x)

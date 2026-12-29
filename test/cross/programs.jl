@@ -71,7 +71,10 @@ The programs, all of them, or with `quick = true` the ones that the tests make; 
 programs(; quick::Bool = false, wasm::Bool = true) = [p for p in PROGRAMS if (!quick || p.quick) && (wasm || !p.wasm)]
 
 # the programs that the matrix makes for a target: the ones for WebAssembly only are made for it only
-programs_for(target) = programs(; wasm = StaticRuntime.system_of(target) isa StaticRuntime.WebAssembly)
+# (but not `process` for WebAssembly: its host cannot start a process, and `test/cross/wasm.jl` checks that such a program is refused)
+programs_for(target) = programs_on(StaticRuntime.system_of(target))
+programs_on(::StaticRuntime.WebAssembly) = [p for p in programs(; wasm = true) if p.name != "process"]
+programs_on(::Any) = programs(; wasm = false)
 
 # the function of a program of the list, by its name
 program(name::AbstractString) = only(p for p in PROGRAMS if p.name == name).run

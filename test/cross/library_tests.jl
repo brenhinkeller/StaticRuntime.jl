@@ -174,11 +174,13 @@ end
 cross_plain_sum(x::Vector{Float64}) = (s = 0.0; for v in x; s += v; end; s)
 @testset "reassoc vectorizes a sum for WebAssembly" begin
     sum_ir(; kwargs...) = String(read(compile_executable(StaticRuntime.make_main(() -> (println(cross_plain_sum(fill(opaque(0.5), 1000))); 0)), (Int, Ptr{Ptr{UInt8}}), mktempdir(), "p";
-                                                       target = "wasm64-unknown-unknown", output = :llvmir, optimize = :llvm, kwargs...)))
+                                                       target = "wasm64-unknown-unknown", output = :llvmir, optimize = true, kwargs...)))
     vector_adds(text) = occursin(r"= fadd [a-z ]*<2 x double>", text) # (the ordered sum of `reassoc = false` is `llvm.vector.reduce.fadd`, which is not this)
     @test vector_adds(sum_ir())
     @test !vector_adds(sum_ir(reassoc = false))
     @test vector_adds(sum_ir(ffp_contract = true, wide_rng = true)) # (asked for: made, and not refused)
+    # (`:O2` is the optimizer of LLVM and not the options that change the results: the sum is in the order of the program, and is vectorized where `reassoc` is asked for)
+    @test !vector_adds(sum_ir(optimize = :O2)) && vector_adds(sum_ir(optimize = :O2, reassoc = true))
     # (`optimize = :wasm` is only `wasm-opt`: the options that follow the optimizer of LLVM are off, so the sum is not vectorized, and the module is the one that `wasm-opt` makes of it)
     @test !vector_adds(sum_ir(optimize = :wasm))
 end
