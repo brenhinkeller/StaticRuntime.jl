@@ -118,8 +118,22 @@ function allow_reassociation!(mod::LLVM.Module)
     flags = LLVM.API.LLVMFastMathAllowReassoc | LLVM.API.LLVMFastMathAllowReciprocal
     insts = authors_instructions(mod, REASSOCIATED)
     foreach(inst -> add_flags!(inst, flags), insts)
+    foreach(allow_signed_zero_change!, filter(accumulates_recursion, insts))
     return length(insts)
 end
+
+# Whether a sum or a product has the result of the function's own call as an operand: `x + f(n - 1)`, the accumulator of a recursion that is not a tail call.
+function accumulates_recursion(inst::LLVM.Instruction)
+    LLVM.opcode(inst) in (LLVM.API.LLVMFAdd, LLVM.API.LLVMFMul) || return false
+    self = LLVM.parent(LLVM.parent(inst))
+    return any(LLVM.operands(inst)) do op
+        op isa LLVM.CallInst && LLVM.called_operand(op) == self
+    end
+end
+
+# LLVM turns such a recursion into a loop only if the operation is associative, which for floating point is `reassoc` and `nsz` both. `nsz` is only for these instructions (not for the sums of loops, where it
+# is not needed and where a zero that has lost its sign has been seen to matter): a recursion that adds up has no use for the sign of a zero that is the sum of its terms.
+allow_signed_zero_change!(inst::LLVM.Instruction) = add_flags!(inst, LLVM.API.LLVMFastMathNoSignedZeros)
 
 # Allow the fusing of the operations of the author's code, except in the chain of a sum (see `chain_product`). Returns the number of instructions that were marked.
 function allow_contraction!(mod::LLVM.Module)

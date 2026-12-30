@@ -140,3 +140,19 @@ end
     printed = parse(Float64, split(read(`$exe`, String))[1])
     @test isapprox(printed, sum_loop(fill(0.1, 1000)); rtol = 1e-12)
 end
+
+# `reassoc = true` makes a recursion that adds up floats a loop (`nsz` on that sum only: LLVM wants it to see the sum as associative), where the stack is not deep enough for it as it is written
+@noinline recursive_sum(n::Int) = n == 0 ? 0.0 : Float64(n) + recursive_sum(n - 1)
+function recursive_sum_main()
+    println(recursive_sum(Base.inferencebarrier(300_000_000)::Int))
+    return 0
+end
+@testset "reassoc: recursion that adds up" begin
+    main = StaticRuntime.make_main(recursive_sum_main)
+    exe = compile_executable(main, (Int, Ptr{Ptr{UInt8}}), mktempdir(), "p"; reassoc = true, optimize = true)
+    @test parse(Float64, split(read(`$exe`, String))[1]) == 300_000_000 * 300_000_001 / 2
+    # (and the sum of a loop does not have `nsz`)
+    host = StaticRuntime.default_target().triple
+    text = read(compile_executable(StaticRuntime.make_main(reassoc_main), (Int, Ptr{Ptr{UInt8}}), mktempdir(), "p"; target = host, output = :llvmir, reassoc = true), String)
+    @test !occursin("nsz", text)
+end
