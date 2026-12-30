@@ -60,11 +60,12 @@ end
     @test StaticRuntime.unsafe_options(nothing) == (; strict = true, allow = ())
     @test StaticRuntime.unsafe_options(true) == (; strict = false, allow = ())
     @test StaticRuntime.unsafe_options("x") == (; strict = true, allow = ("x",))
-    # (the limits: any of the three, and no other)
-    @test StaticRuntime.resolve_limits((;)) == (; split_limit = 64, dispatch_limit = 16, slot_limit = 64)
-    @test StaticRuntime.resolve_limits((; slot = 8)).slot_limit == 8
-    @test_throws ArgumentError StaticRuntime.resolve_limits((; splits = 8))
-    @test_throws ArgumentError compile_dynamic(allow_unsafe = :yes)
+    # (the limits: the three are options, and no other is: see "CompilationOptions" below)
+    @test (CompilationOptions().split_limit, CompilationOptions().dispatch_limit, CompilationOptions().slot_limit) == (64, 16, 64)
+    @test CompilationOptions(; slot_limit = 8).slot_limit == 8
+    @test_throws MethodError CompilationOptions(; split_limits = 8)
+    @test_throws MethodError compile_dynamic(allow_unsafe = :yes) # (the type of the option says what it can be, when the options are made)
+    @test_throws ArgumentError StaticRuntime.unsafe_options(:yes)
     @test_throws ArgumentError compile_dynamic(allow_unsafe = (:ijl_apply_generic,))
     # (not enough when there are other problems, here references to Julia objects by their address)
     @test_throws UnsupportedCodeError compile_executable(stderr_main, (Int, Ptr{Ptr{UInt8}}), mktempdir(),
@@ -414,4 +415,92 @@ end
         @test occursin("inttoptr (i64 4096 to ptr)", ir) # (a number that is an address is as it was)
         LLVM.dispose(mod)
     end
+end
+
+# The options of a compilation are one value (src/options.jl): the keywords that are options become it, the others are the entry point's, and an options value can be the first argument of an entry point
+@testset "CompilationOptions" begin
+    SR = StaticRuntime
+    options = CompilationOptions(; optimize = :O3, small = true)
+    @test options.optimize === :O3 && options.small && options.vector_math === :auto && options.merge_functions
+    # (a copy with an option changed, and the value is not changed)
+    copy = CompilationOptions(options; optimize = false)
+    @test copy.optimize === false && copy.small && options.optimize === :O3
+    @test_throws ErrorException (options.optimize = true) # (immutable)
+    @test_throws MethodError CompilationOptions(; optimze = true) # (an option that there is not)
+    # (the keywords that are options become the options of the call, with those of an `options` keyword under them, and what is left is the entry point's)
+    opts, rest = SR.split_options(pairs((; optimize = true, output = :llvmir, nthreads = 1, llvm_to_clang = false)))
+    @test opts.optimize === true && opts.nthreads == 1 && !opts.small && rest == (; output = :llvmir, llvm_to_clang = false)
+    @test first(SR.split_options(pairs((;)))) == CompilationOptions() && last(SR.split_options(pairs((;)))) == (;)
+    opts, rest = SR.split_options(pairs((; options, optimize = false, output = :llvmir)))
+    @test opts.optimize === false && opts.small && rest == (; output = :llvmir)
+    @test_throws ArgumentError SR.split_options(pairs((; options = 1)))
+    # (the target that a call is for: the host's, that of the options, or that of the keyword)
+    triple = "x86_64-unknown-linux-gnu"
+    @test SR.target_of(CompilationOptions()) isa SR.Target && SR.target_of(CompilationOptions(; target = triple)) == triple
+    replaced, _ = SR.parse_options(pairs((; options = CompilationOptions(; target = triple), target = "aarch64-unknown-linux-gnu")))
+    @test SR.target_of(replaced) == "aarch64-unknown-linux-gnu"
+    @test first(SR.parse_options(pairs((; options)))) === options # (no copy where there is nothing to replace)
+    @test_throws ArgumentError SR.parse_options(pairs((; optmize = true)))
+    # (a keyword that is a few letters from the name of an option is a misspelling of it, and any other is passed on: StaticCompiler and GPUCompiler have keywords that are not ours)
+    @test SR.edit_distance("optmize", "optimize") == 1 && SR.edit_distance("kitten", "sitting") == 3
+    @test SR.edit_distance("", "abc") == 3 && SR.edit_distance("same", "same") == 0
+    @test_throws ArgumentError SR.check_keywords((; optmize = true))
+    err = try; SR.check_keywords((; vector_wdith = 256)); catch e; e; end
+    @test err isa ArgumentError && occursin("did you mean `vector_width`", err.msg)
+    @test occursin("did you mean `llvm_to_clang`", try; SR.check_keywords((; llvm_to_clan = true)); catch e; e.msg; end)
+    known = (; output = :llvmir, llvm_to_clang = true, optimize = true)
+    @test SR.check_keywords(known) == known # (the ones that are known)
+    @test SR.check_keywords((; some_new_keyword = 1, link_flags = 2)) == (; some_new_keyword = 1, link_flags = 2) # (nothing is near them: they are passed on)
+    @test_throws ArgumentError compile_executable(SR.make_main(() -> 0), (Int, Ptr{Ptr{UInt8}}), mktempdir(), "p"; optmize = true)
+    # (an entry point with an options value is the same as one with its keywords, and a keyword of the call replaces the option)
+    main = SR.make_main(() -> (println("options"); 0))
+    code(args...; kwargs...) = String(read(`$(compile_executable(args...; kwargs...))`))
+    # (the IR of two compilations has the same size, but is not the same text: the order of the objects of this process in it is not. The lines of it say what the options were)
+    ir(args...; kwargs...) = count('\n', read(compile_executable(args...; output = :llvmir, kwargs...), String))
+    dir() = mktempdir()
+    @test ir(options, main, (Int, Ptr{Ptr{UInt8}}), dir(), "p") == ir(main, (Int, Ptr{Ptr{UInt8}}), dir(), "p"; optimize = :O3, small = true)
+    @test ir(options, main, (Int, Ptr{Ptr{UInt8}}), dir(), "p"; optimize = false) == ir(main, (Int, Ptr{Ptr{UInt8}}), dir(), "p"; optimize = false, small = true)
+    @test ir(options, main, (Int, Ptr{Ptr{UInt8}}), dir(), "p") != ir(options, main, (Int, Ptr{Ptr{UInt8}}), dir(), "p"; optimize = false)
+    @test code(CompilationOptions(; optimize = true), main, (Int, Ptr{Ptr{UInt8}}), dir(), "p") == "options\n0\n"
+    # (what they come to for a target: `:auto` is decided by the target and the optimizer)
+    # (the `Settings` that the options come to)
+    resolved(options; kind = SR.EntryKind(; program = true, foreign = true, bounded = true)) =
+        last(SR.resolve_options(options, :compile_executable, kind, nothing))
+    fast = resolved(CompilationOptions(; optimize = true))
+    @test fast.ffp_contract && fast.reassoc && fast.wide_rng && fast.vector_math !== false && fast.stages.numerics
+    plain = resolved(CompilationOptions(; optimize = :O2))
+    @test !plain.ffp_contract && !plain.reassoc && !plain.wide_rng && plain.vector_math === false && plain.stages.llvm
+    @test resolved(CompilationOptions(; optimize = false)).align_loops == 0
+    @test resolved(CompilationOptions(; optimize = :O2)).align_loops == StaticRuntime.LOOP_ALIGNMENT
+    @test resolved(CompilationOptions(; allow_unsafe = true)).strict === false && resolved(CompilationOptions()).strict
+    # (the limits of the expansion of calls on abstract types are options of their own)
+    limits = resolved(CompilationOptions(; split_limit = 8, slot_limit = 2))
+    @test (limits.split_limit, limits.dispatch_limit, limits.slot_limit) == (8, SR.DEFAULT_DISPATCH_LIMIT, 2)
+    @test (resolved(CompilationOptions()).split_limit, resolved(CompilationOptions()).slot_limit) == (SR.DEFAULT_SPLIT_LIMIT, SR.DEFAULT_SLOT_LIMIT)
+    # (the settings have all the options as they are for the target, the link step's too: they are all in the hash of the compilation)
+    s = resolved(CompilationOptions(; allow_unsafe = ["ijl_apply_generic"], libraries = :bundle, optimize = :O3))
+    @test s.allow == ("ijl_apply_generic",) && s.allow isa Tuple{Vararg{String}}
+    @test s.libraries === :bundle && s.stages isa SR.Stages && s.stages.level === :O3 && !s.through_ir
+    @test resolved(CompilationOptions(; libraries = :replace)).replace_libs && resolved(CompilationOptions(; libraries = :replace)).libraries !== :replace
+    base = resolved(CompilationOptions())
+    # (each is a change from what the options are by default, which `STATIC_RUNTIME_OPTIMIZE` can set: `ffp_contract` is the opposite of what it is then)
+    for changed in (CompilationOptions(; allow_unsafe = ("a",)), CompilationOptions(; optimize = :O3),
+                    CompilationOptions(; align_loops = 64), CompilationOptions(; ffp_contract = !base.ffp_contract),
+                    CompilationOptions(; libraries = :error))
+        @test hash(resolved(changed)) != hash(base)
+    end
+    @test hash(resolved(CompilationOptions())) == hash(base)
+    # (and each is of the type that it can be: a wrong one is an error when the options are made)
+    @test_throws MethodError CompilationOptions(; gc = "yes") # (the types of the fields say what they are: strings are for the keywords of a call, below)
+    @test_throws MethodError CompilationOptions(; llvm_postprocess = 1)
+    @test_throws MethodError CompilationOptions(; allow_unsafe = 1)
+    @test CompilationOptions(; gc = 100, regexes = r"a+", allow_unsafe = "x", target = :cosmopolitan).gc == 100
+    # (the options that are one of a few names can be given as strings to a call, and are symbols in the options that it makes of them; an unknown one is an error that says so)
+    strings, _ = SR.parse_options(pairs((; optimize = "O3", libraries = "bundle", vector_math = "auto", align_loops = "auto", gc = "auto", cpu = "native")))
+    @test strings.optimize === :O3 && strings.libraries === :bundle && strings.vector_math === :auto && strings.gc === :auto && strings.cpu === :native
+    @test CompilationOptions(CompilationOptions(); cpu = "skylake").cpu == "skylake" && CompilationOptions(CompilationOptions(); target = "x86_64-unknown-linux-gnu").target isa String
+    @test resolved(first(SR.parse_options(pairs((; optimize = "O3"))))).stages.level === :O3
+    @test_throws ArgumentError resolved(first(SR.parse_options(pairs((; optimize = "O1")))))
+    @test_throws ArgumentError resolved(first(SR.parse_options(pairs((; gc = "yes")))))
+    @test_throws MethodError CompilationOptions(; limits = (; split = 8)) # (not an option any more)
 end

@@ -142,7 +142,8 @@ sc_ensemble_problem() = EnsembleProblem(ODEProblem(sc_decay!, [1.0, 1.0], (0.0, 
             LinearSolve._cholmod_placeholder(LinearSolve.PREALLOCATED_CHOLMOD_SLOT_F64, Float64)
             @test LinearSolve.PREALLOCATED_CHOLMOD_SLOT_F64[] !== nothing
             main = StaticRuntime.make_main(() -> (A = spdiagm(-1 => fill(-1.0, 19), 0 => fill(2.0 + opaque(0.0), 20), 1 => fill(-1.0, 19)); sol = solve(LinearProblem(A, ones(20))); println(round(sum(sol.u); digits = 6)); 0))
-            @test_logs compile_executable(main, (Int, Ptr{Ptr{UInt8}}), mktempdir(), "p")
+            # (warnings only: a slow machine makes the message that a compilation is still going, which is of level Info)
+            @test_logs min_level = Base.CoreLogging.Warn compile_executable(main, (Int, Ptr{Ptr{UInt8}}), mktempdir(), "p")
         end
         # (what does not compile yet: an out of place problem of a vector, the other methods, the default method, and Krylov, which has a message that it prints)
         check_cases([

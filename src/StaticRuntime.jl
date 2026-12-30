@@ -78,7 +78,6 @@ include("overrides/regex_replace.jl")   # Regex without PCRE2, for `libraries = 
 # Testing programs: differential testing against Julia, and what the code of a program needs
 include("testing.jl")    # Differential testing: compiled executable vs. ordinary Julia
 
-
 # What a process finds out about itself (the addresses of its objects, its worlds, which of its modules are Julia's) is
 # the process's: when this package is loaded from its compiled image it is found out again, and not taken from the
 # process that compiled it (which a workload, see `precompile.jl`, has filled it in). The registrations (`REGISTRY`) are
@@ -96,179 +95,6 @@ end
 # our runtime linked into the code they make (`link_runtime!`), and the passes of a compilation (inference/passes.jl)
 # around them; and the `main` of an executable, which gives a program its command line.
 
-# `gc` is `:auto`, where the collector is available (it needs to know where the stack of the program starts): the
-# program has the collector if it needs it (see `allocation_is_finite`), and not otherwise. The environment variable
-# `STATIC_RUNTIME_GC` (`auto`, `false`, `true`, or a number of allocations: see `gc`) is for running all the tests (or
-# any program that is compiled) with another, for finding bugs in the collector
-function default_gc()
-    setting = get(ENV, "STATIC_RUNTIME_GC", "")
-    if !isempty(setting)
-        setting == "auto" && return :auto
-        n = tryparse(Int, setting)
-        return n === nothing ? parse(Bool, setting) : n
-    end
-    return Sys.isapple() || Sys.islinux() || Sys.iswindows() ? :auto : false
-end
-
-# Whether the program is optimized once more after it is linked, and whether the options that change what it computes come with that. `optimize = :O2` is the pipeline `O2` of the optimizer on the whole program (see
-# `inline_internal_functions!`) and, for WebAssembly, `wasm-opt` on the module; `:O3` is the pipeline `O3` of it in its place (and `wasm-opt` as well). Neither changes what the program computes: what Julia gives, it gives.
-# `optimize = true` is `:O2` and the options that do (`reassoc`, `ffp_contract`, `vector_math`, `wide_rng`: those that are `:auto`). `optimize = :llvm` or `:wasm` is only one of the two stages of `:O2` (`:llvm` is `O2`, without
-# the options that change the result either). The default is `:auto`: `:O2`, and for WebAssembly `:llvm` (`wasm-opt` is a program that has to be there, and is for whoever asks for it). The environment variable
-# `STATIC_RUNTIME_OPTIMIZE` (`auto`, `true`, `false`, `llvm`, `wasm`, `O2` or `O3`) sets the default, for running all of the tests with it.
-function default_optimize()
-    setting = lowercase(get(ENV, "STATIC_RUNTIME_OPTIMIZE", "auto"))
-    return setting in ("true", "1", "yes") ? true : setting in ("false", "0", "no") ? false : setting in ("llvm", "wasm") ? Symbol(setting) : setting in ("o2", "o3") ? Symbol(uppercase(setting)) : :auto
-end
-
-# what `optimize = :auto` is for a target
-resolve_optimize(optimize, target) = optimize === :auto ? (system_of(target) isa WebAssembly ? :llvm : :O2) : optimize
-
-# What `optimize` asks for: the optimizer of LLVM after the link (`llvm`, and `level`, its pipeline: `:O2` or `:O3`), `wasm-opt` after that (for a target that has one), and the options that follow it that change
-# what the program computes (`numerics`: `optimize = true` alone, which is `:O2` and those)
-function optimize_stages(optimize)
-    optimize isa Bool || optimize in (:llvm, :wasm, :O2, :O3) || throw(ArgumentError("`optimize` is `:auto` (the default: `:O2`, and `:llvm` for WebAssembly), `true` (`:O2` and the options that change the results), `false`, `:O2`, `:O3`, `:llvm` (the optimizer of LLVM only) or `:wasm` (`wasm-opt` only), not `$(repr(optimize))`"))
-    return (llvm = optimize === true || optimize in (:llvm, :O2, :O3), wasm = optimize === true || optimize in (:wasm, :O2, :O3), level = optimize === :O3 ? :O3 : :O2, numerics = optimize === true)
-end
-
-# Whether the multiplications and additions of the code of the author may be fused (`ffp_contract`): `true` or `false` as it is asked, and `:auto` (the default) is whether the program is optimized by
-# LLVM with the options that change the results (`optimize = true`), and never for WebAssembly, which has no scalar `fma`: the `relaxed_madd` of a vector of one value stands in for it, and measured no faster than the
-# multiplication and the addition (a loop of a polynomial was 7% slower). It is made where it is asked for.
-function resolve_ffp_contract(ffp_contract, stages, target)
-    ffp_contract isa Bool || ffp_contract === :auto || throw(ArgumentError("`ffp_contract` is `true`, `false` or `:auto`, not `$(repr(ffp_contract))`"))
-    ffp_contract === :auto && return stages.numerics && !(system_of(target) isa WebAssembly)
-    return ffp_contract
-end
-
-# Whether the operations of the code of the author may be reordered (`reassoc`): `true` or `false` as it is asked, and `:auto` (the default) is whether the program is optimized with the options that change the results (`optimize = true`).
-# (For WebAssembly as well: the engine does not reorder a sum, and a loop of one is three to five times as fast when it is vectorized, for a module that is a little larger)
-function resolve_reassoc(reassoc, stages, target)
-    reassoc isa Bool || reassoc === :auto || throw(ArgumentError("`reassoc` is `true`, `false` or `:auto`, not `$(repr(reassoc))`"))
-    return reassoc === :auto ? stages.numerics : reassoc
-end
-
-# How many bytes the innermost loops are aligned to (`align_loops`; 0 for not at all): `true` is `LOOP_ALIGNMENT`, a number is that many (a power of two), and `:auto` (the default) is `true` when the optimizer of
-# LLVM runs after the link (`optimize = true`, `:O2`, `:O3` or `:llvm`), and `false` when it does not, and on WebAssembly, where the code is not what is run (the engine makes its own), and with `small = true`, which
-# the padding that aligns a loop makes larger. A number, or `true`, is as it is asked.
-const LOOP_ALIGNMENT = 32
-function resolve_align_loops(align_loops, stages, target, small::Bool = false)
-    align_loops isa Union{Bool, Integer} || align_loops === :auto || throw(ArgumentError("`align_loops` is `true`, `false`, `:auto` or a power of two (bytes), not `$(repr(align_loops))`"))
-    align_loops isa Integer && !(align_loops isa Bool) && !(align_loops == 0 || ispow2(align_loops)) && throw(ArgumentError("`align_loops` is a power of two, not $align_loops"))
-    system_of(target) isa WebAssembly && return 0
-    align_loops === :auto && return stages.llvm && !small ? LOOP_ALIGNMENT : 0
-    align_loops === true && return LOOP_ALIGNMENT
-    align_loops === false && return 0
-    return Int(align_loops)
-end
-
-# Whether `rand()` is made of eight lanes (`wide_rng`, see overrides/wide_rng.jl): `:auto` (the default) is `true` with `optimize = true`, and `false` without it, and on WebAssembly
-# (where the vectors have no conversion of 64-bit integers to floats, and the eight lanes took 70% longer than one in a loop of `rand()`; `true` makes them there)
-function resolve_wide_rng(wide_rng, stages, target)
-    wide_rng isa Bool || wide_rng === :auto || throw(ArgumentError("`wide_rng` is `true`, `false` or `:auto`, not `$(repr(wide_rng))`"))
-    wide_rng === :auto && return stages.numerics && !(system_of(target) isa WebAssembly)
-    return wide_rng
-end
-
-# The width of the vectors that the vectorizer uses on x86-64 (`vector_width`): `:auto` leaves it to the CPU, whose tuning prefers 256 bits on the CPUs that have 512 (the vectors are 4 numbers wide, not 8), and
-# 128, 256 or 512 asks for that many bits, as features of the CPU. (A number of bits that the CPU does not have is no more than it has.) It is for x86-64 only: the other architectures have their own width.
-function with_vector_width(target::Target, width)
-    width === :auto && return target
-    width in (128, 256, 512) || throw(ArgumentError("`vector_width` is `:auto`, `128`, `256` or `512`, not `$(repr(width))`"))
-    StaticCompiler.triple_arch(target.triple) == "x86_64" ||
-        throw(ArgumentError("`vector_width` is for programs for x86-64, which choose among vectors of 128, 256 and 512 bits (not for `$(target.triple)`)"))
-    features = width == 128 ? "+prefer-128-bit" : width == 256 ? "-prefer-128-bit,+prefer-256-bit" : "-prefer-128-bit,-prefer-256-bit"
-    static = StaticCompiler.StaticTarget(target.static) # (a copy: the target that was given is as it was)
-    machine = static.machine
-    static.machine = typeof(machine)(machine.triple, machine.cpu, isempty(machine.features) ? features : string(machine.features, ",", features))
-    return with_static(target, static)
-end
-
-# Which of the functions are made of the polynomials that vectorize (`vector_math`, see overrides/vector_math.jl): `true` is all of them and `false` none. `:auto` (the default) is none without `optimize = true`, and with it
-# the functions that are faster that way on the target (`auto_vector_math`: a tuple of their names, where not all of them are)
-# without it. (The results are within one unit in the last place of the true ones, and are not Julia's.)
-function resolve_vector_math(vector_math, stages, target)
-    vector_math isa Bool || vector_math === :auto || throw(ArgumentError("`vector_math` is `true`, `false` or `:auto`, not `$(repr(vector_math))`"))
-    vector_math === :auto && return stages.numerics ? auto_vector_math(system_of(target), vector_bits(target)) : false
-    return vector_math
-end
-
-# The functions that `vector_math = :auto` makes of polynomials, by how many numbers the vectors that the program uses hold. Where there is no `libm` to call (WebAssembly: a call is an import of the host) all of them. Elsewhere
-# the functions that are faster than Julia's own, which have a table or a short path for the numbers that they are asked of most, where the polynomials do more work for a number and win only when the vectors are wide enough.
-# Of 128 bits (two `Float64`: NEON, SSE2) these are the functions that Julia is slow at: measured, as a loop over an array of numbers up to 10, on an Apple M1 (0.46 to 0.82 of Julia's time, and at most 1.08 for numbers up to 1e-3).
-# Of 256 and 512 bits they are predicted, not measured: the time of a number is a part that vectors do not shorten and a part that they do (`s + p/L` for `L` numbers), which two measurements on the M1 (the polynomial
-# one number at a time and two) give for each function. The functions that are predicted to be at least 1.1 times as fast as Julia's are those. `asin` and `acos` are none of them (the vectorizer does not make a loop of them as they are called), nor are `tanh` and `exp10`. `vector_math = true` is all of them, where they are asked for.
-const VECTOR_MATH_128 = (:log, :log2, :log10, :sincos, :tand, :asinh, :acosh, :atanh, :sqrt)
-const VECTOR_MATH_256 = (VECTOR_MATH_128..., :atan, :log1p, :tanpi, :sind, :cosd, :exp, :cos, :expm1, :cosh)
-const VECTOR_MATH_512 = (VECTOR_MATH_256..., :tan, :sin, :^, :exp2, :sinh, :sinpi, :cospi)
-auto_vector_math(::WebAssembly, bits::Int) = true
-auto_vector_math(::System, bits::Int) = bits >= 512 ? VECTOR_MATH_512 : bits >= 256 ? VECTOR_MATH_256 : VECTOR_MATH_128
-
-# How wide the vectors of a program are, in bits: of 128 on AArch64 (NEON, and the SVE of most CPUs) and on x86-64 without AVX2, 256 with it, and 512 where the CPU has AVX-512 and `vector_width = 512` has asked for it (`:auto` leaves 256
-# there: see `with_vector_width`). `prefer-128-bit` is 128 for any CPU. The CPU is its name (`cpu = :native` is that of the host) or the features that are given.
-vector_bits(target::Target) = vector_bits(Val(target.arch), target.static.machine)
-vector_bits(::Val, machine) = 128
-vector_bits(::Val{:x86_64}, machine) = x86_vector_bits(machine)
-vector_bits(::Val{:aarch64}, machine) = sve_vector_bits(machine.cpu)
-# (the CPUs of AArch64 whose scalable vectors, SVE, are wider than 128 bits: the others that have them, such as `neoverse-n2` and `neoverse-v2`, have 128, and the width is the hardware's, which is known at run time)
-sve_vector_bits(cpu::AbstractString) = cpu == "neoverse-v1" ? 256 : cpu == "a64fx" ? 512 : 128
-const AVX512_CPUS = ("skylake-avx512", "skx", "cascadelake", "cooperlake", "cannonlake", "icelake-client", "icelake-server", "tigerlake", "rocketlake", "sapphirerapids",
-                     "graniterapids", "emeraldrapids", "znver4", "znver5", "knl", "knm", "x86-64-v4")
-const AVX2_CPUS = ("haswell", "core-avx2", "broadwell", "skylake", "alderlake", "raptorlake", "meteorlake", "arrowlake", "lunarlake", "sierraforest", "grandridge", "gracemont",
-                   "znver1", "znver2", "znver3", "bdver4", "x86-64-v3")
-function x86_vector_bits(machine)
-    features = split(machine.features, ',')
-    has(f) = ("+" * f) in features
-    off(f) = ("-" * f) in features
-    "+prefer-128-bit" in features && return 128
-    avx512 = has("avx512f") || machine.cpu in AVX512_CPUS
-    avx2 = has("avx2") || avx512 || machine.cpu in AVX2_CPUS
-    avx512 && "-prefer-256-bit" in features && !off("avx512f") && return 512
-    return avx2 && !off("avx2") ? 256 : 128
-end
-
-# What `allow_unsafe` says: `nothing` (the default) refuses code that can't work in a standalone binary, `true` accepts all of it (the calls that need the
-# runtime abort the program if they are reached), and a name or a collection of names of runtime functions (as in the error message) accepts only those.
-unsafe_options(::Nothing) = (; strict = true, allow = ())
-unsafe_options(allowed::Bool) = (; strict = !allowed, allow = ())
-unsafe_options(name::AbstractString) = (; strict = true, allow = (name,))
-unsafe_options(names::Union{Tuple, AbstractVector, AbstractSet}) = all(n -> n isa AbstractString, names) ? (; strict = true, allow = Tuple(names)) : bad_unsafe(names)
-unsafe_options(other) = bad_unsafe(other)
-bad_unsafe(other) = throw(ArgumentError("`allow_unsafe` is `nothing`, `true`, or the names of runtime functions (strings), not `$(repr(other))`"))
-
-# The limits that a compilation has (`limits`): a `NamedTuple` of any of `split`, `dispatch` and `slot` (see `DEFAULT_SPLIT_LIMIT` and the others)
-function resolve_limits(limits)
-    unknown = setdiff(keys(limits), (:split, :dispatch, :slot))
-    isempty(unknown) || throw(ArgumentError("`limits` has `split`, `dispatch` and `slot`, not $(join(repr.(unknown), ", "))"))
-    return (; split_limit = Int(get(limits, :split, DEFAULT_SPLIT_LIMIT)), dispatch_limit = Int(get(limits, :dispatch, DEFAULT_DISPATCH_LIMIT)), slot_limit = Int(get(limits, :slot, DEFAULT_SLOT_LIMIT)))
-end
-
-# what `gc` can be: `true` (the collector is always in the program), `false` (never), `:auto` (it is if the program
-# needs it), or a number of allocations (the collector is always in, and runs that often)
-# `nthreads`: how the tasks of the program run. 0: each runs to its end, on the stack of the one that waits (the default: no stacks, no table for the collector, the smallest programs). 1: each has a stack of its own and
-# switches with the others on one thread (where the program can switch stacks: see `can_switch_stacks`). 2 or more: there are that many threads, where the program can start them (see `can_start_threads`; a program, not a library), the collector
-# stops them for a collection, and each has a scheduler of its own (see `Schedulers` in overrides/tasks.jl).
-function check_nthreads(nthreads, target::Target)
-    (nthreads isa Integer && nthreads >= 0) || throw(ArgumentError("`nthreads` is a number of threads (0 or 1: how the tasks run on one thread), not `$(repr(nthreads))`"))
-    nthreads <= 1 || can_start_threads(target.arch, system_of(target)) || throw(ArgumentError("`nthreads = $nthreads` (threads) is not made for `$(target.triple)` (AArch64 and x86-64 on macOS and Linux, except cosmopolitan, x86-64 on Windows, and WebAssembly): use `nthreads = 1`"))
-    nthreads != 1 || can_switch_stacks(target.arch, system_of(target)) || throw(ArgumentError("`nthreads = 1` (tasks that have a stack of their own) is not made for `$(target.triple)` (AArch64 and x86-64, but not AArch64 on Windows): use `nthreads = 0`"))
-    return Int(nthreads)
-end
-
-# `nthreads = nothing` (the default) is 0, or what the environment variable `STATIC_RUNTIME_NTHREADS` says (for running all the tests, or any program that is compiled, with tasks that have stacks) where the target
-# can switch stacks, and 0 where it can not (WebAssembly): the variable is a default, and not a request that a target would refuse
-function resolve_nthreads(nthreads::Nothing, target::Target)
-    setting = get(ENV, "STATIC_RUNTIME_NTHREADS", "")
-    wanted = isempty(setting) ? 0 : tryparse(Int, setting)
-    (wanted isa Int && wanted >= 0) || throw(ArgumentError("`STATIC_RUNTIME_NTHREADS` is the number of threads (`0`, `1`, or more), not `$(repr(setting))`"))
-    # (as many as the target can have: threads where it can start them, else tasks that have stacks, else none)
-    # (not WebAssembly, whose threads are workers that an environment variable of the machine that makes the program does not ask for: the page that runs it has to be isolated from other origins)
-    wanted >= 2 && can_start_threads(target.arch, system_of(target)) && !(system_of(target) isa WebAssembly) && return Int(wanted)
-    return wanted >= 1 && can_switch_stacks(target.arch, system_of(target)) ? 1 : 0
-end
-resolve_nthreads(nthreads, target::Target) = check_nthreads(nthreads, target)
-
-check_gc(gc) = (gc isa Bool || gc === :auto || gc isa Integer) ||
-    throw(ArgumentError("`gc` is `true`, `false`, `:auto`, or a number of allocations, not `$(repr(gc))`"))
-
 # The target: the host, as StaticCompiler's own default, but, on macOS, with a version in the triple. StaticCompiler's
 # triple for it has none (`aarch64-apple-darwin`), so the object files have no "platform load command", which says what
 # system they are for, and the linker of recent versions of macOS warns about each (`no platform load command found in
@@ -283,6 +109,9 @@ function generic_host_target()
     triple = StaticCompiler.target_triple(default_static_target())
     return StaticCompiler.StaticTarget(triple, "generic", "")
 end
+
+# what StaticCompiler is given of a target for the checks of the code: the host's generic one for a target that is made by retargeting (its code is the host's, with its own CPU left out: see `cross_target`)
+checking_target(target::Target) = is_cross(target) ? generic_host_target() : static_target(target)
 
 # the host's own target (a `HostTarget`, see cross.jl), as the host's C compiler links it (on Windows, with the `Float16` conversions of the program: `host_own_target`)
 default_target() = host_own_target(Target(default_static_target()))
@@ -334,6 +163,18 @@ function early_entry_check(c, @nospecialize(args), @nospecialize(rooted); method
     return
 end
 
+# What an entry point is, for what `front_end` does with the code (each entry point says it in `kind`): `program` (what is linked: its entry point is checked first, and its libraries are bundled), `foreign` (it can be made
+# for another system or architecture than the host's, which only a program can: not what looks at the code, or a library), `bounded` (the runtime is linked to it as a whole program: see `link_step`), and `product`
+# (`:executable`, `:object` or `:llvmir`: what is made of a program, see `compile_executable`).
+Base.@kwdef struct EntryKind
+    program::Bool = false
+    foreign::Bool = false
+    bounded::Bool = false
+    product::Symbol = :executable
+end
+
+include("options.jl")                      # the options of a compilation: `CompilationOptions` (what the caller says), what each comes to for a target (`Settings`), and the checks of them
+
 include("cross.jl")                       # programs for another architecture or system: `target = "x86_64-apple-macosx11.0.0"`
 include("wasm.jl")                        # what is particular to WebAssembly
 
@@ -355,83 +196,6 @@ end
 #   4. the libraries that the program needs are bundled with it, where they are (`program`)
 # Which of what it does is for the entry point is said by its `kind` (see `EntryKind`).
 
-# What the keywords say, checked, and the target that the code is made for (`made_for`) and the one that it is made with (`target`: the host's, for what is
-# made for another by retargeting). `libraries` is what the program does with the libraries that it calls (`:system`, `:bundle`, `:error`) and `replace_libs`
-# whether those with a replacement in Julia are replaced.
-function check_options(name::Symbol, foreign::Bool, target, libraries, gc, product, cpu = :auto, nthreads = nothing)
-    libraries === nothing || libraries in (:system, :bundle, :replace, :error) || throw(ArgumentError("`libraries` is `:system`, `:bundle`, `:replace` or `:error`, not `$(repr(libraries))`"))
-    # (a cosmopolitan target is a program for the architecture that it is of, which `compile_executable` makes, and merges with those of the others, in one file: a library, or the code of a program, is not made for it)
-    name === :compile_executable || !(target === :cosmopolitan || target isa Union{AbstractVector, Tuple} || is_cosmopolitan(target)) ||
-        throw(ArgumentError("$COSMOPOLITAN_ONLY (not `$name`)"))
-    # (`cpu` is for a program that is made for a triple, or the host: a `StaticTarget` or a `Target` that was made already has the CPU that it was made with)
-    check_cpu(cpu)
-    cpu === :auto || !(target isa StaticCompiler.StaticTarget) || throw(ArgumentError(CPU_OF_TARGET))
-    if target isa AbstractString && !is_host(target)
-        target = cross_target_for_cpu(target, cpu)
-        cpu = :auto # (made with it)
-    else
-        target = resolve_target(target)
-    end
-    product in (:executable, :object, :llvmir) || throw(ArgumentError("`output` is `:executable`, `:object` or `:llvmir`, not `$(repr(product))`"))
-    # (another system or architecture than the host's: the code is made for the host and the last steps are the target's, see cross.jl. Only a program is made for it, and not what looks at the code or a library)
-    is_foreign(target) && !foreign && throw(ArgumentError("`target` is not the host's: only `compile_executable` can make a program for it (not `$name`)"))
-    # (the CPU: the host's own for a program that is made for the host, and the generic one for what is made by the steps of another target: see `with_cpu`)
-    target = with_cpu(target, cpu, product)
-    # (the code for a target that is made by retargeting does not use what only the host's CPU has)
-    made_for = target
-    target = is_cross(target) ? generic_host_target() : static_target(target) # (what StaticCompiler is given of it, here and in the checks)
-    # (`libraries` is `:system` where the program can load the libraries that are on this machine, and `:replace` where it cannot: WebAssembly, another system or architecture than the host's)
-    libraries === nothing && (libraries = can_load_libraries(made_for) ? :system : :replace)
-    replace_libs = libraries === :replace
-    # (the libraries that are not replaced are bundled, where there are some for the program to load)
-    replace_libs && (libraries = can_load_libraries(made_for) ? :bundle : :system)
-    check_gc(gc)
-    explicit = nthreads !== nothing
-    nthreads = resolve_nthreads(nthreads, made_for)
-    made_for = with_threads(made_for, nthreads)
-    # (the threads that call a library are the host's: the collector does not know when they end, so a library has tasks on the thread that calls it, and no more)
-    # (a library for WebAssembly is the exception: the threads that it has are workers that it starts itself, and what calls it is the first thread)
-    if name === :compile_shlib && nthreads >= 2 && !(system_of(made_for) isa WebAssembly)
-        explicit && throw(ArgumentError("`nthreads = $nthreads` is for programs: the threads that call a library are not the library's, so it has `nthreads = 1` (tasks on the thread that calls it) at most"))
-        nthreads = 1
-    end
-    return (; target, made_for, libraries, replace_libs, nthreads)
-end
-
-# The CPU that a program is made for (`cpu` of `compile_executable` and the others): `:auto` is the host's own CPU, with all of its instructions and vector widths, for a program that is made for the host
-# (an executable or a library), and the generic CPU of the architecture for the code that is made by the steps of another target (`output = :object` or `:llvmir`, which are made to be taken to other machines).
-# `:native` is the host's CPU for those too; `:generic` is the generic CPU, for a program that is to run on any machine of the architecture; a name (`"skylake"`, `"apple-m1"`) is that CPU. The IR is made for the
-# generic CPU where the steps are those of another target (see `generic_host_target`), and the machine code for the CPU that is asked for. The libraries of the machine are not for a program that is not made
-# for its own CPU (`can_load_libraries`): `libraries` is `:replace` unless it is given.
-check_cpu(cpu::AbstractString) = !isempty(cpu) || throw(ArgumentError("`cpu` is `:auto`, `:native`, `:generic` or the name of a CPU, not an empty string"))
-check_cpu(cpu::Symbol) = cpu in (:auto, :native, :generic) || throw(ArgumentError("`cpu` is `:auto`, `:native`, `:generic` or the name of a CPU, not `$(repr(cpu))`"))
-function with_cpu(target::HostTarget, cpu, product::Symbol)
-    check_cpu(cpu)
-    cpu === :auto && return product === :executable ? target : cross_target(target.triple)
-    cpu === :native && return product === :executable ? target : native_cross_target(target.triple)
-    # (the same system as the host: it is linked as the host is, and not as a target for another system is, which has no C library unless it is given one)
-    made = cross_target(target.triple; cpu = cpu === :generic ? "generic" : String(cpu))
-    isnothing(target.static.toolchain) && return made
-    return with_static(made, StaticCompiler.StaticTarget(made.static; toolchain = target.static.toolchain))
-end
-function with_cpu(target::CrossTarget, cpu, product::Symbol)
-    check_cpu(cpu)
-    cpu === :auto || throw(ArgumentError(CPU_OF_TARGET))
-    return target
-end
-const CPU_OF_TARGET = "`cpu` is for a program that is made for the host or for a triple (`target = \"x86_64-unknown-linux-gnu\"`): a target that is made already has its CPU, which `cross_target(triple; cpu = ...)` says"
-# the target for a triple that is not the host's, with the CPU that `cpu` says (the generic one unless it is a name: the host's own is for the same architecture, whatever the system)
-function cross_target_for_cpu(triple::AbstractString, cpu)
-    cpu === :auto && return cross_target(triple)
-    cpu === :generic && return cross_target(triple; cpu = "generic")
-    cpu === :native && return triple_arch(triple) == host_arch() ? native_cross_target(triple) : throw(ArgumentError("`cpu = :native` is the CPU of the host, which `$triple` is not an architecture of: give the name of a CPU"))
-    return cross_target(triple; cpu = String(cpu))
-end
-# the host's CPU, for the code that is made by the steps of another target
-function native_cross_target(triple::AbstractString)
-    machine = default_static_target().machine
-    return cross_target(triple; cpu = machine.cpu, features = machine.features)
-end
 
 # What is done to the code of a program when it has been made, as a function of the module (`llvm_postprocess`): the runtime is linked to it (`link_runtime!`).
 # The code keeps its debug information until it has been accepted, which is what says where in the Julia code the calls of the runtime that it refuses are:
@@ -457,8 +221,13 @@ end
 # (the IR that a C compiler makes into code is not for the CPU of this host: its compiler is told a generic one, and a vector of the host's (scalable ones, of SVE) is one that it can not select)
 portable_machine(machine) = (; triple = machine.triple, cpu = "generic", features = "")
 
-function link_step(; bounded, strict, allow, gc, libraries, optimize, merge_functions, ffp_contract, reassoc, align_loops,
-                   strip, replace_libs, inspect_llvm, nthreads, portable::Bool = false)
+# (what the link of a program is told: the options as they are for the target, and the kind of entry point. `portable`: the IR is made into code by a C compiler, which is told a generic CPU)
+function link_step(options::CompilationOptions, settings::Settings, kind::EntryKind)
+    (; gc, merge_functions, strip, inspect_llvm) = options
+    (; libraries, replace_libs, nthreads, ffp_contract, reassoc, align_loops, strict, allow) = settings
+    (; bounded) = kind
+    optimize = settings.stages.llvm ? settings.stages.level : false
+    portable = settings.through_ir
     return function (mod)
         comp = compilation()
         report_registered_dispatch(comp)
@@ -480,58 +249,34 @@ function link_step(; bounded, strict, allow, gc, libraries, optimize, merge_func
     end
 end
 
-# What an entry point is, for what `front_end` does with the code (each entry point says it in `kind`): `program` (what is linked: its entry point is checked first, and its libraries are bundled), `foreign` (it can be made
-# for another system or architecture than the host's, which only a program can: not what looks at the code, or a library), `bounded` (the runtime is linked to it as a whole program: see `link_step`), and `product`
-# (`:executable`, `:object` or `:llvmir`: what is made of a program, see `compile_executable`).
-Base.@kwdef struct EntryKind
-    program::Bool = false
-    foreign::Bool = false
-    bounded::Bool = false
-    product::Symbol = :executable
-end
-
 # `make(entry_args, job, kw)` makes the code of the entry point: `job` is what StaticCompiler is asked with (`method_table`, `params`, `target` (a `Target`: see cross.jl), `llvm_postprocess`, `strip`, `small`), and `kw` the other keywords.
-function front_end(make, name::Symbol, @nospecialize(args...); kind::EntryKind = EntryKind(),
-                   method_table = method_table, params = nothing, allow_unsafe = nothing, gc = default_gc(), target = default_target(),
-                   libraries::Union{Symbol, Nothing} = nothing, small::Bool = false, optimize::Union{Bool, Symbol} = default_optimize(), merge_functions::Bool = true, ffp_contract::Union{Bool, Symbol} = :auto, reassoc::Union{Bool, Symbol} = :auto, align_loops::Union{Bool, Integer, Symbol} = :auto, wide_rng::Union{Bool, Symbol} = :auto, vector_math::Union{Bool, Symbol} = :auto, vector_width::Union{Integer, Symbol} = :auto, strip::Bool = true, llvm_postprocess = nothing, inspect_llvm = nothing,
-                   limits = (;), regexes = (), cpu::Union{Symbol, AbstractString} = :auto, nthreads::Union{Nothing, Integer} = nothing, kwargs...)
+function front_end(make, name::Symbol, options::CompilationOptions, @nospecialize(args...);
+                   kind::EntryKind = EntryKind(), method_table = method_table, params = nothing, kwargs...)
     (; program, foreign, bounded, product) = kind
-    # (before the target is looked at: what the toolchain is says which C library a program for Windows has)
-    get(kwargs, :llvm_to_clang, false) === true && target isa Target && (target = ir_target(target))
-    (; target, made_for, libraries, replace_libs, nthreads) = check_options(name, foreign, target, libraries, gc, product, cpu, nthreads)
-    register_custom_deepcopy!() # (this can change the registry, which the compilation takes a copy of when it starts)
+    target, settings = resolve_options(options, name, kind, get(kwargs, :llvm_to_clang, nothing))
+    (; libraries, stages) = settings
+    checked_for = checking_target(target)
     # With a postprocess of the caller's, the code is given to it as `strip` says.
-    made_for = with_vector_width(made_for, vector_width)
-    stages = optimize_stages(resolve_optimize(optimize, made_for))
-    # (an object of a program for a target that Julia's LLVM has no code generator for is optimized for its CPU by the `opt` of the `llc`, if there is one)
-    # (not the IR, which is for something else to make into code, and not an executable that is made through IR, which a C compiler makes into code)
-    through_ir = product === :executable && get(kwargs, :llvm_to_clang, StaticCompiler.needs_ir(made_for.static)) === true
-    # (an `opt` that was given to a target does not run for them either, and the optimizer is told the generic machine, as it is for any target without one)
-    made_for = product === :llvmir || through_ir ? without_external_optimizer(made_for) : with_external_optimizer(made_for, stages.llvm, stages.level)
-    ffp_contract = resolve_ffp_contract(ffp_contract, stages, made_for)
-    reassoc = resolve_reassoc(reassoc, stages, made_for)
-    align_loops = resolve_align_loops(align_loops, stages, made_for, small)
-    wide_rng = resolve_wide_rng(wide_rng, stages, made_for)
-    (; strict, allow) = unsafe_options(allow_unsafe)
-    (; split_limit, dispatch_limit, slot_limit) = resolve_limits(limits)
-    vector_math = resolve_vector_math(vector_math, stages, made_for)
-    ours = llvm_postprocess === nothing
-    postprocess = ours ? link_step(; bounded, strict, allow, gc, libraries, optimize = stages.llvm ? stages.level : false, merge_functions, ffp_contract, reassoc, align_loops,
-                                   strip, replace_libs, inspect_llvm, nthreads, portable = through_ir) : llvm_postprocess
+    (; small, strip) = options
+    ours = options.llvm_postprocess === nothing
+    postprocess = ours ? link_step(options, settings, kind) : options.llvm_postprocess
     kw = NamedTuple(kwargs)
     # (the closures below take the arguments from `entry`: a closure has the types of what it captures, so that one that captured the function of the program would be compiled again
     # for each program, and `Ref{Any}` is the same type for all of them)
     entry = Ref{Any}(args)
-    regex_keys = regex_keys_of(regexes) # (the patterns that the program makes when it runs: of this compilation, and of no other)
-    result, c = compile_passes(; target = made_for, strict, replace_libs, split_limit, dispatch_limit, slot_limit, regexes = regex_keys, nthreads, wide_rng, vector_math, reassoc) do c
+    result, c = compile_passes(settings; target) do c
         job_params = params === nothing ? OverridesParams(c) : params
         entry_args = rooted_arguments(c, entry[])
         # (in the latest world once more: `rooted_arguments` defines the functions that the `@cfunction`s of the program call, which are what the code of this pass is made of)
         Base.invokelatest(c, Ref{Any}(entry_args), job_params) do c, entry_ref, job_params
             entry_args = entry_ref[]
             given = entry[]
-            program && length(given) >= 2 && given[1] isa Function && is_signature(given[2]) && early_entry_check(c, given, entry_args; method_table, params = job_params, target)
-            make(entry_args, (; method_table, params = job_params, target = made_for, llvm_postprocess = postprocess, strip = !ours && strip, small, optimize = stages.wasm), kw)
+            if program && length(given) >= 2 && given[1] isa Function && is_signature(given[2])
+                early_entry_check(c, given, entry_args; method_table, params = job_params, target = checked_for)
+            end
+            job = (; method_table, params = job_params, target, llvm_postprocess = postprocess,
+                   strip = !ours && strip, small, optimize = stages.wasm)
+            make(entry_args, job, kw)
         end
     end
     program && libraries === :bundle && result isa AbstractString && Runtime.bundle_libraries(result, c.libraries[])
@@ -540,7 +285,13 @@ end
 
 # The one place that the compilation is entered in the latest world: the function that is compiled may have been defined after the call that
 # this is called from began (in a test, a script, a function that defines it), and what is called from here, which looks at the methods of it, sees them
-run_front_end(make, name::Symbol, @nospecialize(args...); kwargs...) = Base.invokelatest(front_end, make, name, args...; kwargs...)
+function run_front_end(make, name::Symbol, @nospecialize(args...); kwargs...)
+    options, rest = parse_options(kwargs)
+    return run_front_end(make, name, options, args...; rest...)
+end
+function run_front_end(make, name::Symbol, options::CompilationOptions, @nospecialize(args...); kwargs...)
+    return Base.invokelatest(front_end, make, name, options, args...; kwargs...)
+end
 
 ## The entry points of a program: the signatures that `compile_executable` is given
 #
@@ -599,6 +350,7 @@ The argument `types` may be specified as a tuple of types, or as the equivalent 
   (code that is only on the way to an error is not rejected: it is replaced by a stop with a message). `allow_unsafe = true` compiles it anyway, with the calls that need the runtime aborting the program if they are reached, and a name or a collection of names of runtime functions
   (as in the error message) accepts only those (see [Code that needs the Julia runtime is rejected](@ref)).
   A call on a value of `Any`, or of an abstract type that can't be listed, is made over the registered types (see [`add_dispatch_candidates!`](@ref)).
+* `options` is a [`CompilationOptions`](@ref) that has the options below (all but `output`), which a keyword of the call replaces; it is also the first argument that the entry point can be given (`compile_executable(options, f, types)`), for compiling several programs the same way.
 * `libraries` is where the program looks for the libraries that it calls functions of (`BigInt`, `Regex`, a JLL, a library of yours): `:system`, at the path that they have when compiling (the default), `:bundle`, in the folder `lib` next to the program, `:replace`, with the replacements
   in Julia for those that have them (and `:system` or `:bundle` for the rest), the default for the targets that can't load a library (WebAssembly, another system or architecture than the host's), or `:error`, which allows none and fails with a [`LibraryCallError`](@ref) (see [Libraries: `BigInt`, `BigFloat`, `Regex`, JLLs and libraries of your own](@ref)).
 * `regexes` is a collection of the patterns (strings, `Regex`es or `(pattern, options)`) of the `Regex`es that the program makes when it runs, for `libraries = :replace`, which makes a program for each pattern when it compiles: the ones that are constants of the program need no mention (see [Regex without PCRE2](@ref)). It is for this compilation, and for no other.
@@ -613,7 +365,7 @@ The argument `types` may be specified as a tuple of types, or as the equivalent 
 * `align_loops` (`:auto` by default) starts the innermost loops at a multiple of 32 bytes (`true`, or a power of two of bytes), by the metadata `llvm.loop.align`: the same loop can be a few percent faster or slower for where it is in memory. `:auto` is on with `optimize` (`true`, `:O2`, `:O3` or `:llvm`) and off without it, off with `small = true` (the padding makes the file larger), and always off for WebAssembly. The padding is at most that many bytes for a loop.
 * `vector_width` (`:auto` by default) is the width of the vectors that LLVM makes of loops, for a program for x86-64: `128`, `256` or `512` bits, and `:auto` is what the CPU prefers, which on those that have 512 is 256 (4 numbers of 64 bits, where 512 is 8). `vector_width = 512` has the program use them, where the CPU of the program has them (see `cpu`); it is not always faster, as some CPUs run more slowly while they do (which is why LLVM prefers 256). Other architectures are not asked: it is an `ArgumentError`.
 * `reassoc` (`:auto` by default, which is on with `optimize = true`, and off with `:O2`, `:O3` and `:llvm`) lets the additions, subtractions, multiplications and divisions of your code be reordered, as `@fastmath` does but without `nnan` and `ninf` (numbers that are not finite are as they are): the sum of a loop is vectorized or made in several sums that are done together, a division by a constant is a multiplication by its reciprocal (the sign of a zero is kept). The result is not always the last digit that Julia gives (the sum of a loop is in another order). It is for the code that is yours only, as `ffp_contract` is, and it is marked before the first optimization of LLVM, which vectorizes, so the sums of loops are vectorized with no other option (`nbody` 47% and `cg` 23% faster).
-* `limits` is a `NamedTuple` of how far calls on abstract types and on `Any` are expanded: `split` (the most calls that one call is split into, `64`), `dispatch` (the most subtypes of an abstract type that a call is made over without being asked, `16`) and `slot` (the most types that a slot holds before it is given up, `64`); for example `limits = (; split = 32)`. They bound compile time and size (see [Dynamic dispatch on abstract types and on `Any`](@ref)).
+* `split_limit` (`64`), `dispatch_limit` (`16`) and `slot_limit` (`64`) are how far calls on abstract types and on `Any` are expanded: `split_limit` is the most calls that one call is split into, `dispatch_limit` the most subtypes of an abstract type that a call is made over without being asked, and `slot_limit` the most types that a slot holds before it is given up. They bound compile time and size (see [Dynamic dispatch on abstract types and on `Any`](@ref)).
 * `method_table` is the table of overrides that is compiled with ([`StaticRuntime.method_table`](@ref) by default, see [`@override`](@ref)).
 """
 compile_executable(f::Function; kwargs...) = compile_executable(f, NoArguments; kwargs...)
@@ -622,13 +374,15 @@ function compile_executable(f::Function, types::Type{<:Union{CommandLine, NoArgu
     return compile_executable(entry_point(types, f, name), CMain, path, String(name); kwargs...)
 end
 function compile_executable(@nospecialize(args...); output::Symbol = :executable, kwargs...)
-    cosmopolitan = resolve_cosmopolitan(get(kwargs, :target, nothing))
-    cosmopolitan === nothing || return make_cosmopolitan(cosmopolitan, args...; output, (k => v for (k, v) in kwargs if k !== :target)...)
-    return compile_program(args...; output, kwargs...)
+    options, rest = parse_options(kwargs)
+    cosmopolitan = resolve_cosmopolitan(options.target)
+    cosmopolitan === nothing || return make_cosmopolitan(cosmopolitan, options, args...; output, rest...)
+    return compile_program(options, args...; output, rest...)
 end
 # (the program for one target: for the host, another system or architecture, or one architecture of an executable of cosmopolitan)
-function compile_program(@nospecialize(args...); output::Symbol = :executable, kwargs...)
-    return run_front_end(:compile_executable, args...; kind = EntryKind(; program = true, foreign = true, bounded = true, product = output), kwargs...) do (@nospecialize entry_args), job, kw
+function compile_program(options::CompilationOptions, @nospecialize(args...); output::Symbol = :executable, kwargs...)
+    kind = EntryKind(; program = true, foreign = true, bounded = true, product = output)
+    return run_front_end(:compile_executable, options, args...; kind, kwargs...) do (@nospecialize entry_args), job, kw
         (output === :executable ? make_executable : make_object)(entry_args...; job..., output, kw...)
     end
 end
@@ -642,14 +396,14 @@ Compile the Julia script in the file `path` (or the code in `code`) to an execut
 
 `dir` is where the executable is made (the current directory) and `name` its name (that of the file). The other keywords are those of [`compile_executable`](@ref).
 """
-function compile_script_string(code::AbstractString, args...; filename::AbstractString = "script.jl", evaluate::Symbol = :init, globals::Symbol = :promote, scope::Symbol = :soft, kwargs...)
-    main = lower_script(code, filename; evaluate, globals, scope)
-    return compile_executable(main, (Vector{String},), script_destination(filename, args...)...; kwargs...)
-end
-
 function compile_script(path::AbstractString, args...; kwargs...)
     isfile(path) || throw(ArgumentError("there is no file $path"))
     return compile_script_string(read(path, String), args...; filename = path, kwargs...)
+end
+
+function compile_script_string(code::AbstractString, args...; filename::AbstractString = "script.jl", evaluate::Symbol = :init, globals::Symbol = :promote, scope::Symbol = :soft, kwargs...)
+    main = lower_script(code, filename; evaluate, globals, scope)
+    return compile_executable(main, (Vector{String},), script_destination(filename, args...)...; kwargs...)
 end
 
 """
@@ -662,12 +416,13 @@ Compile `f(types...)` (or each of several functions, `[(f, types), ...]`) to a s
 The keywords are those of [`compile_executable`](@ref), except that a library is made for the host's own system and architecture, for another system (a Linux or Windows library from any host, with its sysroot; a macOS one needs an SDK or a toolchain without one), or for WebAssembly (see [A library for a page](@ref)), and that it has no `output`. The one that differs in what it does is `gc`: a library can be called any number of times, so only what is allocated to stop with an error is
 not counted when `gc = :auto` decides whether it needs the collector, so a library that allocates anywhere else has one (see [Memory and the garbage collector](@ref)).
 """
-function compile_shlib(args...; target = default_target(), kwargs...)
+function compile_shlib(args...; kwargs...)
+    options, rest = parse_options(kwargs)
     # (a library for a page is one function that calls the others: see library.jl)
-    resolve_target(target) isa Target{WebAssembly} && return compile_wasm_library(args...; target, kwargs...)
+    resolve_target(target_of(options)) isa Target{WebAssembly} && return compile_wasm_library(options, args...; rest...)
     # (several functions are made as one: see library.jl)
-    !isempty(args) && !(args[1] isa Function) && length(args[1]) > 1 && return compile_library_of(args...; target, kwargs...)
-    return compile_library_as_given(args...; target, kwargs...)
+    !isempty(args) && !(args[1] isa Function) && length(args[1]) > 1 && return compile_library_of(options, args...; rest...)
+    return compile_library_as_given(options, args...; rest...)
 end
 
 # (the typed code is what inference makes: nothing is made of it that a hook or the stripping of debug information is for)
@@ -743,8 +498,10 @@ Write the assembly of `f(types...)` to `io`: what the code generator of the targ
 It is for the host's own system and architecture, as `static_llvm_module` is. The executable is also linked, which is not in it: the linker leaves out what the program does not look at (see `small` in [`compile_executable`](@ref), and [Binary size](@ref)).
 The keywords are those of [`compile_executable`](@ref), as for [`static_llvm_module`](@ref).
 """
-function static_code_native(f, types; io::IO = stdout, target = default_target(), method_table = method_table, params = nothing, kwargs...)
-    with_static_module(f, types; target, method_table, params, kwargs...) do mod, tt
+function static_code_native(f, types; io::IO = stdout, method_table = method_table, params = nothing, kwargs...)
+    options, rest = parse_options(kwargs)
+    target = target_of(options)
+    with_static_module(f, types; options, method_table, params, rest...) do mod, tt
         # (the assembly is made as the object of a program is: by the code generator of the target, which the job has)
         job = StaticCompiler.static_job(f, tt; target = static_target(resolve_target(target)), method_table, params = params === nothing ? OverridesParams() : params)
         asm, _ = StaticCompiler.GPUCompiler.emit_asm(job, mod, LLVM.CodeGenFileType.Assembly)
@@ -753,7 +510,7 @@ function static_code_native(f, types; io::IO = stdout, target = default_target()
     return nothing
 end
 
-export compile_script, compile_script_string, cross_target, cosmopolitan_target, cosmopolitan_targets
+export CompilationOptions, compile_script, compile_script_string, cross_target, cosmopolitan_target, cosmopolitan_targets
 export compile_executable, compile_shlib, static_code_llvm, static_code_typed, static_code_native,
        static_llvm_module, @override, @device_override, @consistent_override
 export UnsupportedCodeError, LibraryCallError, InferenceError, add_dispatch_candidates!, clear_dispatch_candidates!, clear_assumptions!, add_deserialize_types!, @assume, @assume_field, @assume_field_embedded

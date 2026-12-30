@@ -19,7 +19,9 @@ log_interpolated(n::Int) = (@warn "number $n"; @error "bad" maxlog = 1; n + 1)
     err = stderr_of(() -> log_interpolated(Base.inferencebarrier(7)))
     @test occursin("┌ Warning: number 7\n", err) && occursin("┌ Error: bad\n", err) && !occursin("maxlog", err)
     # the program goes on, and gives the same result
-    @test static_result(() -> log_message(Base.inferencebarrier(3))) == 4
+    # (its messages are in the standard error, which was checked above and is not for the log of the tests)
+    exe = compile_main(() -> log_message(Base.inferencebarrier(3)))
+    @test parse(Int, readchomp(pipeline(`$exe`; stderr = devnull))) == 4
 end
 
 @testset "NullLogger" begin

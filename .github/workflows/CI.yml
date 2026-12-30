@@ -64,6 +64,8 @@ jobs:
         env:
           GROUP: ${{ matrix.group }}
           STATIC_RUNTIME_GC: ${{ matrix.gc }}
+          # most of CI runs with `optimize = false`, which makes the suite faster; Linux (x86) runs the default (`:O2`), and the `stacks` job has `optimize = true`
+          STATIC_RUNTIME_OPTIMIZE: ${{ matrix.os == 'ubuntu-latest' && 'auto' || 'false' }}
       - uses: julia-actions/julia-processcoverage@v1
       - uses: codecov/codecov-action@v2
         with:
@@ -71,7 +73,7 @@ jobs:
   stacks:
     # the whole of Core again, with `nthreads = 1` as the default (`STATIC_RUNTIME_NTHREADS`): the tasks of every program have stacks of their own, and the tests of that (test/core/tasks.jl) are run.
     # On Linux (x86) only, with the collector in stress mode as above (it has to see the stacks of the tasks that wait).
-    # It is also the job that has `optimize = true` as the default (`STATIC_RUNTIME_OPTIMIZE`), which no other has: the optimizer of LLVM after the link, and what is on with it (`ffp_contract`, `align_loops`, `wide_rng`),
+    # It is also the job that has `optimize = true` as the default (`STATIC_RUNTIME_OPTIMIZE`), where the other jobs have `:O2` (one) or `false`: the optimizer of LLVM after the link, and what is on with it (`ffp_contract`, `align_loops`, `wide_rng`),
     # for all of Core. With tasks that have stacks the random numbers of a task are its own (`save_rng!`, `load_rng!`), which `wide_rng` has to follow. One thread, so that what fails does so again.
     name: Core with nthreads=1 and optimize - ubuntu-latest - gc ${{ matrix.gc }}
     runs-on: ubuntu-latest
@@ -126,6 +128,7 @@ jobs:
           GROUP: Core
           STATIC_RUNTIME_GC: ${{ matrix.gc }}
           STATIC_RUNTIME_NTHREADS: '4'
+          STATIC_RUNTIME_OPTIMIZE: 'false'
   packages:
     # what compiles from the standard libraries and from other packages (Dates, SparseArrays, LinearAlgebra, Distributions.jl, StatsBase.jl, MPI.jl, ...), as programs that give what
     # Julia gives: a survey kept as tests (`test/packages`, the group `Packages`), which takes a few minutes, so it is a job of its own, on one platform of each kind
@@ -154,6 +157,7 @@ jobs:
           coverage: false
         env:
           GROUP: Packages
+          STATIC_RUNTIME_OPTIMIZE: 'false'
           TEST_FOLDED: 1
           TEST_DETAIL: 4000 # (the whole message of a case that does not compile: by default the first 300 characters, which leave out where the call that needs the runtime is)
           STATIC_RUNTIME_GC: ${{ matrix.gc || 'auto' }}

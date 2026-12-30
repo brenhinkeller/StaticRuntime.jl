@@ -64,7 +64,7 @@ end
 
 # Run `compile(c)` in a compilation of its own, in passes (see `run_passes`); gives what the last pass gave and the
 # compilation, which is gone after this returns.
-compile_passes(compile; kwargs...) = with_compilation(c -> (run_passes(c, compile), c); kwargs...)
+compile_passes(compile, settings::Settings; target::Target) = with_compilation(c -> (run_passes(c, compile), c), settings; target)
 
 # Each pass runs `compile(c)`. Another pass is made while one finds what the pass was not made with: new functions for
 # unknown calls (if the pass failed, is not strict, or made a call over the candidates), callbacks and noted types, `@cfunction`s, box

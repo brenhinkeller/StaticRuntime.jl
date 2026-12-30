@@ -553,11 +553,11 @@ end
 small_flags(::Target{<:Linux{:cosmo}}) = ``
 
 # the executable of all the architectures: each program as `compile_executable` makes it for its target, merged (what StaticCompiler does for any program: see `generate_cosmopolitan`)
-function make_cosmopolitan(targets, @nospecialize(args...); output::Symbol = :executable, kwargs...)
+function make_cosmopolitan(targets, options::CompilationOptions, @nospecialize(args...); output::Symbol = :executable, kwargs...)
     output === :executable || throw(ArgumentError("a cosmopolitan target makes executables (`output = :executable`), not `$(repr(output))`"))
-    statics = StaticCompiler.StaticTarget[get(kwargs, :small, false) ? small_cosmopolitan(t.static) : t.static for t in targets]
+    statics = StaticCompiler.StaticTarget[options.small ? small_cosmopolitan(t.static) : t.static for t in targets]
     return StaticCompiler.generate_cosmopolitan(statics) do static
-        compile_program(args...; kwargs..., target = Target(static))
+        compile_program(CompilationOptions(options; target = Target(static)), args...; output, kwargs...)
     end
 end
 

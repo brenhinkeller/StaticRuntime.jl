@@ -33,6 +33,22 @@ compile_executable(main, (Vector{String},))
 # `./main a b c` prints "got 3 arguments" and exits with status 3
 ```
 
+### Keeping the options in a value
+
+How a program is compiled is mostly a matter of keywords (`optimize`, `small`, `target`, `libraries`, `nthreads`, and so on: see [`compile_executable`](@ref) for each). When several programs are compiled the same way, such as the programs of a test suite or the same program for several targets, the keywords can be kept in a [`CompilationOptions`](@ref), which is an ordinary value that you can pass around:
+
+```julia
+fast = CompilationOptions(; optimize = true, small = true)
+
+compile_executable(fast, hello)                           # the options come first
+compile_executable(fast, main, (Vector{String},); small = false)   # a keyword of the call replaces the one in `fast`
+linux = CompilationOptions(fast; target = "x86_64-unknown-linux-gnu")  # a copy of `fast` with one option changed
+```
+
+The same options go to [`compile_shlib`](@ref), [`compile_script`](@ref) and [`static_code_llvm`](@ref) and the other functions that look at the code of a program, so what you looked at is what you compiled. Passing the keywords one by one works as it always did, and `options = fast` is the same as passing it first.
+
+A keyword that is not an option (`output = :llvmir`, say) is left for the function that you call, and any keyword that is not known is passed on to StaticCompiler. One that is a letter or two from the name of an option (`optmize`) is an error that says what you probably meant.
+
 See also [Binary size and performance](performance.md) for factors that influence the size and performance of the resulting binary
 
 ### Testing that something compiles

@@ -401,7 +401,9 @@ args_loop(args::Vector{String}) = (s = 0; for i in 1:1000 + length(args); s += l
         @test !has_collector(raw_allocates; gc = false)
         @test !has_collector(raw_finalizer; gc = false)
         @test_throws ArgumentError has_collector(raw_nothing; gc = :sometimes)
-        @test_throws ArgumentError has_collector(raw_nothing; gc = "auto")
+        # (a string is the name that it says: `"auto"` is `:auto`, and one that is not a name is refused as the symbol is)
+        @test has_collector(raw_nothing; gc = "auto") == has_collector(raw_nothing; gc = :auto)
+        @test_throws ArgumentError has_collector(raw_nothing; gc = "sometimes")
     end
     @testset "a library can be called any number of times" begin
         # (what it allocates once is allocated at each call; what is only for an error is not counted)

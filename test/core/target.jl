@@ -37,11 +37,13 @@ end
     @test StaticRuntime.cross_target_for_cpu("x86_64-unknown-linux-gnu", :auto).static.machine.cpu == "generic"
     @test StaticRuntime.cross_target_for_cpu("x86_64-unknown-linux-gnu", "skylake").static.machine.cpu == "skylake"
     same, other = StaticRuntime.host_arch() == "x86_64" ? ("x86_64", "aarch64") : ("aarch64", "x86_64") # (the architecture of the host, and another)
+    kind = StaticRuntime.EntryKind(; program = true, foreign = true, bounded = true)
+    checked(target, cpu) = StaticRuntime.check_options(CompilationOptions(; target, cpu, gc = :auto), :compile_executable, kind)
     @test_throws ArgumentError StaticRuntime.cross_target_for_cpu(other * "-unknown-linux-gnu", :native)
     @test StaticRuntime.cross_target_for_cpu(same * "-unknown-linux-gnu", :native).static.machine.cpu == StaticRuntime.default_static_target().machine.cpu
-    @test_throws ArgumentError StaticRuntime.check_options(:compile_executable, true, StaticRuntime.default_static_target(), nothing, :auto, :executable, "skylake")
-    @test_throws ArgumentError StaticRuntime.check_options(:compile_executable, true, StaticRuntime.cross_target("x86_64-unknown-linux-gnu"), nothing, :auto, :executable, "skylake")
-    @test StaticRuntime.check_options(:compile_executable, true, "x86_64-unknown-linux-gnu", nothing, :auto, :executable, "skylake").made_for.static.machine.cpu == "skylake"
+    @test_throws ArgumentError checked(StaticRuntime.default_static_target(), "skylake")
+    @test_throws ArgumentError checked(StaticRuntime.cross_target("x86_64-unknown-linux-gnu"), "skylake")
+    @test checked("x86_64-unknown-linux-gnu", "skylake").target.static.machine.cpu == "skylake"
     @test StaticRuntime.with_cpu(StaticRuntime.cross_target("x86_64-unknown-linux-gnu"), :auto, :executable) isa StaticRuntime.CrossTarget
     # (the program is the same for any of them: only the machine code differs)
     f() = (println(sum(Float32[i for i in 1:(100 + time_ns() >> 63)])); 0)

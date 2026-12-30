@@ -25,16 +25,21 @@ const DEFAULT_SPLIT_LIMIT = 64    # the most calls that one call on abstract typ
 const DEFAULT_DISPATCH_LIMIT = 16 # the most subtypes of an abstract type that a call is made over without being asked
 const DEFAULT_SLOT_LIMIT = 64     # the most types that a slot holds before it is given up
 
-"""
-    Settings
-
-What the keywords of the compilation and the environment (`STATIC_RUNTIME_...`, for debugging and the tests) say when it starts.
-"""
 # What `vector_math` is for a compilation: for all the functions that have a polynomial, for none, or for those whose names are in the tuple (`vector_math = :auto` on a target that some of them are no faster on)
 const VectorMath = Union{Bool, Tuple{Vararg{Symbol}}}
 vector_math_selected(vector_math::Bool, @nospecialize(f)) = vector_math
 vector_math_selected(vector_math::Tuple{Vararg{Symbol}}, @nospecialize(f)) = f isa Function && nameof(f) in vector_math
 
+# What `optimize` comes to (see `optimize_stages`): the optimizer of LLVM after the link (`llvm`, and `level`, its pipeline: `:O2` or `:O3`), the one of WebAssembly (`wasm`), and the options that change the results (`numerics`)
+const Stages = NamedTuple{(:llvm, :wasm, :level, :numerics), Tuple{Bool, Bool, Symbol, Bool}}
+
+"""
+    Settings
+
+The options of a compilation as they are for its target (`resolve_options` makes them of a `CompilationOptions`, where `:auto` is left to the compiler), and what the environment (`STATIC_RUNTIME_...`, for debugging and the
+tests) says when it starts. All of them are in the hash that keys the cache of inference (`cache_key`), the link step's too: that the passes look at only some of them is not known to be all, since the link
+runs in each pass and what it rejects (`allow`) changes the slots that the next pass is inferred with. One of which it is shown that it can't change what is inferred can be left out of the hash then.
+"""
 struct Settings
     strict::Bool
     slots::Symbol                   # slot types: `:on`, `:observe` (found, not used) or `:off` (`STATIC_RUNTIME_SLOTS` = 1, observe, 0)
@@ -56,10 +61,20 @@ struct Settings
     wide_rng::Bool                  # `wide_rng` of `compile_executable`: `rand()` is made of eight lanes (overrides/wide_rng.jl)
     vector_math::VectorMath         # `vector_math` of `compile_executable`: `exp` is made of the polynomial that vectorizes (overrides/vector_math.jl): of all the functions that have one, or of those that are named
     reassoc::Bool                   # `reassoc` of `compile_executable`: the operations of the author's code may be reordered (marked before the first optimization: see `optimize!` in llvm.jl)
+    libraries::Symbol               # `libraries`, as it is for the target: `:system`, `:bundle` or `:error` (`:replace` is `replace_libs`, with what the rest is)
+    stages::Stages                  # `optimize`: what is optimized after the link (see `optimize_stages`)
+    through_ir::Bool                # the program is made into code by a C compiler, from IR (`llvm_to_clang`, or the target has no code generator in Julia's LLVM)
+    ffp_contract::Bool              # `ffp_contract` of `compile_executable`: the multiplications and additions of the author's code may be fused
+    align_loops::Int                # `align_loops` of `compile_executable`: the bytes that the innermost loops are aligned to (0: not)
+    allow::Tuple{Vararg{String}}    # `allow_unsafe`, as the names of the runtime functions that the program may call (and `strict`, as it is not)
 end
 
-function Settings(; strict::Bool = true, replace_libs::Bool = false, split_limit::Int = DEFAULT_SPLIT_LIMIT, dispatch_limit::Int = DEFAULT_DISPATCH_LIMIT, slot_limit::Int = DEFAULT_SLOT_LIMIT,
-                  regexes::Vector{Tuple{String, UInt32}} = Tuple{String, UInt32}[], nthreads::Int = 0, wide_rng::Bool = false, vector_math::VectorMath = false, reassoc::Bool = false)
+function Settings(; strict::Bool = true, replace_libs::Bool = false,
+                  split_limit::Int = DEFAULT_SPLIT_LIMIT, dispatch_limit::Int = DEFAULT_DISPATCH_LIMIT, slot_limit::Int = DEFAULT_SLOT_LIMIT,
+                  regexes::Vector{Tuple{String, UInt32}} = Tuple{String, UInt32}[], nthreads::Int = 0,
+                  wide_rng::Bool = false, vector_math::VectorMath = false, reassoc::Bool = false,
+                  libraries::Symbol = :system, stages::Stages = (llvm = false, wasm = false, level = :O2, numerics = false),
+                  through_ir::Bool = false, ffp_contract::Bool = false, align_loops::Int = 0, allow::Tuple{Vararg{String}} = ())
     mode = get(ENV, "STATIC_RUNTIME_SLOTS", "on")
     check = get(ENV, "STATIC_RUNTIME_CHECK_TYPES", "")
     return Settings(strict,
@@ -74,7 +89,8 @@ function Settings(; strict::Bool = true, replace_libs::Bool = false, split_limit
                     split_limit, dispatch_limit, slot_limit,
                     get(ENV, "STATIC_RUNTIME_OBJECTS", "1") != "0",
                     get(ENV, "STATIC_RUNTIME_REUSE", "1") != "0",
-                    replace_libs, regexes, nthreads, wide_rng, vector_math, reassoc)
+                    replace_libs, regexes, nthreads, wide_rng, vector_math, reassoc,
+                    libraries, stages, through_ir, ffp_contract, align_loops, allow)
 end
 
 # (`hash` of a struct that has a `Vector` is not that of what is in it)
@@ -453,11 +469,11 @@ function report_times(c::Compilation)
     return nothing
 end
 
-function with_compilation(f; target::Target = default_target(), kwargs...)
+function with_compilation(f, settings::Settings = Settings(); target::Target = default_target())
     lock(COMPILATION_LOCK) do
         # (a compilation is made of what it is given and of what was registered, and of nothing that another compilation
         # left: what it finds is in the compilation, and what inference made is not found by another)
-        c = Compilation(Settings(; kwargs...); target)
+        c = Compilation(settings; target)
         previous = CURRENT_COMPILATION[]
         CURRENT_COMPILATION[] = c
         LAST_COMPILATION[] = c
