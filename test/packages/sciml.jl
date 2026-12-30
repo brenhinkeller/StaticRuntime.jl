@@ -136,6 +136,14 @@ sc_ensemble_problem() = EnsembleProblem(ODEProblem(sc_decay!, [1.0, 1.0], (0.0, 
             "LinearProblem, sparse (supernodal LU)" => () -> (A = spdiagm(-1 => fill(-1.0, 19), 0 => fill(2.0 + opaque(0.0), 20), 1 => fill(-1.0, 19)); sol = solve(LinearProblem(A, ones(20)), SupernodalLUFactorization()); println(round(sum(sol.u); digits = 6)); 0),
             "LinearProblem, sparse (KLU)" => () -> (A = sparse([4.0 1.0; 1.0 3.0 + opaque(0.0)]); sol = solve(LinearProblem(A, [1.0, 2.0]), KLUFactorization()); println(round.(sol.u; digits = 8)); 0),
         ]; batch = false)
+        # (LinearSolve keeps a placeholder factorization of CHOLMOD in a slot that the first use fills, which Julia's run of the code of a case does: a program made after that does not have it as a constant, which
+        # would be a pointer of this process that is null there, and a warning)
+        @testset "A placeholder that has been filled is not a constant of the program" begin
+            LinearSolve._cholmod_placeholder(LinearSolve.PREALLOCATED_CHOLMOD_SLOT_F64, Float64)
+            @test LinearSolve.PREALLOCATED_CHOLMOD_SLOT_F64[] !== nothing
+            main = StaticRuntime.make_main(() -> (A = spdiagm(-1 => fill(-1.0, 19), 0 => fill(2.0 + opaque(0.0), 20), 1 => fill(-1.0, 19)); sol = solve(LinearProblem(A, ones(20))); println(round(sum(sol.u); digits = 6)); 0))
+            @test_logs compile_executable(main, (Int, Ptr{Ptr{UInt8}}), mktempdir(), "p")
+        end
         # (what does not compile yet: an out of place problem of a vector, the other methods, the default method, and Krylov, which has a message that it prints)
         check_cases([
             "NonlinearProblem, vector, out of place" => () -> (sol = solve(NonlinearProblem(sc_nl, [1.0, opaque(1.0)], [2.0, 3.0]), NewtonRaphson()); println(round.(sol.u; digits = 8)); 0),
