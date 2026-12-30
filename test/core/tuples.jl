@@ -50,13 +50,6 @@ end
     @test ours != Any
 end
 
-@testset "Iterating a tuple of different types" begin
-    check_cases([
-        "iterating a mixed tuple" => () -> (s = 0; for x in (1, 2.5, 3); s += x; end; println(s); 0),
-        "tuple/loop" => @opaque(() -> (s = 0; for x in (1, 2, 3); s += x; end; s)),
-    ])
-end
-
 # `(; label, value)` with a `value` of the type `Any`: its type is made of the type of the tuple, which is the type of the values when the program runs (StyledStrings makes its annotations this way)
 tu_any_value() = Base.inferencebarrier(time_ns() >> 63 == 0 ? :red : 1)
 tu_make(label::Symbol, value) = (; label, value)

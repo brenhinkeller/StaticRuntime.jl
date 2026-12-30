@@ -303,9 +303,11 @@ function expected_batch(fs)
                     for (i, f) in enumerate(fs)
                         print(stdout, "@@case ", i, "@@\n"); print(stderr, "@@case ", i, "@@\n")
                         r = without_depwarns(f)
-                        print(stdout, as_int(r), "\n")
+                        # (what the case wrote, with the streams of libc too, comes before its result, as in `expected_output`)
                         flush(stdout); flush(stderr)
-                        Libc.flush_cstdio() # what was written with the streams of libc
+                        Libc.flush_cstdio()
+                        print(stdout, as_int(r), "\n")
+                        flush(stdout)
                     end
                 end
             end

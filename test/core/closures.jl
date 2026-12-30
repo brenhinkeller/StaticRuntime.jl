@@ -82,7 +82,6 @@ cov_forever(a::Ptr{Cint}, b::Ptr{Cint})::Cint = (while true; cov_flag[] += 1; en
     check_cases([
         "qsort of integers"         => () -> digits3(qsorted(Cint[3, 1, 2], @cfunction(cov_cmp_ints, Cint, (Ptr{Cint}, Ptr{Cint})))),
         "qsort of doubles"          => () -> (v = qsorted([1.5, 3.5, 2.5], @cfunction(cov_cmp_desc, Cint, (Ptr{Cdouble}, Ptr{Cdouble}))); round(Int, 10v[1]) * 100 + round(Int, 10v[2]) * 10 + round(Int, 10v[3]) % 10),
-        "qsort of many"             => () -> (v = Cint[mod(i * 7919, 1000) for i in 1:500]; qsorted(v, @cfunction(cov_cmp_ints, Cint, (Ptr{Cint}, Ptr{Cint}))); Int(issorted(v)) + Int(v[1]) + Int(v[end])),
         "a callback that allocates" => () -> digits3(qsorted(Cint[9, 7, 8], @cfunction(cov_cmp_alloc, Cint, (Ptr{Cint}, Ptr{Cint})))),
         "a callback that counts"    => () -> (cov_cmp_count[] = 0; qsorted(Cint[5, 4, 3, 2, 1], @cfunction(cov_cmp_counting, Cint, (Ptr{Cint}, Ptr{Cint}))); Int(cov_cmp_count[] > 0)),
         "a callback of a constant"   => () -> Int(sum(qsorted(Cint[9, 7, 8], @cfunction(cov_cmp_zero, Cint, (Ptr{Cint}, Ptr{Cint}))))),

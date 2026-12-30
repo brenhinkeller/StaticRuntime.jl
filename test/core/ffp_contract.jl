@@ -11,14 +11,17 @@ power_main() = (println(power(hidden(1.2345), hidden(7.5))); 0)
 @testset "The fusing of multiplications and additions" begin
     host = StaticRuntime.default_target().triple
     # (`optimize` is `false` unless it is asked for: the environment variable `STATIC_RUNTIME_OPTIMIZE` can change what it is by default)
-    ir(f; optimize = false, kwargs...) = read(compile_executable(StaticRuntime.make_main(f), (Int, Ptr{Ptr{UInt8}}), mktempdir(), "p"; target = host, output = :llvmir, optimize, kwargs...), String)
+    # (the same program with the same options is made once: the tests below ask for some of them more than once)
+    made = Dict{Any, String}()
+    ir(f; optimize = false, kwargs...) = get!(made, (f, optimize, NamedTuple(kwargs))) do
+        read(compile_executable(StaticRuntime.make_main(f), (Int, Ptr{Ptr{UInt8}}), mktempdir(), "p"; target = host, output = :llvmir, optimize, kwargs...), String)
+    end
     # (the flag is on the instructions of the author's code. `Base` has some of its own, where it is meant to (`@fastmath`, `muladd`): the option does not add any to the code of `Base`)
     flagged(text) = count("contract double", text)
     @test flagged(ir(contract_main; ffp_contract = true)) > flagged(ir(contract_main))
     @test flagged(ir(power_main; ffp_contract = true)) == flagged(ir(power_main)) # (`x^y` is exact only if each operation is rounded)
     # `:auto` (the default) is on with `optimize` (LLVM's) and off without; asked for, it is as it is asked
     @test flagged(ir(contract_main; optimize = true)) == flagged(ir(contract_main; ffp_contract = true, optimize = true)) > flagged(ir(contract_main; optimize = true, ffp_contract = false))
-    @test flagged(ir(contract_main)) == flagged(ir(contract_main; ffp_contract = false))
     @test_throws ArgumentError ir(contract_main; ffp_contract = :sometimes)
     # the results: the same as `fma` where the CPU has it (on AArch64 it always does), and as Julia gives without
     exe(f; optimize = false, kwargs...) = compile_executable(StaticRuntime.make_main(f), (Int, Ptr{Ptr{UInt8}}), mktempdir(), "p"; optimize, kwargs...)

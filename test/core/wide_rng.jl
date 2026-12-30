@@ -62,6 +62,9 @@ end
     exe(f; optimize = true, kwargs...) = compile_executable(StaticRuntime.make_main(f), (Int, Ptr{Ptr{UInt8}}), mktempdir(), "p"; optimize, kwargs...)
     ir(f; optimize = true, kwargs...) = read(compile_executable(StaticRuntime.make_main(f), (Int, Ptr{Ptr{UInt8}}), mktempdir(), "p"; target = host, output = :llvmir, optimize, kwargs...), String)
     run_text(path) = read(`$path`, String)
+    # (a program is compiled once for each way that it is asked for, and run as many times as a test wants: what is compared is its numbers from run to run)
+    built = Dict{Any, String}()
+    exe_of(f; optimize = true, kwargs...) = get!(() -> exe(f; optimize, kwargs...), built, (f, optimize, NamedTuple(kwargs)))
 
     @testset "the option" begin
         stages(optimize) = StaticRuntime.optimize_stages(optimize)
@@ -78,37 +81,37 @@ end
     end
 
     @testset "reproducible" begin
-        wide = run_text(exe(wide_seeded))
-        @test wide == run_text(exe(wide_seeded)) == run_text(exe(wide_seeded; wide_rng = true))
+        wide = run_text(exe_of(wide_seeded))
+        @test wide == run_text(exe_of(wide_seeded)) == run_text(exe_of(wide_seeded; wide_rng = true))
         # (not Julia's numbers: the generator that Julia has, which `wide_rng = false` has, gives others)
-        @test wide != run_text(exe(wide_seeded; wide_rng = false))
-        @test run_text(exe(wide_seeded; wide_rng = false)) == run_text(exe(wide_seeded; optimize = false))
+        @test wide != run_text(exe_of(wide_seeded; wide_rng = false))
+        @test run_text(exe_of(wide_seeded; wide_rng = false)) == run_text(exe_of(wide_seeded; optimize = false))
     end
 
     @testset "the numbers of a task are its own" begin
         if StaticRuntime.can_switch_stacks(StaticRuntime.program_arch(), StaticRuntime.program_system())
-            one_thread = run_text(exe(wide_tasks; nthreads = 1))
-            @test one_thread == run_text(exe(wide_tasks; nthreads = 1))
+            one_thread = run_text(exe_of(wide_tasks; nthreads = 1))
+            @test one_thread == run_text(exe_of(wide_tasks; nthreads = 1))
             sums = parse.(Float64, split(one_thread)[1:5])
             @test all(s -> abs(s - 50_001.5) < 5 * sqrt(100_003 / 12), sums) # (the sum of 100003 numbers: the mean, and 5 deviations)
             @test length(unique(sums)) == 5
             if StaticRuntime.can_start_threads(StaticRuntime.program_arch(), StaticRuntime.program_system())
-                @test run_text(exe(wide_tasks; nthreads = 2)) == one_thread # (the same numbers, whichever thread runs the task)
+                @test run_text(exe_of(wide_tasks; nthreads = 2)) == one_thread # (the same numbers, whichever thread runs the task)
             end
         end
     end
 
     @testset "tasks that share the stream (`nthreads = 0`)" begin
         # (the tasks run to their end on the stack of the parent, in the one stream of the program: the same numbers each time)
-        zero_threads = run_text(exe(wide_tasks; nthreads = 0))
-        @test zero_threads == run_text(exe(wide_tasks; nthreads = 0))
+        zero_threads = run_text(exe_of(wide_tasks; nthreads = 0))
+        @test zero_threads == run_text(exe_of(wide_tasks; nthreads = 0))
         sums = parse.(Float64, split(zero_threads)[1:5])
         @test all(s -> abs(s - 50_001.5) < 5 * sqrt(100_003 / 12), sums)
         @test length(unique(sums)) == 5 # (the tasks do not repeat each other)
     end
 
     @testset "the distribution" begin
-        mean, var, c1, c2, c3, c4, pi_estimate = parse.(Float64, split(run_text(exe(wide_distribution))))
+        mean, var, c1, c2, c3, c4, pi_estimate = parse.(Float64, split(run_text(exe_of(wide_distribution))))
         n = 1_000_000
         @test abs(mean - 0.5) < 5 * sqrt(1 / 12 / n)
         @test abs(var - 1 / 12) < 5 * 0.0003
