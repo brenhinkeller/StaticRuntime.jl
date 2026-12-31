@@ -487,7 +487,7 @@ Each of the packages below, including these, is checked by programs whose output
 
 ### Makie
 
-Makie is currently somewhat more challenging to support, and support is currently quite limited
+Makie is currently somewhat more challenging to support, and support is currently limited to what CairoMakie draws with the steps below.
 
 A `Makie.Scene` that is made before the program is compiled, and is a constant of it (`const scene = Scene(...)`), can be read and changed by the program: its size, the viewport (`scene.viewport[] = Rect2i(...)`), and the inputs of its compute graph (`ComputePipeline.update!(scene.compute, viewport = ...)`, or `scene.compute.viewport = ...`), whose changes reach the nodes and the observables of the graph, as the camera. 
 Call `StaticRuntime.prepare!(scene)` once, after the scene is made and before compiling: the typed edges get the names of their outputs, what the graph does when its outputs change is made again with the types of its observables, the functions of the inputs get the references of their nodes, a node that Makie keeps in a `RefValue{Any}` of a few types of value (`shading`) gets one of the union of them (the listeners of its observables are found when compiling, see [Observables](@ref)). 
@@ -529,7 +529,8 @@ Each plot is then a step with its own types, in the order that CairoMakie draws 
 The image is what CairoMakie draws (the PNG is RGB, where `save` writes RGBA). 
 The fonts of the text are in the program (FreeType reads them from the bytes that the figure has); 
 `inputs` are the `typed_input`s that the program changes before drawing; what else changes is not drawn (it stops the program, as for `typed_node`), and plots that are added afterwards are not. Lines, line segments,
-scatter, text and polygons are supported; images, heatmaps and shown meshes are not yet.
+scatter, text, polygons, images and heatmaps (on a regular grid or not, interpolated or not) and meshes of a 2D scene (one color, a color for each vertex, or numbers for each vertex and a colormap) are supported; meshes in a scene that has a 3D camera, with their lighting, are not yet.
+On an `Axis` this covers `lines`, `scatter`, `scatterlines`, `stairs`, `hlines` and `vlines`, `barplot`, `errorbars`, `hist`, `contour`, `poly`, `pie`, `text`, `heatmap`, `image` and 2D `mesh`, alone or together in one figure. `series`, `band`, `density`, `arrows2d`, `contourf`, `violin` and `boxplot` are not yet supported (the program stops with a message that says what could not be compiled).
 
 ### Observables
 

@@ -23,6 +23,15 @@ const CP = Makie.ComputePipeline
     return CairoMakie.Screen{CairoMakie.IMAGE}(scene, surface, ctx, dsf, aa, config.visible, config)
 end
 
+# The matrix that the package projects many points with (a `poly` of points, `pie`) is read from the compute graph of the
+# scene by the name of a node (`get_space_to_space_matrix`), a lookup that is only known when the program runs. The
+# camera of the scene has the same matrix as a value that is known, which is what the package projects one point with.
+@override function CairoMakie.build_combined_transformation_matrix(scene::Scene, space::Symbol, model::Makie.Mat4, yflip = true)
+    f32convert = Makie.f32_convert_matrix(scene.float32convert, space)
+    M = Makie.space_to_clip(scene.camera, space) * f32convert * model
+    return CairoMakie.cairo_viewport_matrix(scene.camera.resolution[], yflip) * M
+end
+
 ## Drawing a scene
 #
 # What the package draws a plot with (`draw_atomic`) first adds to the plot's graph what it needs (`add_constant!`,
@@ -52,11 +61,15 @@ struct TypedDrawing{S<:Tuple}
     steps::S
 end
 
+# (an image or a heatmap is drawn to an image of pixels, so the vector-backend case of `draw_image`, `not_svg`, is always true)
+draw_image_png(ctx, attributes::NamedTuple) = CairoMakie.draw_image(ctx, true, attributes)
+
 # The function of Cairo calls that the package draws a plot of a type with, from the node `cairo_attributes` (see
 # `draw_atomic` of each type): those of the types that are supported.
 draw_function(::Union{Makie.Lines, Makie.LineSegments}) = CairoMakie.draw_lineplot
 draw_function(::Makie.Scatter) = CairoMakie.draw_atomic_scatter
 draw_function(::Makie.Text) = CairoMakie.draw_text
+draw_function(::Union{Makie.Heatmap, Makie.Image}) = draw_image_png
 draw_function(p::Plot) = error("a `", Makie.plotkey(p), "` can not be drawn in a program yet")
 
 all_visible(::Tuple{}) = true
@@ -99,6 +112,55 @@ struct PolyStep{K, P<:TypedPlot, V<:Tuple}
     poly::P
     scene::Scene
     visible::V
+end
+
+# (a `mesh` of a 2D scene, drawn as `draw_mesh2D(scene, screen, attr::ComputeGraph)` of CairoMakie does it (this follows that method, and is to be made again with it when it changes), which reads the nodes of the plot's graph one at a time: with the typed plot, in which they are `typed_node`s. `cairo_screen_pos` and
+# `computed_color` are the nodes that the drawing made when the drawing was made: see `typed_drawing`)
+struct MeshStep{P<:TypedPlot, V<:Tuple}
+    mesh::P
+    scene::Scene
+    visible::V
+end
+
+function draw_plot_step(screen::CairoMakie.Screen, s::MeshStep)
+    t, scene = s.mesh, s.scene
+    vs = t.cairo_screen_pos[]
+    fs = t.faces[]
+    uv = t.texturecoordinates[]
+    uv_transform = t.pattern_uv_transform[]
+    no_uv = isnothing(uv)
+    if !no_uv && uv_transform !== nothing
+        uv = map(uv -> uv_transform * Makie.to_ndim(Makie.Vec3f, uv, 1), uv)
+    end
+    color = t.computed_color[]
+    if t.has_per_mesh_colors[]::Bool
+        views = (t.mesh[]::CairoMakie.GeometryBasics.Mesh).views
+        cols = CairoMakie.per_face_colors(color, nothing, fs, nothing, uv)
+        if cols isa Cairo.CairoPattern
+            CairoMakie.align_pattern(cols, scene, t.model[])
+            CairoMakie.draw_mesh2D(screen, cols, vs, fs)
+        else
+            for (i, range) in enumerate(views)
+                c = CairoMakie.sv_getindex(color, i)
+                _fs = view(fs, range)
+                no_uv && (cols = CairoMakie.per_face_colors(c, nothing, _fs, nothing, nothing))
+                CairoMakie.draw_mesh2D(screen, cols, vs, _fs)
+            end
+        end
+    else
+        cols = CairoMakie.per_face_colors(color, nothing, fs, nothing, uv)
+        cols isa Cairo.CairoPattern && CairoMakie.align_pattern(cols, scene, t.model[])
+        CairoMakie.draw_mesh2D(screen, cols, vs, fs)
+    end
+    return nothing
+end
+
+function mesh_step(mesh::Makie.Mesh, inputs, visible)
+    scene = Makie.parent_scene(mesh)::Scene
+    Makie.cameracontrols(scene) isa Union{Makie.Camera2D, Makie.PixelCamera, Makie.EmptyCamera} ||
+        error("a `mesh` in a scene that has a 3D camera can not be drawn in a program yet")
+    t = typed_plot(mesh, inputs)
+    return MeshStep{typeof(t), typeof(visible)}(t, scene, visible)
 end
 
 # (a plot that was hidden when the drawing was made, and that the program does not show: what it is shown with is
@@ -168,9 +230,10 @@ end
 
 # (an image the size of the scene, drawn and written to `path` as a PNG)
 function (d::TypedDrawing)(path::AbstractString)
-    screen = CairoMakie.Screen(d.scene, d.config, nothing, CairoMakie.IMAGE)
-    d(screen)
-    Cairo.write_to_png(screen.surface, String(path))
+    w, h = CairoMakie.scaled_scene_resolution(CairoMakie.IMAGE, d.config, d.scene)
+    surface = Cairo.CairoImageSurface(fill(CairoMakie.ARGB32(0, 0, 0, 0), w, h))
+    d(CairoMakie.Screen(d.scene, d.config, surface))
+    Cairo.write_to_png(surface, String(path))
     return path
 end
 
@@ -231,6 +294,7 @@ function plot_step(plot::Plot, inputs)
         return HiddenStep(visible)
     end
     plot isa Makie.Poly && return poly_step(plot, inputs, visible)
+    plot isa Makie.Mesh && return mesh_step(plot, inputs, visible)
     f = draw_function(plot)
     scene = Makie.parent_scene(plot)::Scene
     children = Tuple(plot_step(p, inputs) for p in sort(plot.plots; by = Makie.zvalue2d))

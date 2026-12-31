@@ -115,3 +115,13 @@ StaticRuntime.remade_by(::Type{FTFont}, ::Val{:ft_ptr}) = font -> open_face(font
 ```
 
 A read of the field (`getfield(font, :ft_ptr)`, wherever the package's code makes it) then makes it, and stores it, the first time that the program finds it null; the warning that the field is null in the program is not given for it. Only fields of a `Ptr` type. (The extension for Makie does this for the fonts of a figure.)
+
+## Fields that programs do not read
+
+A constant is copied into the binary with everything that it refers to, so a large table that only the package that made it reads is in every program that holds the constant. The glyph atlas of Makie is one: 8 MiB of the texture that GLMakie draws text from, in a constant that every figure refers to, and about half of a program that draws one. A package's extension can say that a field that holds an array is not read by programs, with a method of `StaticRuntime.unread_field`:
+
+```julia
+StaticRuntime.unread_field(::Type{Makie.TextureAtlas}, ::Val{:data}) = true
+```
+
+The constant is then copied with an array of no elements in the field, and a program that did read it would find that it is empty (and get an error from the first element that it asks for, where bounds are checked, and not another value). (The extension for Makie says this for the atlas: a figure drawn with CairoMakie is 6.8 MB, and was 15.2 MB.)

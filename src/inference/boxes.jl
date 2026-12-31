@@ -279,6 +279,18 @@ program_face`. Only for fields of a `Ptr` type.
 """
 remade_by(@nospecialize(T), @nospecialize(name)) = nothing
 
+"""
+    StaticRuntime.unread_field(::Type{T}, ::Val{name})
+
+Whether the field `name` of an object of the type `T`, which holds an `Array`, is one that programs do not read (`false`
+by default). A constant that has such a field is copied into a program with an empty array of the type of the field in
+its place: a large table that only the code of the package that makes it reads (the glyph atlas of Makie, 8 MiB, which
+the drawing of CairoMakie does not read) is not in the binary. A program that does read it finds an array that has no
+elements, and the read of one is an error (where bounds are checked; not another value). An extension of a package says it for its types with a
+method: `StaticRuntime.unread_field(::Type{TextureAtlas}, ::Val{:data}) = true`.
+"""
+unread_field(@nospecialize(T), @nospecialize(name)) = false
+
 function remade_field(make, ::Val{name}, x) where {name}
     v = getfield(x, name)
     v == C_NULL || return v

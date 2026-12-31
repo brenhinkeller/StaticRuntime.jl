@@ -223,7 +223,9 @@ function explain_codeinfo!(path::Vector{String}, notes::Vector{String}, ci::Core
             abstract = [T for T in argtypes if !isconcretetype(T) && !(T isa Union && all(isconcretetype, Base.uniontypes(T)))]
             if !isempty(abstract)
                 push!(notes, string("The call `", abbreviate_types(line; width = 160), "` has arguments whose types are not concrete (", join(unique(string.(abstract)), ", "),
-                                    "), so no method could be chosen when compiling: its result is `Union{}` for the compiler, whatever it does when the program runs."))
+                                    "). This is the last call that the compiler found to be `Union{}`, and it may only be where it showed: a call on an abstract type is dispatched over the types that the value can have, ",
+                                    "and it gives `Union{}` if the compiler found no type with a method, or could not follow the dispatch in a program as large as this one. If that type comes from a field that is declared abstract, ",
+                                    "a local variable that holds the concrete value, and is used in its place, gives the call a type that is known."))
             else
                 push!(notes, string("The call `", abbreviate_types(line; width = 160), "` is the last in the program that the compiler found to be `Union{}`: it throws, or no method of it fits those argument types."))
             end

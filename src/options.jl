@@ -153,7 +153,10 @@ function default_gc()
     if !isempty(setting)
         setting == "auto" && return :auto
         n = tryparse(Int, setting)
-        return n === nothing ? parse(Bool, setting) : n
+        n === nothing || return n
+        value = tryparse(Bool, setting)
+        value === nothing && throw(ArgumentError("`STATIC_RUNTIME_GC` is `$setting`, which is not one of `auto`, `true`, `false` or a number of allocations"))
+        return value
     end
     return Sys.isapple() || Sys.islinux() || Sys.iswindows() ? :auto : false
 end

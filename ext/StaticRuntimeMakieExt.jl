@@ -755,4 +755,8 @@ end
 
 StaticRuntime.remade_by(::Type{FTA.FTFont}, ::Val{:ft_ptr}) = program_face
 
+# The glyph atlas of a figure (a texture of 2048 x 2048 `Float16`, 8 MiB: most of a program that draws a figure) is read by
+# the drawing of GLMakie and WGLMakie, and not by that of CairoMakie, which draws a glyph with FreeType. It is not copied.
+StaticRuntime.unread_field(::Type{Makie.TextureAtlas}, ::Val{:data}) = true
+
 end # module

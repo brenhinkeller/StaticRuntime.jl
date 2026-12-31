@@ -474,6 +474,18 @@ folded_lookup_output(exe) = first(split(readchomp(`$exe`), '\n'))
     @test filesize(exe) < 400_000 # (200 vectors of 8 kB are 1.6 MB)
 end
 
+# A field that its package says that programs do not read (`unread_field`) is an empty array in the program: a table of a million numbers that a constant holds is not in the binary, and what else the constant holds is
+struct UnreadHolder; label::String; table::Vector{Float64}; end
+StaticRuntime.unread_field(::Type{UnreadHolder}, ::Val{:table}) = true
+const UNREAD_HOLDER = UnreadHolder("kept", zeros(1_000_000))
+unread_field_program() = (println(UNREAD_HOLDER.label, " ", length(UNREAD_HOLDER.table)); 0)
+
+@testset "A field that programs do not read is not copied" begin
+    exe = compile_main(unread_field_program)
+    @test folded_lookup_output(exe) == "kept 0"
+    @test filesize(exe) < 400_000 # (the table is 8 MB)
+end
+
 # The lookup is not folded where the program changes a table of its type: it gives what the table holds when the program runs
 const MUTATED_TABLE = Dict(Symbol("m", i) => collect(1.0:500.0) .+ i for i in 1:5)
 mutated_lookup() = (MUTATED_TABLE[:m1] = [1.0, 2.0]; println(sum(MUTATED_TABLE[:m1])); 0)

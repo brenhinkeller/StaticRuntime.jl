@@ -59,6 +59,33 @@ const MK_SCATTER_DRAWING = StaticRuntime.typed_drawing(MK_SCATTER_SCENE)
 const MK_DRAWN_FIG = Figure(size = (300, 200))
 lines!(Axis(MK_DRAWN_FIG[1, 1]), 1:10, Float64.(1:10) .^ 2)
 const MK_FIG_DRAWING = StaticRuntime.typed_drawing(MK_DRAWN_FIG)
+# (images and heatmaps: a regular grid, an irregular one (each cell is drawn on its own), an interpolated one and an image, with a colormap)
+const MK_GRID_DATA = Float64[sin(i / 2) * cos(j / 3) for i in 1:8, j in 1:5]
+const MK_IMAGES_SCENE = Scene(size = (200, 100), camera = campixel!)
+heatmap!(MK_IMAGES_SCENE, 5 .. 95, 55 .. 95, MK_GRID_DATA; colormap = :viridis, colorrange = (-0.5, 1.0))
+heatmap!(MK_IMAGES_SCENE, Float64[105, 115, 145, 160, 170, 185, 190, 195, 199], Float64[55, 65, 75, 85, 90, 95], MK_GRID_DATA)
+heatmap!(MK_IMAGES_SCENE, 5 .. 95, 5 .. 45, MK_GRID_DATA; interpolate = true)
+image!(MK_IMAGES_SCENE, 105 .. 195, 5 .. 45, MK_GRID_DATA)
+const MK_IMAGES_DRAWING = StaticRuntime.typed_drawing(MK_IMAGES_SCENE)
+# (meshes of a 2D scene: a color, a color for each vertex, and numbers for each vertex that a colormap gives the colors of)
+const MK_MESHES_SCENE = Scene(size = (200, 100), camera = campixel!)
+mesh!(MK_MESHES_SCENE, Point2f[(5, 5), (60, 5), (30, 90)], [1 2 3]; color = :orange)
+mesh!(MK_MESHES_SCENE, Point2f[(70, 5), (130, 5), (100, 90), (100, 5)], [1 2 3; 1 4 2]; color = [:red, :green, :blue, :yellow])
+mesh!(MK_MESHES_SCENE, Point2f[(140, 5), (195, 5), (170, 90), (170, 5)], [1 2 3; 1 4 2]; color = [0.1, 0.5, 0.9, 0.3], colormap = :viridis)
+const MK_MESHES_DRAWING = StaticRuntime.typed_drawing(MK_MESHES_SCENE)
+# (the plots of an axis that are drawn as lines and as polygons, with text: two axes, so that each is a figure of a size that a program is made of)
+const MK_PLOTS_FIG = Figure(size = (400, 200))
+let ax = Axis(MK_PLOTS_FIG[1, 1]), xs = 1.0:5.0
+    scatterlines!(ax, xs, xs .^ 2)
+    barplot!(ax, xs, xs .+ 1; color = :orange)
+    errorbars!(ax, xs, xs .^ 2, fill(0.5, 5))
+    hlines!(ax, [3.0]); vlines!(ax, [2.5])
+    text!(ax, 3.0, 10.0; text = "five bars")
+    ax2 = Axis(MK_PLOTS_FIG[1, 2])
+    poly!(ax2, [Point2f(0, 0), Point2f(1, 0), Point2f(0.5, 1)]; color = :green)
+    stairs!(ax2, xs, xs .^ 2); hist!(ax2, [1.0, 2, 2, 3, 3, 3, 4, 4, 5]); contour!(ax2, 1:4, 1:4, Float64[i * j for i in 1:4, j in 1:4])
+end
+const MK_PLOTS_DRAWING = StaticRuntime.typed_drawing(MK_PLOTS_FIG)
 mk_png_checksum(drawing, name) = (path = joinpath(MK_DRAW_DIR, name); drawing(path); crc32c(read(path)))
 # (what CairoMakie writes for the scene, with the same settings as the drawing)
 function mk_cairomakie_png(drawing, name)
@@ -71,7 +98,7 @@ end
 
 @testset "CairoMakie" begin
     @testset "the drawing is CairoMakie's" begin
-        for (drawing, name) in ((MK_LINES_DRAWING, "lines"), (MK_SCATTER_DRAWING, "scatter"), (MK_FIG_DRAWING, "figure"))
+        for (drawing, name) in ((MK_LINES_DRAWING, "lines"), (MK_SCATTER_DRAWING, "scatter"), (MK_IMAGES_DRAWING, "images"), (MK_MESHES_DRAWING, "meshes"), (MK_FIG_DRAWING, "figure"), (MK_PLOTS_DRAWING, "plots"))
             drawing(joinpath(MK_DRAW_DIR, name * "_typed.png"))
             @test read(joinpath(MK_DRAW_DIR, name * "_typed.png")) == mk_cairomakie_png(drawing, name * "_cairomakie.png")
         end
@@ -79,6 +106,18 @@ end
     check_cases([
         "lines in a scene"  => () -> (println(mk_png_checksum(MK_LINES_DRAWING, "lines.png")); 0),
         "lines and scatter" => () -> (println(mk_png_checksum(MK_SCATTER_DRAWING, "scatter.png")); 0),
+        "heatmaps and an image" => () -> (println(mk_png_checksum(MK_IMAGES_DRAWING, "images.png")); 0),
+        "meshes" => () -> (println(mk_png_checksum(MK_MESHES_DRAWING, "meshes.png")); 0),
     ])
+    @testset "the glyph atlas is not in the program" begin
+        exe = compile_main(() -> (MK_LINES_DRAWING(joinpath(tempdir(), "atlas_size.png")); 0))
+        @test filesize(exe) < 10_000_000 # (the atlas alone is 8 MiB, and a figure was 15 MB with it)
+    end
+    @testset "a mesh in a 3D scene is refused when the drawing is made" begin
+        scene3d = Scene(size = (200, 100), camera = cam3d!)
+        mesh!(scene3d, Point3f[(0, 0, 0), (1, 0, 0), (0, 1, 1)], [1 2 3]; color = :orange)
+        @test_throws "3D camera" StaticRuntime.typed_drawing(scene3d)
+    end
     check_cases(["a figure with an axis" => () -> (println(mk_png_checksum(MK_FIG_DRAWING, "figure.png")); 0)]) # (a program of its own: it is large)
+    check_cases(["a figure with plots of lines, bars, polygons and text" => () -> (println(mk_png_checksum(MK_PLOTS_DRAWING, "plots.png")); 0)])
 end

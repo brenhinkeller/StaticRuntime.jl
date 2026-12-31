@@ -59,6 +59,7 @@ mutable struct ObjectEmbedder
     svecs::Dict{Int, Core.SimpleVector} # the lists of the types that stand for the `types` of a type, by their length (kept for as long as the program is linked, so that their addresses are not reused: see `sized_svec`)
     objects::Union{Nothing, ObjectTrace} # what `STATIC_RUNTIME_TRACE=objects` keeps of the objects that are copied (`nothing`: not asked for)
     junk::Set{UInt} # the objects that failed because they are not objects (see `EmbedFailure`)
+    empties::Dict{DataType, Any} # the empty arrays that stand for the fields that a program does not read (`unread_field`), by type: kept for as long as the program is linked, so that their addresses are not reused
 end
 
 # (the plans are not made if nothing uses them: see `egal_layout!`)
@@ -67,7 +68,7 @@ calls_genericmemory_copyto(mod::LLVM.Module) = any(g -> startswith(LLVM.name(g),
 
 ObjectEmbedder(mod::LLVM.Module, globals) =
     ObjectEmbedder(mod, globals, haskey(LLVM.functions(mod), "jl_egal__unboxed") || calls_genericmemory_copyto(mod), Dict{UInt, String}(), Tuple{Any, Symbol}[],
-                   Dict{UInt, Pair{String, Any}}(), Dict{Int, Core.SimpleVector}(), get(ENV, "STATIC_RUNTIME_TRACE", "") == "objects" ? ObjectTrace() : nothing, Set{UInt}())
+                   Dict{UInt, Pair{String, Any}}(), Dict{Int, Core.SimpleVector}(), get(ENV, "STATIC_RUNTIME_TRACE", "") == "objects" ? ObjectTrace() : nothing, Set{UInt}(), Dict{DataType, Any}())
 
 # an object we can't reproduce, and why. `junk` says that it is not an object at all (what was taken for one is a number, or the
 # end of another object: its contents are not valid), as opposed to an object that is not copied, on purpose (a `Module`, a table that
@@ -437,6 +438,15 @@ function sized_svec(e::ObjectEmbedder, n::Int)
     return UInt(ccall(:jl_value_ptr, Ptr{Cvoid}, (Any,), sv))
 end
 
+# (a field that a package says its programs do not read: see `unread_field`; the array that stands for it, of no
+# elements, is one for each type)
+function empty_array!(e::ObjectEmbedder, ::Type{A}) where {A<:Array}
+    array = get!(() -> A(undef, ntuple(_ -> 0, ndims(A))), e.empties, A)
+    return UInt(ccall(:jl_value_ptr, Ptr{Cvoid}, (Any,), array))
+end
+
+unread_by_package(T, name) = name isa Symbol && Base.invokelatest(getfield(parentmodule(@__MODULE__), :unread_field), T, Val(name)) === true
+
 function struct_pieces(e::ObjectEmbedder, T::DataType, addr::UInt; n::Int=1)
     types = LLVM.LLVMType[]
     thunks = Function[]
@@ -450,6 +460,7 @@ function struct_pieces(e::ObjectEmbedder, T::DataType, addr::UInt; n::Int=1)
             off, ft = fieldoffset(T, i), fieldtype(T, i)
             add_bytes!(base + pos, off - pos)
             cut = field_cut(T, fieldname(T, i))
+            cut === nothing && isconcretetype(ft) && ft <: Array && unread_by_package(T, fieldname(T, i)) && (cut = :emptyarray)
             (cut === :null || cut === :emptysvec) && Base.allocatedinline(ft) && sizeof(ft) == 0 && (cut = nothing) # (a field that holds nothing, as the `value` of a `OncePerProcess{Nothing}`, is not a reference)
             if cut === :null
                 add!(LLVM.PointerType(), g -> nullptr())
@@ -459,6 +470,9 @@ function struct_pieces(e::ObjectEmbedder, T::DataType, addr::UInt; n::Int=1)
                 pos = off + sizeof(ft)
             elseif cut === :emptysvec
                 add!(LLVM.PointerType(), g -> embed_ref!(e, process_cache().empty_svec))
+                pos = off + sizeof(Ptr)
+            elseif cut === :emptyarray
+                add!(LLVM.PointerType(), g -> embed_ref!(e, empty_array!(e, ft)))
                 pos = off + sizeof(Ptr)
             elseif cut === :egalplan
                 dt = unsafe_pointer_to_objref(Ptr{Cvoid}(addr))::DataType
