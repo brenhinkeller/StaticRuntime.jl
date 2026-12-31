@@ -953,12 +953,40 @@ end
 
 ## the passes
 
+# The types that the program makes, when the slots are given up (a constant that is too large to look at, or types that
+# do not settle). The universe is not a slot: a call on an abstract type of a package is made over what the program
+# makes, and a universe that is not kept up is one that has nothing in it, for which the call has no case at all (and is
+# `Union{}`, as for a type that has no objects). The code and what was kept of the inference are looked at as for the
+# slots, but not the constants (what they hold is not known, as it is not for the slots).
+function analyze_universe!(c::Compilation, interp, root)
+    s = c.slots
+    (c.settings.universe && dispatch_was_used(c, interp, root)) || return
+    for (ci, src) in GPUCompiler.CompilerCaching.get_codeinfos(interp, root)
+        src isa Core.CodeInfo && ci.def isa Core.MethodInstance || continue
+        note_universe_statements!(c, src.ssavaluetypes isa Vector ? src.ssavaluetypes : Any[], src.code, ci.def)
+    end
+    for ci in reachable_code_instances(interp, root)
+        c.objects.replaying = ci.def
+        try
+            replay_slot_facts!(c, ci)
+        finally
+            c.objects.replaying = nothing
+        end
+    end
+    new = Any[t for t in s.universe_seen if !(t in s.universe) && !(t <: Exception && nests_itself(t))]
+    length(s.universe) + length(new) > UNIVERSE_LIMIT && (new = new[sortperm(map(string, new))][1:max(0, UNIVERSE_LIMIT - length(s.universe))])
+    isempty(new) && return
+    union!(s.universe, new)
+    empty!(s.universe_extras)
+    throw(SlotsChanged())
+end
+
 # After inference, from the code that the program reaches as cached (as `juliac --trim` looks at it, so the result does
 # not depend on what was inferred in this pass and what was taken from the cache): the stores in slots, and the types
 # that reads are given in the next pass (`update_slot_types!`), until those settle.
 function analyze_slots!(c::Compilation, interp, root)
     s = c.slots
-    s.mode === :off && return
+    s.mode === :off && return analyze_universe!(c, interp, root)
     used = dispatch_was_used(c, interp, root)
     (isempty(s.types) && !used && s.mode !== :observe) && return
     # (what the roots that were made before in this pass stored is kept: a `@cfunction` is a root of its own, and the

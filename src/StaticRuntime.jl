@@ -149,7 +149,10 @@ function early_entry_check(c, @nospecialize(args), @nospecialize(rooted); method
         # (in any pass that the slots are still analyzed in: what one pass finds of them can make what is read from
         # others be known in the next, `model.moi_backend` of JuMP, a `CachingOptimizer` that is made of what is read
         # from the one that was there)
-        (e isa InferenceError && c.slots.mode === :on && c.slots.passes < SLOT_PASS_LIMIT) || rethrow()
+        # (and the types that the program makes, which are kept up when the slots are given up: see `analyze_universe!`)
+        slots_settling = c.slots.mode === :on && c.slots.passes < SLOT_PASS_LIMIT
+        universe_kept = c.slots.mode === :off && c.settings.universe
+        (e isa InferenceError && (slots_settling || universe_kept)) || rethrow()
     end
     note_time!(:entry_check, started)
     trace_on() && trace("check of the entry point (not settled): ", round(time() - started; digits = 1), " s")

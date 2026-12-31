@@ -24,7 +24,21 @@ slot_cases() = [
     "swapped"       => () -> (v = Any[opaque(1), 2]; v[2] = SMeters(0.25); s = 0; for x in v; s += suse(x); end; s),
 ]
 
+# A type of the program that is abstract and has types with parameters (which can not be listed), held in a field of that type: with the slots given up (a constant too large to look at is one way) the types that the program makes are still kept, and a call on it is made over them
+abstract type SShape end
+struct SSquare{T} <: SShape; w::T; end
+struct SDisc{T} <: SShape; r::T; end
+sarea(s::SSquare) = Int(s.w)^2
+sarea(s::SDisc) = 3 * Int(s.r)^2
+struct SShapeBox; shape::SShape; end
+shape_area() = (a = Base.inferencebarrier(SShapeBox(SSquare(opaque(3))))::SShapeBox; b = Base.inferencebarrier(SShapeBox(SDisc(opaque(2))))::SShapeBox; sarea(a.shape) + sarea(b.shape))
+
 @testset "Slots" begin
+    @testset "the types that the program makes, with the slots given up" begin
+        withenv("STATIC_RUNTIME_SLOTS" => "0") do
+            @test static_result(shape_area) == 21
+        end
+    end
     @testset "values of types that were not registered" begin
         check_cases(slot_cases())
     end
