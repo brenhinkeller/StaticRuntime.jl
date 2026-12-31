@@ -92,7 +92,7 @@ end
 # function stored where its type is lost is stored by the program (`Base.Fix2(+, 1)` is a call in it). (Whether a module
 # is the program's is cached for the compilation.)
 function user_module(mod::Module)
-    c = CURRENT_COMPILATION[]
+    c = current_compilation()
     return c === nothing ? find_user_module(mod) : get!(() -> find_user_module(mod), c.user_modules, mod)
 end
 function find_user_module(mod::Module)
@@ -295,12 +295,12 @@ The listeners of the constants of the program that are called with a value of th
 observable is not known.
 """
 function compared_listeners(@nospecialize(V))
-    c = CURRENT_COMPILATION[]
+    c = current_compilation()
     c === nothing ? () : get(c.closures.listener_objects, V, ())
 end
 # (all of them, of any type of value: `known_object_keys(all_compared_listeners, nothing)`, for an observable whose type
 # of value is not known)
-all_compared_listeners(::Nothing) = (c = CURRENT_COMPILATION[]; c === nothing ? () : c.closures.all_listeners)
+all_compared_listeners(::Nothing) = (c = current_compilation(); c === nothing ? () : c.closures.all_listeners)
 
 function CC.abstract_call_known(interp::OverridesInterpreter, f::typeof(note_callback), arginfo::CC.ArgInfo, si::CC.StmtInfo,
                                 vtypes::VTypes, sv::CC.AbsIntState, max_methods::Int = CC.get_max_methods(interp, f, sv))

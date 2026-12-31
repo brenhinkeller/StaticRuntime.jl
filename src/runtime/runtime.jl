@@ -81,7 +81,7 @@ end
 using ..StaticRuntime: System, MacOS, Linux, Windows, WebAssembly, host_system, host_system_symbol, system_symbol
 
 # What this module finds out about the process that it is in, as it is first asked for: the addresses of its objects and the tags of its types, which are different in every process, and the IR of the heap and of
-# the loader, which refers to them. One value, which `forget_process_state!` replaces, so that no part of it can be left behind.
+# the loader, which refers to them. One value, made once in each process (`OncePerProcess`: what the process that compiled the package found out, in its image, means nothing in the process that loads it).
 Base.@kwdef mutable struct ProcessCache
     pipe::Vector{Cint} = Cint[-1, -1]        # (the pipe that `safe_load` reads through: see objects.jl)
     datatype_tag::UInt = 0                   # the tag of `DataType` objects
@@ -93,8 +93,8 @@ Base.@kwdef mutable struct ProcessCache
     heap_ir::Dict{Tuple{Bool, Bool}, String} = Dict{Tuple{Bool, Bool}, String}() # (see `heap_ir` in heap_link.jl)
     loader_ir::String = ""                   # (see `loader_ir` in libraries.jl)
 end
-const PROCESS = Ref(ProcessCache())
-process_cache() = PROCESS[]
+const PROCESS = Base.OncePerProcess(ProcessCache)
+process_cache() = PROCESS()
 
 include("heap.jl")        # the allocator and the collector, in Julia (compiled into the program)
 include("shims.jl")       # the runtime in LLVM IR, and the functions that a program may call
@@ -108,9 +108,6 @@ include("loader.jl")      # the functions of libraries, found when the program n
 include("libraries.jl")   # the functions of libraries that are called by their library: libm, BLAS, and the others loaded when the program runs
 include("contract.jl")    # `ffp_contract`: the fusing of multiplications and additions in the code of the author
 include("cfunctions_link.jl") # the wrappers of `@cfunction`, that call the functions of the program
-
-# What the process that compiled the package found out is in its image (a package that makes a workload when it is compiled, see `src/precompile.jl`), and means nothing in the process that loads it
-forget_process_state!() = (PROCESS[] = ProcessCache(); nothing)
 
 # Define the runtime functions that `mod` calls but does not define. The module has the addresses of objects of this
 # process in it, and `link_runtime!` copies the objects that they are the addresses of into the binary, reading them as
@@ -433,7 +430,7 @@ function inline_internal_functions!(mod::LLVM.Module; optimize::Union{Bool, Symb
         # (Without the SLP vectorizer, which the pipeline of the first stage has run already on what it sees as worth it: after the inlining it finds sums of loads that are not, and makes them a
         # gather and a reduction of a vector, which is slower than a few loads and additions when what follows is a branch that cannot be predicted: `ising` was a third slower. It is the cost threshold
         # of the vectorizer that is set, as the option of the pass builder for it is not taken into account by `default<O2>`. That is a setting of LLVM as a whole, and it is put back to LLVM's own (0) when this is done: compilations are made one
-        # at a time (`COMPILATION_LOCK`), so no other pass runs while it is set)
+        # at a time (`COMPILING`), so no other pass runs while it is set)
         # (And the loops are unrolled completely up to the cost of `O3`, 300 and not 150, which is the one thing of `O3` that makes the n-body program twice as fast as with `O2`: the loops over the five bodies are
         # unrolled, and what they read and write is in registers. The rest of `O3` makes `fib` 15% slower, so it is the `O2` pipeline that is run, with this: the threshold is LLVM's, put back to its own after, as above)
         LLVM.clopts("-slp-threshold=1000000")

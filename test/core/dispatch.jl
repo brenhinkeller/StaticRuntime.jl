@@ -240,16 +240,10 @@ few_methods(a::Float64, b::Float64, c::Float64) = round(Int, a + b + c)
 few_methods(a::String, b::String, c::String) = length(a) + length(b) + length(c)
 @testset "Calls over the types that a method fits" begin
     f() = few_methods(anyvalue(opaque(2)), anyvalue(opaque(3)), anyvalue(4)) + few_methods(anyvalue(2.5), anyvalue(1.5), anyvalue(1.0)) + few_methods(anyvalue("ab"), anyvalue("c"), anyvalue("de"))
-    old = StaticRuntime.DISPATCH_STATS_ON[]
-    try
-        StaticRuntime.DISPATCH_STATS_ON[] = true
-        empty!(StaticRuntime.DISPATCH_STATS)
-        @test static_result(f) == f()
-        @test !isempty(StaticRuntime.DISPATCH_STATS)
-        @test maximum(s.cases for s in values(StaticRuntime.DISPATCH_STATS)) <= 27
-    finally
-        StaticRuntime.DISPATCH_STATS_ON[] = old
-    end
+    @test static_result(f) == f()
+    splits = StaticRuntime.LAST_COMPILATION[].dispatch.splits
+    @test !isempty(splits)
+    @test maximum(s.cases for s in values(splits)) <= 27
     # (as it was, with `STATIC_RUNTIME_METHOD_FILTER=0`: the same answer, over all the registered types)
     withenv("STATIC_RUNTIME_METHOD_FILTER" => "0") do
         @test static_result(f) == f()

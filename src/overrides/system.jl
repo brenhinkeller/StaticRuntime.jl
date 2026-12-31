@@ -10,11 +10,13 @@ function nap(ns::Int64)
     nanos = ns % 1_000_000_000
     if program_system() isa Windows # (`Sleep` takes milliseconds, 32 bits of them: a longer time is some of them; what is left over a millisecond is slept)
         milliseconds = whole_s * 1000 + (nanos + 999_999) ÷ 1_000_000
+        have_threads() && safe_enter() # (asleep: a collection does not wait for this thread)
         while milliseconds > 0
             step = min(milliseconds, Int64(0x7fffffff))
             usleep(step * 1000) # (`Sleep` of Windows, in StaticTools: milliseconds, rounded up, and so what `step` is)
             milliseconds -= step
         end
+        have_threads() && safe_exit()
         return nothing
     end
     request = Ref((whole_s, nanos))

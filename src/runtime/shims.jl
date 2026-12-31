@@ -369,6 +369,9 @@ ok:
   %tagslot = getelementptr inbounds i8, ptr %p, i64 -8
   store i64 {{TAG_STRING}}, ptr %tagslot, align 8
   store i64 %n, ptr %p, align 8
+  %data = getelementptr inbounds i8, ptr %p, i64 8
+  %nul = getelementptr inbounds i8, ptr %data, i64 %n
+  store i8 0, ptr %nul, align 1
   ret ptr %p
 }
 

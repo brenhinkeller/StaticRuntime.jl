@@ -32,7 +32,7 @@ The object of the key, as a constant, in code that is compiled.
 """
 function object_for(::ObjectKey{N}) where {N}
     # (while compiling, as inference has it; there is no key otherwise)
-    c = CURRENT_COMPILATION[]
+    c = current_compilation()
     (c !== nothing && N isa Int && 1 <= N <= length(c.objects.keyed_objects)) || error("object_for: an object key is only known in compiled code")
     return c.objects.keyed_objects[N]
 end
@@ -63,7 +63,7 @@ function keyed_call(interp::OverridesInterpreter, @nospecialize(f), arginfo::CC.
     argtypes = arginfo.argtypes
     (length(argtypes) >= 2 && argtypes[2] isa Core.Const) || return nothing
     arginfo.fargs === nothing && return nothing # (as for `object_call_plan`: only a call that is a statement is replaced)
-    c = CURRENT_COMPILATION[]
+    c = current_compilation()
     (c !== nothing && keys_on(c)) || return nothing
     x = argtypes[2].val
     g = attempt(() -> Base.invokelatest(keyed_method, f, x))
@@ -91,7 +91,7 @@ function CC.abstract_call_known(interp::OverridesInterpreter, f::typeof(object_f
     argtypes = arginfo.argtypes
     if length(argtypes) == 2
         K = CC.widenconst(argtypes[2])
-        c = CURRENT_COMPILATION[]
+        c = current_compilation()
         if c !== nothing && K isa DataType && K <: ObjectKey && isconcretetype(K)
             n = K.parameters[1]
             n isa Int && 1 <= n <= length(c.objects.keyed_objects) && return const_call(c.objects.keyed_objects[n])
@@ -103,7 +103,7 @@ end
 function CC.abstract_call_known(interp::OverridesInterpreter, f::typeof(known_object_keys), arginfo::CC.ArgInfo, si::CC.StmtInfo,
                                 vtypes::VTypes, sv::CC.AbsIntState, max_methods::Int = CC.get_max_methods(interp, f, sv))
     argtypes = arginfo.argtypes
-    c = CURRENT_COMPILATION[]
+    c = current_compilation()
     if c !== nothing && keys_on(c) && length(argtypes) == 3 && argtypes[3] isa Core.Const && (g = CC.singleton_type(argtypes[2])) !== nothing
         depends!(c, sv, (:closures,)) # (what `g` gives is of the compilation: the listeners that are compared with, see closures.jl and passes.jl)
         t = attempt(() -> Base.invokelatest(g, argtypes[3].val))

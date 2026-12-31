@@ -84,7 +84,7 @@ end
 # ones that are registered when a program is likely to have them (what a module is does not change: it is kept for the
 # compilation. Outside of one, it is found each time)
 function julia_owned_module(m::Module)
-    c = CURRENT_COMPILATION[]
+    c = current_compilation()
     return c === nothing ? find_julia_owned_module(m) : get!(() -> find_julia_owned_module(m), c.julia_owned, m)
 end
 function find_julia_owned_module(m::Module)

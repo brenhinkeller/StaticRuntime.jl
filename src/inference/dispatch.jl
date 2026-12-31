@@ -405,7 +405,7 @@ function CC.abstract_call_gf_by_type(interp::OverridesInterpreter, @nospecialize
     if closed !== nothing && dispatch_needed(interp, arginfo, atype, max_methods)
         original = arginfo.argtypes
         arginfo, atype, registered = closed
-        note_dispatch_split!(f, original, arginfo.argtypes, registered)
+        note_dispatch_split!(c, f, original, arginfo.argtypes, registered)
         max_methods = max(max_methods, c.settings.split_limit) # (one method for each type, at most)
         if registered
             fname = f isa Function ? nameof(f) : f isa Type ? f : nameof(typeof(f))
@@ -650,7 +650,7 @@ end
 # What a target does not have is replaced by what is written in Julia (`replace_on_target!`, registry.jl): the table that a program for the target is given, from what the compilation took of the registry when it started.
 kwcall_with(g, keywords, args...) = Core.kwcall(keywords, g, args...)
 function target_replacement(@nospecialize(f), @nospecialize(argtypes) = nothing)
-    c = CURRENT_COMPILATION[]
+    c = current_compilation()
     c === nothing && return target_replacement(REGISTRY.replacements, default_target(), false, f, argtypes)
     return target_replacement(c.registered.replacements, c.target, c.settings.replace_libs, f, argtypes; vector_math = c.settings.vector_math)
 end
@@ -705,7 +705,7 @@ program_constant(::typeof(program_wide_rng), target::Target, settings::Settings)
 function CC.abstract_call_known(interp::OverridesInterpreter, f::Union{typeof(program_system), typeof(program_arch), typeof(program_nthreads), typeof(program_wide_rng)}, arginfo::CC.ArgInfo, si::CC.StmtInfo,
                                 vtypes::VTypes, sv::CC.AbsIntState, max_methods::Int = CC.get_max_methods(interp, f, sv))
     if length(arginfo.argtypes) == 1
-        c = CURRENT_COMPILATION[]
+        c = current_compilation()
         value = c === nothing ? program_constant(f, default_target(), Settings()) : program_constant(f, c.target, c.settings)
         return CC.Future(CC.CallMeta(CC.Const(value), Union{}, TARGET_EFFECTS, CC.NoCallInfo()))
     end
@@ -719,7 +719,7 @@ function CC.abstract_call_known(interp::OverridesInterpreter, f::typeof(per_prog
                                 vtypes::VTypes, sv::CC.AbsIntState, max_methods::Int = CC.get_max_methods(interp, f, sv))
     if length(arginfo.argtypes) == 3
         T, key = CC.instanceof_tfunc(arginfo.argtypes[2])[1], CC.instanceof_tfunc(arginfo.argtypes[3])[1]
-        c = CURRENT_COMPILATION[]
+        c = current_compilation()
         c !== nothing && isconcretetype(T) && return const_call(program_object(c, T, key))
     end
     return julia_call(interp, f, arginfo, si, vtypes, sv, max_methods)

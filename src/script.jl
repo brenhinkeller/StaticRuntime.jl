@@ -148,7 +148,7 @@ function declared_globals!(set::Set{Symbol}, ex)
     ex isa Expr || return set
     if ex.head === :global
         for a in ex.args
-            target = a isa Expr && a.head in (:(=), :(+=), :(-=), :(*=), :(/=), :(^=), :(%=), :(÷=), :(|=), :(&=)) ? a.args[1] : a
+            target = a isa Expr && a.head in ASSIGNMENTS ? a.args[1] : a
             target isa Expr && target.head === :(::) && (target = target.args[1])
             target isa Symbol && push!(set, target)
             target isa Expr && target.head === :tuple && foreach(t -> t isa Symbol && push!(set, t), target.args)

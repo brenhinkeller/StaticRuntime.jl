@@ -42,11 +42,11 @@ end
         end
         @test StaticRuntime.compilation() === c
     end
-    @test StaticRuntime.CURRENT_COMPILATION[] === nothing
+    @test StaticRuntime.current_compilation() === nothing
     @test_throws ErrorException StaticRuntime.compilation() # (the hooks of inference are only run by a compilation)
     @test_throws DomainError StaticRuntime.with_compilation(c -> throw(DomainError(1)))
-    @test StaticRuntime.CURRENT_COMPILATION[] === nothing # (also when it ends with an error)
-    @test !islocked(StaticRuntime.COMPILATION_LOCK)
+    @test StaticRuntime.current_compilation() === nothing # (also when it ends with an error)
+    @test !islocked(StaticRuntime.COMPILING.lock)
 end
 
 # What is registered is in the version that the cache of a compilation is named by (`cache_key`): a registration changes it for the compilations that are made after it, and not for one that was made before
@@ -166,8 +166,7 @@ end
 @testset "The globals that can be changed are these" begin
     allowed = Dict(
         "StaticRuntime" => [:REGISTRY, :method_table,                                           # what is registered, and Julia's overlay table
-                            :CURRENT_COMPILATION, :LAST_COMPILATION, :COMPILATION_LOCK, # (the compiler's: to be passed on)
-                            :DISPATCH_STATS, :DISPATCH_STATS_ON, :CRASH_REPORTS, :wrapper_counter, # (diagnostics and the testing helpers)
+                            :COMPILING, :LAST_COMPILATION,                              # (the compiler's: the compilation that is going on, with its lock, and the last)
                             :CRC32C_TABLE],                                                      # (only read)
         "StaticRuntime.Runtime" => [:PROCESS])
     changeable(v) = v isa Union{Base.RefValue, AbstractDict, AbstractSet, Array, Threads.Atomic, Base.Lockable} && !(v isa Base.ImmutableDict) ||

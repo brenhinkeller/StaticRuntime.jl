@@ -85,8 +85,7 @@ include("testing.jl")    # Differential testing: compiled executable vs. ordinar
 # (`SlotFactsResult`), which is in the cache, and goes with it. A compilation changes no table of the process that
 # another one looks at.
 function __init__()
-    Runtime.forget_process_state!()
-    CURRENT_COMPILATION[] = nothing
+    COMPILING.value[] = nothing
     LAST_COMPILATION[] = nothing
     return nothing
 end

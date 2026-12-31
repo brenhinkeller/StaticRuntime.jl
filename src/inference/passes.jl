@@ -75,7 +75,8 @@ function run_passes(c::Compilation, compile)
     strict = c.settings.strict
     local failure = nothing
     function_passes = 0
-    for pass in 1:(MAX_FUNCTION_PASSES + SLOT_PASS_LIMIT + 2)
+    last_pass = MAX_FUNCTION_PASSES + SLOT_PASS_LIMIT + SLOT_NARROWINGS + 2
+    for pass in 1:last_pass
         begin_pass!(c)
         slots_retry = false
         had_failure = false # (the pass failed, even if a pass without slot types follows)
@@ -134,7 +135,7 @@ function run_passes(c::Compilation, compile)
         # (tables that the program looks up with a name that is not known, that were found in this pass: the names of them are tracked in the next)
         newtracked = new_tracked(c.objects)
         wanted = more_functions || more_callbacks || !isempty(newc) || more_boxes || slots_retry || more_listeners || more_pruned || !isempty(newtracked)
-        retry = function_passes < MAX_FUNCTION_PASSES && pass < MAX_FUNCTION_PASSES + SLOT_PASS_LIMIT + SLOT_NARROWINGS + 2 && wanted
+        retry = function_passes < MAX_FUNCTION_PASSES && pass < last_pass && wanted
         census_pass_on() && trace_census(c, pass)
         trace_on() && trace_pass(c, pass, started, slots_retry, had_failure, failure, new, more_functions, newcb, more_listeners, more_boxes, newc, wanted, retry, function_passes)
         if retry

@@ -591,23 +591,18 @@ function trace_param(c::Compilation, mi, k::Int, seen::Set{Any} = Set{Any}())
     end
     return found
 end
-# What the splitting of calls cost, for measuring (see `bench/dispatch.jl`): for each call that was split, the types
-# that it had, and the number of cases that it was split in (the product of the numbers of types of its arguments). Only
-# kept when `DISPATCH_STATS_ON[]` is set.
-const DISPATCH_STATS_ON = Ref(false)
-const DISPATCH_STATS = Dict{String, NamedTuple{(:visits, :cases, :registered), Tuple{Int, Int, Bool}}}()
-function note_dispatch_split!(@nospecialize(f), original, argtypes, registered::Bool)
-    DISPATCH_STATS_ON[] || return
-    fname = f isa Function ? string(nameof(f)) : f isa Type ? string(f) : string(nameof(typeof(f)))
-    key = string(fname, "(", join(("::" * (T isa Core.TypeofVararg ? string(T) : string(CC.widenconst(T))) for T in original[2:end]), ", "), ")")
+# What the splitting of calls cost, for measuring (see `bench/dispatch.jl`): for each call that was split, the types that it had, and the number of cases that it was split in (the product of the numbers of
+# types of its arguments), kept in the compilation (`DispatchState.splits`, found in `LAST_COMPILATION[].dispatch`).
+function note_dispatch_split!(c::Compilation, @nospecialize(f), original, argtypes, registered::Bool)
+    key = (f, Tuple(T isa Core.TypeofVararg ? T : CC.widenconst(T) for T in original[2:end]))
     cases = 1
     for a in argtypes[2:end]
         a isa Core.TypeofVararg && continue
         T = CC.widenconst(a)
         cases *= T isa Union ? length(Base.uniontypes(T)) : 1
     end
-    old = get(DISPATCH_STATS, key, (visits = 0, cases = cases, registered = registered))
-    DISPATCH_STATS[key] = (visits = old.visits + 1, cases = cases, registered = registered)
+    old = get(c.dispatch.splits, key, (visits = 0, cases = cases, registered = registered))
+    c.dispatch.splits[key] = (visits = old.visits + 1, cases = cases, registered = registered)
     return
 end
 

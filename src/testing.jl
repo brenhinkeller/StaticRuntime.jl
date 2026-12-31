@@ -11,12 +11,16 @@ as_int(x::Float64) = reinterpret(Int, x)
 as_int(x::Float32) = Int(reinterpret(UInt32, x))
 
 module Wrappers using StaticTools end # holds the generated, uniquely named `main` functions
-const wrapper_counter = Ref(0)
 
 # A `main(argc, argv)` that runs the statements `body`, with a name that is `prefix` and a number (compiled entry points
 # need real names, that are not those of other programs)
 function define_main(prefix::Symbol, body::Vector)
-    name = Symbol(prefix, wrapper_counter[] += 1)
+    # (the number is of the names that the module has: the one that is not taken)
+    n = length(names(Wrappers; all = true))
+    while isdefined(Wrappers, Symbol(prefix, n))
+        n += 1
+    end
+    name = Symbol(prefix, n)
     Core.eval(Wrappers, :(function $name(argc::Int, argv::Ptr{Ptr{UInt8}})
         $(body...)
         return 0
@@ -37,13 +41,13 @@ make_main(f; isolate::Bool = false) = define_main(:static_main_, Any[:(printf(c"
 Compile `f()` into a standalone executable, run it, and return its result reduced to an
 `Int` (see `as_int`). Throws if compilation, linking or execution fails.
 """
-function static_result(f; dir = mktempdir(), kwargs...)
+function static_result(f; dir = mktempdir(), crashes::Base.RefValue{Int} = Ref(0), kwargs...)
     main = make_main(f)
     exe = compile_executable(main, (Int, Ptr{Ptr{UInt8}}), dir, string(nameof(main)); kwargs...)
     try
         return parse(Int, readchomp(`$exe`))
     catch err
-        crash_backtrace(exe, err) # (what a crash of the program was, in the log of CI, where it can't be run again by hand)
+        crash_backtrace(exe, err, crashes) # (what a crash of the program was, in the log of CI, where it can't be run again by hand)
         rethrow()
     end
 end
@@ -76,7 +80,6 @@ end
 
 # Run a program that crashed again, 20 times, and say how each run ended (the exit status and the signal: `(0, 0)` is a run that went well), so that a crash that happens only sometimes is known from one that always does;
 # and, on Linux, 20 times with the randomization of addresses off (`setarch -R`), which says whether it depends on where things are.
-const CRASH_REPORTS = Ref(0)
 function rerun_counts(exe)
     runs_of(cmd) = begin
         ends = Dict{Tuple{Int, Int}, Int}()
@@ -115,11 +118,11 @@ end
 
 # print a backtrace of the program, run again under a debugger, if there is one (`lldb` on macOS, `gdb` on Linux), when
 # it crashed (see `crashed`)
-function crash_backtrace(exe, err)
+function crash_backtrace(exe, err, crashes::Base.RefValue{Int} = Ref(0))
     crashed(err) || return
-    # (the reruns and the watch are for the first few crashes of a process: a group of tests that all crash would run each of them 40 times)
-    CRASH_REPORTS[] += 1
-    extra = CRASH_REPORTS[] <= 3
+    # (the reruns and the watch are for the first few crashes of those that `crashes` counts: a group of tests that all crash would run each of them 40 times)
+    crashes[] += 1
+    extra = crashes[] <= 3
     if extra
         try
             rerun_counts(exe)
@@ -248,7 +251,7 @@ returns, must match what it does in Julia. With `inputs = Ref{Union{Missing,Bool
 there whether the program of `f` computes something from a value that is only known when it runs (see
 [`input_dependent_cases`](@ref)).
 """
-function static_status(f; inputs::Union{Nothing, Base.RefValue{Union{Missing, Bool}}} = nothing, kwargs...)
+function static_status(f; inputs::Union{Nothing, Base.RefValue{Union{Missing, Bool}}} = nothing, crashes::Base.RefValue{Int} = Ref(0), kwargs...)
     dir = mktempdir()
     main = make_main(f; isolate = inputs !== nothing)
     exe = try
@@ -266,7 +269,7 @@ function static_status(f; inputs::Union{Nothing, Base.RefValue{Union{Missing, Bo
         read(pipeline(run_command(exe); stderr = err_path), String)
     catch e
         rethrow_interrupt(e)
-        crash_backtrace(exe, e) # (what a crash of the program was, in the log of CI, where it can't be run again by hand)
+        crash_backtrace(exe, e, crashes) # (what a crash of the program was, in the log of CI, where it can't be run again by hand)
         # (and what the program said before it stopped: a library that it could not open, an error)
         said = isfile(err_path) ? strip(read(err_path, String)) : ""
         # (the runtime stops with a message and the status 1: where it was is what `exit` was called from)
@@ -340,14 +343,14 @@ again on its own, so that each gets the status it would have alone.
 With `inputs` (a `Vector{Union{Missing,Bool}}` of the length of `fs`), each element is set to whether that case's program
 computes anything from a value only known when it runs (see [`input_dependent_cases`](@ref)), or `missing` if not known.
 """
-function static_status_batch(fs::AbstractVector; inputs::Union{Nothing, AbstractVector} = nothing, kwargs...)
+function static_status_batch(fs::AbstractVector; inputs::Union{Nothing, AbstractVector} = nothing, crashes::Base.RefValue{Int} = Ref(0), kwargs...)
     n = length(fs)
     inputs === nothing || fill!(inputs, missing)
     single(i) = if inputs === nothing
-        static_status(fs[i]; kwargs...)
+        static_status(fs[i]; crashes, kwargs...)
     else
         r = Ref{Union{Missing, Bool}}(missing)
-        status = static_status(fs[i]; inputs = r, kwargs...)
+        status = static_status(fs[i]; inputs = r, crashes, kwargs...)
         inputs[i] = r[]
         status
     end

@@ -14,6 +14,13 @@ using Unicode, Random
         ])
 end
 
+# a String that C reads as a text ends with a NUL, as Julia's does: the ones of a few kilobytes (which are not made of the small cells, that are zero) have it too
+@testset "NUL of a String" begin
+    check_cases([
+            "strlen of large strings" => () -> (total = 0; for k in 1:20; s = Base._string_n(3000 + k); GC.@preserve s (for i in 1:sizeof(s); unsafe_store!(pointer(s), 0x78, i); end; total += Int(@ccall strlen(pointer(s)::Ptr{UInt8})::Csize_t)); end; println(total); 0),
+        ])
+end
+
 # the two letters of the category of a character, from the table of categories (the same as utf8proc's for every character)
 pl_category_abbrevs() = (n = 0; for cp in 0x00:0x2ff; n = 31 * n + codeunit(Base.Unicode.category_abbrev(Char(cp)), 1) + 7 * codeunit(Base.Unicode.category_abbrev(Char(cp)), 2); end; n)
 @testset "Categories of characters" begin

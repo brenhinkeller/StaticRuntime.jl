@@ -524,7 +524,7 @@ end
 # objects of the type hold (`to_value(obs)` given one observable of an `onany`).
 function CC.maybe_get_const_prop_profitable(interp::OverridesInterpreter, result::CC.MethodCallResult, @nospecialize(f), arginfo::CC.ArgInfo, si::CC.StmtInfo,
                                             match::Core.MethodMatch, sv::CC.AbsIntState)
-    c = CURRENT_COMPILATION[]
+    c = current_compilation()
     if c !== nothing && c.settings.objects && !result.edgecycle && given_constants(c, arginfo)
         depends!(c, sv, (:objready,)); depends!(c, sv, (:mode,)) # (see passes.jl)
         if c.objects.ready && c.slots.mode === :on

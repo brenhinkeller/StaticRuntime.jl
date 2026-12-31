@@ -128,7 +128,7 @@ function Trace(v::AbstractString = get(ENV, "STATIC_RUNTIME_TRACE", "0"))
                  v == "times" || on)
 end
 # (that of the running compilation, or of the environment outside of one: the runtime's linker is also used alone)
-current_trace() = (c = CURRENT_COMPILATION[]; c === nothing ? Trace() : c.trace)
+current_trace() = (c = current_compilation(); c === nothing ? Trace() : c.trace)
 trace_on() = current_trace().on
 trace_dispatch_on() = current_trace().dispatch
 # whether the calls over registered types are noted (each call, and each pass: with the census of the sets of candidates too)
@@ -143,7 +143,7 @@ times_on() = current_trace().times
 
 # The time that a kind of work took, kept in the compilation that is running (`report_times` says them when it ends). Work that is made outside of a compilation is not kept.
 function add_time!(phase::Symbol, elapsed::Float64)
-    c = CURRENT_COMPILATION[]
+    c = current_compilation()
     c === nothing && return nothing
     seconds, n = get(c.times, phase, (0.0, 0))
     c.times[phase] = (seconds + elapsed, n + 1)
@@ -329,6 +329,7 @@ Base.@kwdef mutable struct DispatchState
     cases::Set{Tuple{Symbol, Any}} = Set{Tuple{Symbol, Any}}()          # (function, type): the calls over the registered types of this pass, and the types that each was made over (see `prune_unviable!`)
     flow_calls::Dict{Any, Vector{Any}} = Dict{Any, Vector{Any}}()       # (`STATIC_RUNTIME_FLOW`) (method instance, argument) => the types that the calls of the method give it
     flow_passes::Dict{Any, Set{Any}} = Dict{Any, Set{Any}}()            # (method instance, argument) => the (method instance, argument)s that pass theirs on to it
+    splits::Dict{Any, NamedTuple{(:visits, :cases, :registered), Tuple{Int, Int, Bool}}} = Dict{Any, NamedTuple{(:visits, :cases, :registered), Tuple{Int, Int, Bool}}}() # (compilation) `note_dispatch_split!`
 end
 function begin_pass!(d::DispatchState)
     d.registered_used = false
@@ -385,7 +386,7 @@ new_compilation_id() = Int(hash((time_ns(), getpid())) >> 1)
 # A warning found during inference, said once when the compilation ends (a `@generated` function's code runs during
 # inference, where writing to a terminal would switch tasks, which is not allowed there).
 function compile_warning!(key, message::AbstractString)
-    c = CURRENT_COMPILATION[]
+    c = current_compilation()
     c === nothing && return nothing
     any(w -> isequal(first(w), key), c.warnings) || push!(c.warnings, Pair{Any, String}(key, String(message)))
     return nothing
@@ -434,8 +435,11 @@ end
 stop_progress(stop::Nothing) = nothing
 stop_progress(stop::Threads.Atomic{Bool}) = (stop[] = true; nothing)
 
-const CURRENT_COMPILATION = Ref{Union{Nothing, Compilation}}(nothing)
-const COMPILATION_LOCK = ReentrantLock()
+# The compilation that is going on, and the lock that one at a time has it: they are the process's, and not the compilation's, as what a compilation changes is (the methods of Julia that inference looks at, the options of LLVM, the
+# table of overrides). The hooks that Julia calls, which are given no compilation, read it with `current_compilation()`, which does not lock (they are run by the compilation that holds the lock, and any other task that
+# asks is not made to wait for it); it is only set with the lock held (`with_compilation`).
+const COMPILING = Base.Lockable(Ref{Union{Nothing, Compilation}}(nothing))
+current_compilation() = COMPILING.value[]
 const LAST_COMPILATION = Ref{Union{Nothing, Compilation}}(nothing) # (only for looking at what the last compilation found: `slots_report`)
 
 program_object(c::Compilation, ::Type{T}, key = T) where {T} = get!(() -> new_program_object(T, c), c.program_objects, (T, key))::T
@@ -447,12 +451,11 @@ The compilation that is made now. (It is an error to ask outside of one: the hoo
 compilation.)
 """
 function compilation()
-    c = CURRENT_COMPILATION[]
+    c = current_compilation()
     c === nothing && error("there is no compilation: the state of one is only there while a compilation of this package is made (`compile_executable` and the other entry points)")
     return c
 end
 
-"Run `f(c)` with the compilation `c` that is made for it, and put back what was changed in the methods of Julia (`@nospecializeinfer`) and the compilation that was made before (if there was one), when it ends, however it does."
 # What a compilation took, by kind of work, when `STATIC_RUNTIME_TRACE` is `times` (or any other that is on): inference of the program (the methods are optimized in it), what is made of the findings after it, the checks
 # of the entry point, taking away what a pass found that is not right any more, and the code that is made (LLVM's optimization, linking the runtime). What is not in the list is `other`: the code that is
 # emitted, the linking of the executable, and what the passes do between them.
@@ -469,13 +472,14 @@ function report_times(c::Compilation)
     return nothing
 end
 
+"Run `f(c)` with the compilation `c` that is made for it, and put back what was changed in the methods of Julia (`@nospecializeinfer`) and the compilation that was made before (if there was one), when it ends, however it does."
 function with_compilation(f, settings::Settings = Settings(); target::Target = default_target())
-    lock(COMPILATION_LOCK) do
+    lock(COMPILING.lock) do
         # (a compilation is made of what it is given and of what was registered, and of nothing that another compilation
         # left: what it finds is in the compilation, and what inference made is not found by another)
         c = Compilation(settings; target)
-        previous = CURRENT_COMPILATION[]
-        CURRENT_COMPILATION[] = c
+        previous = current_compilation()
+        COMPILING.value[] = c
         LAST_COMPILATION[] = c
         progress = start_progress(c)
         try
@@ -483,7 +487,7 @@ function with_compilation(f, settings::Settings = Settings(); target::Target = d
         finally
             stop_progress(progress)
             report_times(c)
-            CURRENT_COMPILATION[] = previous
+            COMPILING.value[] = previous
             restore_nospecializeinfer!(c)
             purge_inferred!(c)
             say_warnings!(c)
