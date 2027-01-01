@@ -1,0 +1,111 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="UTF-8"/><meta name="viewport" content="width=device-width, initial-scale=1.0"/><meta name="referrer" content="no-referrer"/><title>SciML in a page · StaticRuntime.jl</title><meta name="title" content="SciML in a page · StaticRuntime.jl"/><meta property="og:title" content="SciML in a page · StaticRuntime.jl"/><meta property="twitter:title" content="SciML in a page · StaticRuntime.jl"/><meta name="description" content="Documentation for StaticRuntime.jl."/><meta property="og:description" content="Documentation for StaticRuntime.jl."/><meta property="twitter:description" content="Documentation for StaticRuntime.jl."/><meta property="og:url" content="https://brenhinkeller.github.io/StaticRuntime.jl/examples/sciml/"/><meta property="twitter:url" content="https://brenhinkeller.github.io/StaticRuntime.jl/examples/sciml/"/><link rel="canonical" href="https://brenhinkeller.github.io/StaticRuntime.jl/examples/sciml/"/><script data-outdated-warner src="../../assets/warner.js"></script><link href="https://cdnjs.cloudflare.com/ajax/libs/lato-font/3.0.0/css/lato-font.min.css" rel="stylesheet" type="text/css"/><link href="https://cdnjs.cloudflare.com/ajax/libs/juliamono/0.63.2/juliamono.min.css" rel="stylesheet" type="text/css"/><link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.2/css/fontawesome.min.css" rel="stylesheet" type="text/css"/><link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.2/css/solid.min.css" rel="stylesheet" type="text/css"/><link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.2/css/brands.min.css" rel="stylesheet" type="text/css"/><link href="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.8/katex.min.css" rel="stylesheet" type="text/css"/><script>documenterBaseURL="../.."</script><script src="https://cdnjs.cloudflare.com/ajax/libs/require.js/2.3.6/require.min.js" data-main="../../assets/documenter.js"></script><script src="../../search_index.js"></script><script src="../../siteinfo.js"></script><script src="../../../versions.js"></script><link class="docs-theme-link" rel="stylesheet" type="text/css" href="../../assets/themes/catppuccin-mocha.css" data-theme-name="catppuccin-mocha"/><link class="docs-theme-link" rel="stylesheet" type="text/css" href="../../assets/themes/catppuccin-macchiato.css" data-theme-name="catppuccin-macchiato"/><link class="docs-theme-link" rel="stylesheet" type="text/css" href="../../assets/themes/catppuccin-frappe.css" data-theme-name="catppuccin-frappe"/><link class="docs-theme-link" rel="stylesheet" type="text/css" href="../../assets/themes/catppuccin-latte.css" data-theme-name="catppuccin-latte"/><link class="docs-theme-link" rel="stylesheet" type="text/css" href="../../assets/themes/documenter-dark.css" data-theme-name="documenter-dark" data-theme-primary-dark/><link class="docs-theme-link" rel="stylesheet" type="text/css" href="../../assets/themes/documenter-light.css" data-theme-name="documenter-light" data-theme-primary/><script src="../../assets/themeswap.js"></script></head><body><div id="documenter"><nav class="docs-sidebar"><div class="docs-package-name"><span class="docs-autofit"><a href="../../">StaticRuntime.jl</a></span></div><button class="docs-search-query input is-rounded is-small is-clickable my-2 mx-auto py-1 px-2" id="documenter-search-query">Search docs (Ctrl + /)</button><ul class="docs-menu"><li><a class="tocitem" href="../../">Home</a></li><li><a class="tocitem" href="../../usage/">Basic Usage</a></li><li><a class="tocitem" href="../../scripts/">Compiling scripts</a></li><li><a class="tocitem" href="../../cross/">Cross-compiling</a></li><li><span class="tocitem">Worked examples</span><ul><li><a class="tocitem" href="../">Overview</a></li><li><a class="tocitem" href="../bonito/">A page with compiled Julia</a></li><li class="is-active"><a class="tocitem" href>SciML in a page</a><ul class="internal"><li><a class="tocitem" href="#The-function"><span>The function</span></a></li><li><a class="tocitem" href="#The-page"><span>The page</span></a></li></ul></li><li><a class="tocitem" href="../sciml_native/">SciML on four threads</a></li><li><a class="tocitem" href="../threads/">Threads</a></li><li><a class="tocitem" href="../mpi/">MPI</a></li></ul></li><li><a class="tocitem" href="../../runtime/">The Runtime</a></li><li><a class="tocitem" href="../../performance/">Binary size and performance</a></li><li><a class="tocitem" href="../../compiling/">Compiling: overrides, passes, and inference</a></li><li><a class="tocitem" href="../../support/">Supported libraries and packages</a></li><li><a class="tocitem" href="../../limits/">Known Limitations</a></li><li><a class="tocitem" href="../../reference/">API Reference</a></li></ul><div class="docs-version-selector field has-addons"><div class="control"><span class="docs-label button is-static is-size-7">Version</span></div><div class="docs-selector control is-expanded"><div class="select is-fullwidth is-size-7"><select id="documenter-version-selector"></select></div></div></div></nav><div class="docs-main"><header class="docs-navbar"><a class="docs-sidebar-button docs-navbar-link fa-solid fa-bars is-hidden-desktop" id="documenter-sidebar-button" href="#"></a><nav class="breadcrumb"><ul class="is-hidden-mobile"><li><a class="is-disabled">Worked examples</a></li><li class="is-active"><a href>SciML in a page</a></li></ul><ul class="is-hidden-tablet"><li class="is-active"><a href>SciML in a page</a></li></ul></nav><div class="docs-right"><a class="docs-navbar-link" href="https://github.com/brenhinkeller/StaticRuntime.jl/blob/main/examples/sciml/lorenz.jl" title="View source on GitHub"><span class="docs-icon fa-solid"></span></a><a class="docs-settings-button docs-navbar-link fa-solid fa-gear" id="documenter-settings-button" href="#" title="Settings"></a><a class="docs-article-toggle-button fa-solid fa-chevron-up" id="documenter-article-toggle-button" href="javascript:;" title="Collapse all docstrings"></a></div></header><article class="content" id="documenter-page"><h1 id="SciML-in-a-page:-the-Lorenz-system"><a class="docs-heading-anchor" href="#SciML-in-a-page:-the-Lorenz-system">SciML in a page: the Lorenz system</a><a id="SciML-in-a-page:-the-Lorenz-system-1"></a><a class="docs-heading-anchor-permalink" href="#SciML-in-a-page:-the-Lorenz-system" title="Permalink"></a></h1><p>The Lorenz system is three coupled differential equations that Edward Lorenz took from a model of the weather, and whose solutions
+are <em>chaotic</em>: two starts that are very near each other end up far apart, and the curve never repeats. It is a good test of an
+ODE solver, and nice to look at (the <em>butterfly</em>).</p><p>Here the solver is <a href="https://github.com/SciML/OrdinaryDiffEq.jl">OrdinaryDiffEq.jl</a>&#39;s <code>Tsit5</code>, the method that most users of
+DifferentialEquations.jl start with, compiled to WebAssembly and called by a page whose sliders are the parameters of
+the system. Every move of a slider solves the equations again, in the browser, in a few milliseconds, with no Julia behind the page.
+It is the same solver and the same code that run in Julia. What is compiled is the whole of it:
+the problem, the method, the step size controller and the interpolation.</p><p>The page is in two parts: the function (this file), and the page that calls it (<code>build.jl</code>).
+<a href="../sciml_native/"><code>native.jl</code></a> is the same solver as an executable on several threads.</p><h2 id="The-function"><a class="docs-heading-anchor" href="#The-function">The function</a><a id="The-function-1"></a><a class="docs-heading-anchor-permalink" href="#The-function" title="Permalink"></a></h2><p>The system, for <code>u = (x, y, z)</code> and the parameters <code>p = (σ, ρ, β)</code>, is
+<code>dx/dt = σ(y - x)</code>, <code>dy/dt = x(ρ - z) - y</code>, <code>dz/dt = xy - βz</code>. It is a function of the state, the parameters and the time
+that gives the derivative, as SciML wants it. The state is an <code>SVector</code> of StaticArrays.jl: three numbers, in the registers, so that the
+solver does not allocate for the states that it makes. (A <code>Vector</code> with a function that changes it in place works too.)</p><pre><code class="language-julia hljs">module Lorenz
+
+using SciMLBase, OrdinaryDiffEqTsit5, StaticArrays
+
+lorenz(u, p, t) = SVector(p[1] * (u[2] - u[1]), u[1] * (p[2] - u[3]) - u[2], u[1] * u[2] - p[3] * u[3])</code></pre><p><code>solve_lorenz!</code> is what the page calls. It is given a pointer to memory for the answer (<code>out</code>), the number of points <code>n</code>, the three
+parameters and the time to solve to. It does what a script of SciML does:</p><ol><li><code>ODEProblem{false, SciMLBase.FullSpecialize}(f, u0, tspan, p)</code> makes the problem, from the start <code>(1, 0, 0)</code>. The <code>false</code> says that the function gives a new
+state, as <code>lorenz</code> does, and not one that it changes in place. <code>FullSpecialize</code> gives the solver the function itself as a type, and not through
+a wrapper, which is what a compiled program wants: every call is then known when compiling.</li><li><code>solve(problem, Tsit5(); ...)</code> solves it. The solver takes the steps that it needs (it chooses their size from the error that it
+estimates, within <code>reltol</code> and <code>abstol</code>), and <code>saveat</code> asks for the solution at <code>n</code> evenly spaced times, which it interpolates between the steps.</li><li>The points are written to <code>out</code>, the x, y and z of each, and the function gives the number of steps that the solver accepted, which the page shows.</li></ol><pre><code class="language-julia hljs">function solve_lorenz!(out::Ptr{Float64}, n::Int, σ::Float64, ρ::Float64, β::Float64, tmax::Float64)
+    problem = ODEProblem{false, SciMLBase.FullSpecialize}(lorenz, SVector(1.0, 0.0, 0.0), (0.0, tmax), SVector(σ, ρ, β))
+    solution = solve(problem, Tsit5(); saveat = tmax / (n - 1), reltol = 1e-8, abstol = 1e-8)
+    for (i, u) in enumerate(solution.u)
+        unsafe_store!(out, u[1], 3i - 2)
+        unsafe_store!(out, u[2], 3i - 1)
+        unsafe_store!(out, u[3], 3i)
+    end
+    return solution.stats.naccept
+end</code></pre><p>What <code>compile_shlib</code> is given: the function and the types of its arguments, in the order of the call.</p><pre><code class="language-julia hljs">const SIGNATURES = [(solve_lorenz!, (Ptr{Float64}, Int, Float64, Float64, Float64, Float64))]
+
+end</code></pre><h2 id="The-page"><a class="docs-heading-anchor" href="#The-page">The page</a><a id="The-page-1"></a><a class="docs-heading-anchor-permalink" href="#The-page" title="Permalink"></a></h2><p><code>build.jl</code> compiles the library, makes the page, and writes both to a folder that is served as it is. It is the page of the
+<a href="../bonito/">Bonito example</a> with three sliders, and a picture of the attractor.</p><pre><code class="language-sh hljs">julia --project=. -e &#39;using Pkg; Pkg.instantiate()&#39;    # once
+julia --project=. build.jl
+cd site &amp;&amp; python3 -m http.server                      # then open http://localhost:8000</code></pre><p>(Firefox 134 or Chrome 133 or later, for <code>memory64</code>.) The files of the page, as this documentation builds them, are served with it:</p><p><strong><a href="../../live/sciml/index.html">Open the page</a></strong> (the solver runs in your browser).</p><h3 id="Compiling"><a class="docs-heading-anchor" href="#Compiling">Compiling</a><a id="Compiling-1"></a><a class="docs-heading-anchor-permalink" href="#Compiling" title="Permalink"></a></h3><p>Compiling the library takes about fifteen seconds and makes a <code>lorenz.wasm</code> of 460 kB that has the solver in it. The
+page gets the library in the same three files as before (<code>.wasm</code>, <code>.browser.mjs</code> and <code>.worker.mjs</code>).</p><pre><code class="language-julia hljs">using StaticRuntime, Bonito
+
+include(&quot;lorenz.jl&quot;)
+
+const SITE = joinpath(@__DIR__, &quot;site&quot;)
+mkpath(SITE)
+library = mktempdir()
+compile_shlib(Lorenz.SIGNATURES, library, &quot;lorenz&quot;; target = &quot;wasm64-unknown-unknown&quot;)</code></pre><h3 id="The-page-itself"><a class="docs-heading-anchor" href="#The-page-itself">The page itself</a><a id="The-page-itself-1"></a><a class="docs-heading-anchor-permalink" href="#The-page-itself" title="Permalink"></a></h3><p>Three sliders (ρ, σ and β: the default is the famous <code>ρ = 28</code>, with <code>σ = 10</code> and <code>β = 8/3</code>), a canvas and a line for the status, as before.
+The JavaScript (in <code>Bonito.onload</code>, which is what runs in a static page) imports the worker client, and then:</p><ul><li>calls <code>julia.solve_lorenz_(points, n, s, r, b, tmax)</code> with a <code>Float64Array</code> of <code>3n</code> numbers. The call runs the solver in the worker, in
+WebAssembly, and the array is filled when it is done. The result is the number of steps, and the time that the call took.</li><li><code>render</code> draws the x of each point against its z, as a line of short pieces whose colour goes from blue to red with the time, so that
+the two lobes of the butterfly, and the way that the curve goes from one to the other, can be seen.</li><li>each slider asks for a new solution, one at a time, as in the last page: while a call runs only the latest values that came are kept.</li></ul><p>Try ρ below 24.74 (with <code>σ = 10</code> and <code>β = 8/3</code> the curve then settles to a point at the centre of a lobe) and above it (it wanders for ever).</p><pre><code class="language-julia hljs">app = App(title = &quot;SciML, compiled to WebAssembly&quot;) do session
+    rho = Bonito.Slider(0:0.5:50, value = 28.0)
+    sigma = Bonito.Slider(1:0.5:20, value = 10.0)
+    beta = Bonito.Slider(0.5:0.25:6, value = 8 / 3)
+    canvas = Bonito.DOM.canvas(width = 640, height = 480, style = &quot;border:1px solid #888; display:block&quot;)
+    status = Bonito.DOM.div(&quot;loading the solver...&quot;)
+    page = Bonito.DOM.div(
+        Bonito.DOM.h3(&quot;The Lorenz system, solved by Tsit5 in your browser&quot;),
+        Bonito.DOM.div(&quot;ρ &quot;, rho), Bonito.DOM.div(&quot;σ &quot;, sigma), Bonito.DOM.div(&quot;β &quot;, beta), canvas, status;
+        style = &quot;font-family: sans-serif; padding: 1em&quot;,
+    )
+    Bonito.onload(session, page, js&quot;&quot;&quot;function (page) {
+        (async () =&gt; {
+            const status = $(status);
+            try {
+                const { Julia } = await import(new URL(&#39;./lorenz.worker.mjs&#39;, document.baseURI).href);
+                const julia = new Julia({}, { keep: true });
+                const canvas = $(canvas);
+                const ctx = canvas.getContext(&#39;2d&#39;);
+                const n = 4000, tmax = 40;
+                const points = new Float64Array(3 * n);
+                const render = (steps, seconds) =&gt; {
+                    ctx.clearRect(0, 0, canvas.width, canvas.height);
+                    // x against z, coloured by the time (the solution is the same for a slider that is still)
+                    for (let i = 1; i &lt; n; i++) {
+                        const x0 = points[3 * i - 3], z0 = points[3 * i - 1], x1 = points[3 * i], z1 = points[3 * i + 2];
+                        ctx.strokeStyle = &#39;hsl(&#39; + (240 - 240 * i / n) + &#39;, 80%, 45%)&#39;;
+                        ctx.beginPath();
+                        ctx.moveTo(320 + 11 * x0, 460 - 9 * z0);
+                        ctx.lineTo(320 + 11 * x1, 460 - 9 * z1);
+                        ctx.stroke();
+                    }
+                    status.textContent = steps + &quot; steps of the solver, &quot; + n + &quot; points, in WebAssembly, in a worker: &quot; + (1000 * seconds).toFixed(1) + &quot; ms&quot;;
+                };
+                let running = false, latest = null;
+                const request = async (s, r, b) =&gt; {
+                    latest = [s, r, b];
+                    if (running) return;
+                    running = true;
+                    try {
+                        while (latest !== null) {
+                            const [s, r, b] = latest;
+                            latest = null;
+                            const { value, seconds } = await julia.solve_lorenz_(points, n, s, r, b, tmax);
+                            render(value, seconds);
+                        }
+                    } catch (e) {
+                        status.textContent = &quot;ERROR: &quot; + e;
+                    }
+                    running = false;
+                };
+                const sigma = $(sigma.value), rho = $(rho.value), beta = $(beta.value);
+                request(sigma.value, rho.value, beta.value);
+                sigma.on((v) =&gt; request(v, rho.value, beta.value));
+                rho.on((v) =&gt; request(sigma.value, v, beta.value));
+                beta.on((v) =&gt; request(sigma.value, rho.value, v));
+            } catch (e) {
+                status.textContent = &quot;ERROR: &quot; + e;
+            }
+        })();
+    }&quot;&quot;&quot;)
+    return page
+end</code></pre><h3 id="Writing-the-site"><a class="docs-heading-anchor" href="#Writing-the-site">Writing the site</a><a id="Writing-the-site-1"></a><a class="docs-heading-anchor-permalink" href="#Writing-the-site" title="Permalink"></a></h3><pre><code class="language-julia hljs">export_static(joinpath(SITE, &quot;index.html&quot;), app)
+for file in (&quot;lorenz.browser.mjs&quot;, &quot;lorenz.worker.mjs&quot;, &quot;lorenz.wasm&quot;)
+    cp(joinpath(library, file), joinpath(SITE, file); force = true)
+end
+println(&quot;wrote &quot;, SITE)</code></pre></article><nav class="docs-footer"><a class="docs-footer-prevpage" href="../bonito/">« A page with compiled Julia</a><a class="docs-footer-nextpage" href="../sciml_native/">SciML on four threads »</a><div class="flexbox-break"></div><p class="footer-message">Powered by <a href="https://github.com/JuliaDocs/Documenter.jl">Documenter.jl</a> and the <a href="https://julialang.org/">Julia Programming Language</a>.</p></nav></div><div class="modal" id="documenter-settings"><div class="modal-background"></div><div class="modal-card"><header class="modal-card-head"><p class="modal-card-title">Settings</p><button class="delete"></button></header><section class="modal-card-body"><p><label class="label">Theme</label><div class="select"><select id="documenter-themepicker"><option value="auto">Automatic (OS)</option><option value="documenter-light">documenter-light</option><option value="documenter-dark">documenter-dark</option><option value="catppuccin-latte">catppuccin-latte</option><option value="catppuccin-frappe">catppuccin-frappe</option><option value="catppuccin-macchiato">catppuccin-macchiato</option><option value="catppuccin-mocha">catppuccin-mocha</option></select></div></p><hr/><p>This document was generated with <a href="https://github.com/JuliaDocs/Documenter.jl">Documenter.jl</a> version 1.20.0 on <span class="colophon-date" title="Friday 1 January 2027 21:05">Friday 1 January 2027</span>. Using Julia version 1.14.0-rc2.</p></section><footer class="modal-card-foot"></footer></div></div></div></body></html>
