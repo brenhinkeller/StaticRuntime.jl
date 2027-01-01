@@ -73,8 +73,7 @@ sc_ensemble_problem() = EnsembleProblem(ODEProblem(sc_decay!, [1.0, 1.0], (0.0, 
         "Rosenbrock23, in place" => sc_coupled(Rosenbrock23()),
         "ImplicitEuler, in place" => () -> (sol = solve(ODEProblem(sc_decay!, [1.0, 1.0], (0.0, 1.0), opaque(2.0)), ImplicitEuler()); println(round.(sol.u[end]; digits = 3)); 0),
         "the README example: Lorenz, plotted with UnicodePlots" => () -> sc_readme_example([opaque("28")]),
-    ], batch = false, exact = ("ODEProblem(f, ...), SVector", "the README example: Lorenz, plotted with UnicodePlots")) # (a program for each case: the first 24 as one program had not been compiled after half an hour, and the cases one by one take 5 to 15 seconds each, a minute for the stiff solvers in place, of which there are two: the others
-    # of them (`Rodas5P`, and `FullSpecialize` for `Rosenbrock23`) would take the test over the six minutes that a package may have)
+    ], exact = ("ODEProblem(f, ...), SVector", "the README example: Lorenz, plotted with UnicodePlots")) # (the cases are compiled as programs of up to 24, which is faster than a program each: the first 24 take under two minutes as one)
 
     @testset "Other stiff methods, and the integrator" begin
         check_cases([
@@ -91,16 +90,16 @@ sc_ensemble_problem() = EnsembleProblem(ODEProblem(sc_decay!, [1.0, 1.0], (0.0, 
             "init and solve!"            => () -> (integ = init(ODEProblem(sc_decay!, [1.0, 1.0], (0.0, 1.0), opaque(2.0)), Tsit5()); sol = solve!(integ); println(round(sol.u[end][1]; digits = 5)); 0),
             "reinit!"                    => () -> (integ = init(ODEProblem(sc_decay!, [1.0, 1.0], (0.0, 1.0), opaque(2.0)), Tsit5()); solve!(integ); reinit!(integ); solve!(integ); println(round(integ.u[1]; digits = 5)); 0),
             "retcode"                    => () -> (sol = solve(ODEProblem(sc_decay!, [1.0, 1.0], (0.0, 1.0), opaque(2.0)), Tsit5()); println(sol.retcode == ReturnCode.Success); 0),
-        ], batch = false, exact = ("QNDF, in place",)) # (the number of steps)
+        ], exact = ("QNDF, in place",)) # (the number of steps)
         check_cases([
             "FBDF, in place"             => sc_coupled(FBDF()),
             "sparse jac_prototype, Rodas5P, default linsolve" => () -> (f = ODEFunction(sc_heat!; jac_prototype = sc_tridiagonal()); sol = solve(ODEProblem(f, sc_heat_u0(), (0.0, 1.0), opaque(1.0)), Rodas5P()); println(round(sum(sol.u[end]); digits = 5)); 0),
             "sparse jac_prototype, FBDF" => () -> (f = ODEFunction(sc_heat!; jac_prototype = sc_tridiagonal()); sol = solve(ODEProblem(f, sc_heat_u0(), (0.0, 1.0), opaque(1.0)), FBDF(linsolve = KLUFactorization())); println(round(sum(sol.u[end]); digits = 5)); 0),
-        ], batch = false, exact = ("FBDF, in place",)) # (the number of steps)
+        ], exact = ("FBDF, in place",)) # (the number of steps)
         # (what does not compile yet: an `EnsembleProblem`)
         check_cases([
             "EnsembleProblem, serial"    => () -> (sol = solve(sc_ensemble_problem(), Tsit5(), EnsembleSerial(); trajectories = 4); println(round(sum(s.u[end][1] for s in sol.u); digits = 5)); 0),
-        ]; batch = false, broken = ("EnsembleProblem, serial",))
+        ]; broken = ("EnsembleProblem, serial",))
     end
 
     @testset "Stochastic differential equations" begin
@@ -109,7 +108,7 @@ sc_ensemble_problem() = EnsembleProblem(ODEProblem(sc_decay!, [1.0, 1.0], (0.0, 
             "scalar, SRIW1 (adaptive)"   => () -> (sol = solve(SDEProblem(sc_sde_f, sc_sde_g, 0.5, (0.0, 1.0), nothing), SRIW1(); seed = 1 + Int(opaque(0))); println(round(sol.u[end]; digits = 5), " ", length(sol.t)); 0),
             "in place, EM"               => () -> (sol = solve(SDEProblem(sc_sde_f!, sc_sde_g!, [0.5, 1.0], (0.0, 1.0), nothing), EM(); dt = 0.01, seed = 2 + Int(opaque(0))); println(round.(sol.u[end]; digits = 5)); 0),
             "ImplicitEM"                 => () -> (sol = solve(SDEProblem(sc_sde_f, sc_sde_g, 0.5, (0.0, 1.0), nothing), ImplicitEM(); dt = 0.01, seed = 1 + Int(opaque(0))); println(round(sol.u[end]; digits = 5)); 0),
-        ]; batch = false)
+        ])
     end
 
     # the pass over the residuals of a polyalgorithm that a program makes (`ext/StaticRuntimeNonlinearSolveBaseExt.jl`) finds what `findmin_resids` finds: ties, a first that is `NaN`, `nothing` and a later `NaN`
@@ -135,7 +134,7 @@ sc_ensemble_problem() = EnsembleProblem(ODEProblem(sc_decay!, [1.0, 1.0], (0.0, 
             "LinearProblem, sparse, default" => () -> (A = spdiagm(-1 => fill(-1.0, 19), 0 => fill(2.0 + opaque(0.0), 20), 1 => fill(-1.0, 19)); sol = solve(LinearProblem(A, ones(20))); println(round(sum(sol.u); digits = 6)); 0),
             "LinearProblem, sparse (supernodal LU)" => () -> (A = spdiagm(-1 => fill(-1.0, 19), 0 => fill(2.0 + opaque(0.0), 20), 1 => fill(-1.0, 19)); sol = solve(LinearProblem(A, ones(20)), SupernodalLUFactorization()); println(round(sum(sol.u); digits = 6)); 0),
             "LinearProblem, sparse (KLU)" => () -> (A = sparse([4.0 1.0; 1.0 3.0 + opaque(0.0)]); sol = solve(LinearProblem(A, [1.0, 2.0]), KLUFactorization()); println(round.(sol.u; digits = 8)); 0),
-        ]; batch = false)
+        ])
         # (LinearSolve keeps a placeholder factorization of CHOLMOD in a slot that the first use fills, which Julia's run of the code of a case does: a program made after that does not have it as a constant, which
         # would be a pointer of this process that is null there, and a warning)
         @testset "A placeholder that has been filled is not a constant of the program" begin
@@ -152,6 +151,6 @@ sc_ensemble_problem() = EnsembleProblem(ODEProblem(sc_decay!, [1.0, 1.0], (0.0, 
             "NonlinearProblem, LevenbergMarquardt"   => () -> (sol = solve(NonlinearProblem(sc_nl, [1.0, opaque(1.0)], [2.0, 3.0]), LevenbergMarquardt()); println(round.(sol.u; digits = 8)); 0),
             "NonlinearProblem, default algorithm"    => () -> (sol = solve(NonlinearProblem(sc_nl, [1.0, opaque(1.0)], [2.0, 3.0])); println(round.(sol.u; digits = 8)); 0),
             "LinearProblem, GMRES"                   => () -> (A = [4.0 1.0; 1.0 3.0 + opaque(0.0)]; sol = solve(LinearProblem(A, [1.0, 2.0]), KrylovJL_GMRES()); println(round.(sol.u; digits = 6)); 0),
-        ]; batch = false, broken = ("NonlinearProblem, LevenbergMarquardt",))
+        ]; broken = ("NonlinearProblem, LevenbergMarquardt",))
     end
 end
