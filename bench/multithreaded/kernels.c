@@ -1,6 +1,6 @@
 // The kernels of the multithreaded benchmarks (`bench/multithreaded/run.jl`; `bench/README.md` says what each does), in C with OpenMP.
 // They are the same algorithms as `kernels.jl`. `./kernels name...` runs the kernels that are named (all of them if there is none), and prints
-// a line `name seconds checksum` for each: the seconds are the mean of 16 runs, after one that is not timed.
+// a line `name seconds checksum` for each: the seconds are the mean of 32 runs, after one that is not timed.
 
 #include <math.h>
 #include <omp.h>
@@ -492,7 +492,7 @@ static int want(int argc, char **argv, const char *name) {
 }
 
 // the mean of the times of `REPS` runs of `expr`, after one that is not timed (as in `kernels.jl`), and the result of the last
-#define REPS 16
+#define REPS 32
 #define MEAN(name, expr) do { double total = 0, r = (expr); for (int k = 0; k < REPS; k++) { double t0 = now(); r = (expr); total += now() - t0; } printf("%s %g %.17g\n", name, total / REPS, r); } while (0)
 
 int main(int argc, char **argv) {

@@ -125,11 +125,9 @@ function run_one(name)
     warm = StaticRuntime.make_main(() -> 1)
     Base.invokelatest(compile_executable, warm, (Int, Ptr{Ptr{UInt8}}), mktempdir(), string(nameof(warm)))
     main = StaticRuntime.make_main(f)
-    StaticRuntime.DISPATCH_STATS_ON[] = true
-    empty!(StaticRuntime.DISPATCH_STATS)
     local exe
     t = @elapsed(exe = Base.invokelatest(compile_executable, main, (Int, Ptr{Ptr{UInt8}}), mktempdir(), string(nameof(main))))
-    stats = collect(values(StaticRuntime.DISPATCH_STATS))
+    stats = collect(values(StaticRuntime.LAST_COMPILATION[].dispatch.splits))
     run_time = minimum(@elapsed(run(pipeline(ignorestatus(`$exe`); stdout = devnull, stderr = devnull))) for _ in 1:5)
     # (the output is what Julia's is: a program that is smaller and faster and wrong is not better)
     out = read(pipeline(ignorestatus(`$exe`); stderr = devnull), String)

@@ -13,13 +13,15 @@
 #              (kernels shaped like simulations and models). Default: all of them.
 #     threads  the thread counts to try (default: 1 2 4 8 10)
 #
-#     optimize      also compile the static executable with `optimize = true` (the optimizer of LLVM after the link, and `ffp_contract`), in an added column `static+opt`
-#     reassoc       compile the static executable with `reassoc = true` (reordered floating-point operations: vectorized sums)
+#     optimize      also compile the static executable with `optimize = true` (the optimizer of LLVM after the link, and with it `ffp_contract`, `reassoc`, `align_loops`, `wide_rng` and `vector_math`), in an added column `static+opt`, and the C with
+#                   `-O2 -march=native -ffast-math`, in an added column `C+opt`
+#     update        write the rows that were measured into `RESULTS.md` (with `optimize`, and without `ffp_contract` and `reassoc`, so that every column of the table is of its own: the columns of the output are in the order of the tables)
+#     reassoc       compile the static executable with `reassoc = true` (reordered floating-point operations: vectorized sums), also without `optimize`, which has it on already
 #     ffp_contract  compile the static executable with `ffp_contract = true` (fused multiplications and additions, which clang does by default)
 #
 # For example, `run.jl science 1 8`, `run.jl locked atomic 4` and `run.jl optimize science 1 4 8` and `run.jl ffp_contract lorenz md 1`.
 #
-# Each time is the mean of sixteen runs inside one process (after one that is not timed), so the start-up of the process, and the compilation (of Julia
+# Each time is the mean of thirty-two runs inside one process (after one that is not timed), so the start-up of the process, and the compilation (of Julia
 # or of StaticRuntime), are not counted. Every kernel also prints a checksum, which this tool compares between the ways
 # (a mismatch is marked `!`), so that a program that is fast because it does less work is noticed.
 #
@@ -32,6 +34,7 @@
 # (tasks, locks) are the ones where that matters most.
 
 using StaticRuntime, Printf
+include(joinpath(@__DIR__, "..", "tables.jl"))
 
 const KERNELS_FILE = joinpath(@__DIR__, "kernels.jl")
 include(KERNELS_FILE)
@@ -42,7 +45,11 @@ const GROUPS = Dict("runtime" => RUNTIME_KERNELS, "science" => SCIENCE_KERNELS)
 const FFP_CONTRACT = "ffp_contract" in ARGS
 const REASSOC = "reassoc" in ARGS
 const OPTIMIZE = "optimize" in ARGS
-const SELECTED = let words = filter(a -> tryparse(Int, a) === nothing && !(a in ("ffp_contract", "optimize", "reassoc")), ARGS)
+const UPDATE = "update" in ARGS
+const RESULTS = joinpath(@__DIR__, "RESULTS.md")
+# (the tables are written by the tool that measured them: of every column, so with `optimize`, and not of an executable that is made with other keywords than the defaults)
+UPDATE && !(OPTIMIZE && !FFP_CONTRACT && !REASSOC) && error("`update` writes the tables of reference results, which have the columns of `optimize` and the default keywords of the others: `run.jl optimize update ...`")
+const SELECTED = let words = filter(a -> tryparse(Int, a) === nothing && !(a in ("ffp_contract", "optimize", "reassoc", "update")), ARGS)
     known = (RUNTIME_KERNELS..., SCIENCE_KERNELS...)
     asked = Symbol[]
     for w in words
@@ -70,9 +77,9 @@ function parse_report(text)
     return d
 end
 
-function static_times(nt::Int, dir; optimize::Bool = false)
+function static_times(nt::Int, dir; optimize::Union{Bool, Symbol} = :auto)
     main = StaticRuntime.make_main(() -> (run_all(nt, VALS); 0))
-    exe = StaticRuntime.compile_executable(main, (Int, Ptr{Ptr{UInt8}}), dir, "bench_$(nt)$(optimize ? "_opt" : "")"; nthreads = nt, gc = true, ffp_contract = FFP_CONTRACT ? true : :auto, reassoc = REASSOC, optimize)
+    exe = StaticRuntime.compile_executable(main, (Int, Ptr{Ptr{UInt8}}), dir, "bench_$(nt)$(optimize === true ? "_opt" : "")"; nthreads = nt, gc = true, ffp_contract = FFP_CONTRACT ? true : :auto, reassoc = REASSOC ? true : :auto, optimize)
     return parse_report(read(`$exe`, String))
 end
 
@@ -110,13 +117,15 @@ function juliac_times(nt::Int, executables)
     return d
 end
 
-function c_times(nt::Int, dir)
+# The C with OpenMP, with `clang -O2` (the pipeline of `optimize = :O2`), or (`tuned`) with `-O2 -march=native -ffast-math`, which may change the answers
+function c_times(nt::Int, dir; tuned::Bool = false)
     artifacts = joinpath(DEPOT_PATH[1], "artifacts")
     omp = filter(d -> isfile(joinpath(d, "lib", "libomp.dylib")) || isfile(joinpath(d, "lib", "libomp.so")), isdir(artifacts) ? readdir(artifacts; join = true) : String[])
     isempty(omp) && error("no libomp in $artifacts: run `using LLVMOpenMP_jll` once to install it")
     omp = first(omp)
-    exe = joinpath(dir, "bench_c")
-    isfile(exe) || run(`clang -O3 -Xpreprocessor -fopenmp -I$(joinpath(omp, "include")) $(joinpath(@__DIR__, "kernels.c")) -o $exe -L$(joinpath(omp, "lib")) -lomp -lm -Wl,-rpath,$(joinpath(omp, "lib"))`)
+    exe = joinpath(dir, tuned ? "bench_c_opt" : "bench_c")
+    flags = tuned ? ["-O2", "-march=native", "-ffast-math"] : ["-O2"]
+    isfile(exe) || run(`clang $flags -Xpreprocessor -fopenmp -I$(joinpath(omp, "include")) $(joinpath(@__DIR__, "kernels.c")) -o $exe -L$(joinpath(omp, "lib")) -lomp -lm -Wl,-rpath,$(joinpath(omp, "lib"))`)
     return parse_report(read(setenv(`$exe $KERNELS`, "OMP_NUM_THREADS" => string(nt)), String))
 end
 
@@ -128,23 +137,36 @@ agree(k::String, a, b) = isapprox(a, b; rtol = get(TOLERANCE, k, 1.0e-6))
 
 function main()
     counts = [parse(Int, a) for a in ARGS if tryparse(Int, a) !== nothing]
-    isempty(counts) && (counts = [1, 2, 4, 8, 10])
+    # (the tables have the rows of 1, 2, 4, 6 and 8 threads)
+    isempty(counts) && (counts = UPDATE ? [1, 2, 4, 6, 8] : [1, 2, 4, 8, 10])
+    UPDATE && check_rows(RESULTS, [results_prefix(k, nt) for nt in counts for k in KERNELS])
     dir = mktempdir()
     juliac = juliac_executables(dir)
-    println("$(Sys.CPU_NAME), $(Sys.CPU_THREADS) hardware threads$(FFP_CONTRACT ? ", static with ffp_contract" : ""); seconds, mean of 16 runs")
-    @printf("%-8s %-12s %10s %s%10s %10s %10s\n", "threads", "kernel", "static", OPTIMIZE ? @sprintf("%10s ", "static+opt") : "", "julia", "juliac", "C")
+    println("$(Sys.CPU_NAME), $(Sys.CPU_THREADS) hardware threads$(FFP_CONTRACT ? ", static with ffp_contract" : ""); seconds, mean of $REPS runs")
+    # (the columns are in the order of the tables: `TIME_COLUMNS` of `bench/tables.jl`)
+    shown = [k for k in keys(TIME_COLUMNS) if OPTIMIZE || !(k in (:copt, :opt))]
+    println(rpad("threads", 8), " ", rpad("kernel", 12), " ", join((lpad(TIME_COLUMNS[k].name, 10) for k in shown), " "))
+    rows = Pair{String, String}[]
     for nt in counts
         s = static_times(nt, dir); o = OPTIMIZE ? static_times(nt, dir; optimize = true) : s
-        j = julia_times(nt); jc = juliac_times(nt, juliac); c = c_times(nt, dir)
+        j = julia_times(nt); jc = juliac_times(nt, juliac); c = c_times(nt, dir); co = OPTIMIZE ? c_times(nt, dir; tuned = true) : c
         for k in KERNELS
-            ts, to, tj, tjc, tc = (first(get(x, k, (NaN, NaN))) for x in (s, o, j, jc, c))
+            # (the time of each way, by the name of its column: the checksums are compared below, and what is written is from these)
+            ways = (c = c, copt = co, static = s, opt = o, julia = j, juliac = jc)
+            seconds(way) = first(get(way, k, (NaN, NaN)))
+            times = NamedTuple{keys(TIME_COLUMNS)}(map(seconds, values(ways)))
             # (a kernel that JuliaC did not make has no checksum to compare)
             same(x) = haskey(x, k) && agree(k, x[k][2], s[k][2])
             ok = all(x -> haskey(x, k), (s, o, j, c)) && all(same, (o, j, c)) && (!haskey(jc, k) || same(jc))
             number(x) = isnan(x) ? " "^10 : @sprintf("%10.4g", x)
-            @printf("%-8d %-12s %s %s%s %s %s %s\n", nt, k, number(ts), OPTIMIZE ? number(to) * " " : "", number(tj), number(tjc), number(tc), ok ? "" : "!")
+            # (the C with `-ffast-math` is marked `~` where its checksum differs: that is what the option is allowed to do)
+            cells = [number(getfield(times, key)) * (key === :copt && !(haskey(co, k) && same(co)) ? " ~" : "") for key in shown]
+            println(rpad(nt, 8), " ", rpad(k, 12), " ", join(cells, " "), " ", ok ? "" : "!")
+            # (a row with a time that is missing is not written: the others are)
+            UPDATE && (any(isnan, values(times)) ? println(stderr, "not written: $k at $nt threads has no time for ", join([key for (key, v) in pairs(times) if isnan(v)], ", ")) : push!(rows, results_prefix(k, nt) => results_row(k, nt, times)))
         end
     end
+    UPDATE && (replace_rows!(RESULTS, rows); println(stderr, "wrote $(length(rows)) rows of $RESULTS"))
 end
 
 main()

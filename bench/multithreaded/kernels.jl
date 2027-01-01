@@ -1,7 +1,7 @@
 # The kernels of the multithreaded benchmarks (`bench/multithreaded/run.jl`; `bench/README.md` says what each does), as plain Julia:
 # Julia runs them as they are, and StaticRuntime compiles them. The same kernels are written in C with OpenMP in `kernels.c`.
 #
-# `run_kernel(Val(:name), nt)` runs one kernel with `nt` threads, and prints a line `name seconds checksum` (the seconds are the mean of 16 runs, after one that is not timed).
+# `run_kernel(Val(:name), nt)` runs one kernel with `nt` threads, and prints a line `name seconds checksum` (the seconds are the mean of 32 runs, after one that is not timed).
 # The kernels are in two groups: `RUNTIME_KERNELS` are made to measure the parts that threads are made of (tasks, locks, allocation, atomics, random numbers)
 # and simple loops; `SCIENCE_KERNELS` are shaped like the parts of simulations and models.
 
@@ -9,7 +9,7 @@ const RUNTIME_KERNELS = (:compute, :allocating, :many_tasks, :stream, :matmul, :
 const SCIENCE_KERNELS = (:nbody, :heat, :ising, :cg, :mandelbrot, :lorenz, :md, :psort, :monte_carlo)
 
 # The number of runs that are timed (after one that is not, which has the compilation of Julia, and the first touch of the memory, in it)
-const REPS = 16
+const REPS = 32
 
 # Run `f` once to warm up, and then `REPS` times, and return the mean of the times (in nanoseconds) and the result of the last run.
 function mean_of(f::F) where {F}

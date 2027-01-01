@@ -1,65 +1,74 @@
-# The times of C, of the static executable (without and with `optimize`), of Julia and of JuliaC, for each of the kernels of simulations
-# (the group `science` of `kernels.jl`), by the number of threads, from the table of reference results in `bench/README.md` (so the
-# figure is made again from the table when it is). The time is that of all the threads (the time of the run multiplied by their number: the
+# The times of C (`-O2`, and with `-O2 -march=native -ffast-math`), of the static executable (without and with `optimize`), of Julia and of JuliaC, by the number of threads, as two figures:
+# one for the kernels of the group `runtime` and one for those of the group `science` (see `kernels.jl`), from the tables of reference results in `RESULTS.md` (so the
+# figures are made again from the tables when they are). The time is that of all the threads (the time of the run multiplied by their number: the
 # seconds of work), so that a kernel that scales perfectly is a horizontal line, and one that scales less is a line that goes up:
 #
-#     julia +1.14 --project=bench/multithreaded bench/multithreaded/plot_times.jl    # writes bench/multithreaded/times.png and times.svg
+#     julia +1.14 --project=bench/multithreaded bench/multithreaded/plot_times.jl    # writes runtime_times and science_times, as .png and .svg, in bench/multithreaded
 #
 # The axis is logarithmic, and each kernel has its own (so that the same ratio is the same distance everywhere, and a kernel is not
 # squeezed by one that takes longer). The environment of this folder has CairoMakie.
 using CairoMakie
+include(joinpath(@__DIR__, "..", "tables.jl"))
 
-const README = joinpath(@__DIR__, "..", "README.md")
-# The README shows the PNG: GitHub does not render the SVG of Cairo (the text of it is a few hundred shapes of glyphs that the text refers to: the file page says "Unable to render code block", and the image of
+const RESULTS = joinpath(@__DIR__, "RESULTS.md")
+# The page of results shows the PNG: GitHub does not render the SVG of Cairo (the text of it is a few hundred shapes of glyphs that the text refers to: the file page says "Unable to render code block", and the image of
 # the README is a question mark), though a browser does when it is opened by itself. The SVG is for those who want a vector figure.
-const OUT_PNG = joinpath(@__DIR__, "times.png")
-const OUT_SVG = joinpath(@__DIR__, "times.svg")
 
-# the kernels that are plotted: those that are shaped like the codes of simulations (`SCIENCE_KERNELS` of `kernels.jl`); the others stress parts of the runtime, and have times that are too far apart to plot with them
-const KERNELS = ["nbody", "heat", "ising", "cg", "mandelbrot", "lorenz", "md", "psort", "monte_carlo"]
+# the two groups of kernels (`RUNTIME_KERNELS` and `SCIENCE_KERNELS` of `kernels.jl`), each a figure of its own
+const GROUPS = (
+    runtime = ["compute", "allocating", "many_tasks", "stream", "matmul", "pfib", "atomic", "locked", "channel"],
+    science = ["nbody", "heat", "ising", "cg", "mandelbrot", "lorenz", "md", "psort", "monte_carlo"],
+)
 
 const SURFACE, TEXT, MUTED, GRID = "#ffffff", "#191919", "#666666", "#e6e6e6"
 # Blue, and the three colors of the dots of the Julia logo: the green is lighter and the red darker than the logo's (#389826 and
 const BLUE, GREEN, PURPLE, RED = "#257de0", "#4aa832", "#9558b2", "#A2142F"
 
-# the columns of the table of reference results, after `Threads` and `Kernel`
-const COLUMNS = (:c, :static, :opt, :julia, :juliac)
+# the columns of the table of reference results, after `Kernel` and `Threads`
+const COLUMNS = keys(TIME_COLUMNS) # (the same names, in the same order, as the header of every table: `read_tables` checks it)
 
-# The kernels of the table of reference results, in its order, and for each the times by number of threads
-function read_table(path)
-    lines = readlines(path)
-    start = findfirst(l -> startswith(l, "| Threads | Kernel | C (s) | static (s) | static+opt (s)"), lines)
-    start === nothing && error("the table of reference results is not in $path")
+# The kernels of the tables of reference results (a row of a table is the kernel in backticks, the threads, and the six times), and for each the times by number of threads
+function read_tables(path)
     times = Dict{String, Dict{Int, NamedTuple}}()
-    for line in lines[start + 2:end]
-        startswith(line, "|") || break
+    headers = 0
+    for line in readlines(path)
+        # (the columns of a table are those that the tools write, in that order: the header says so, and a table that is not is not plotted)
+        startswith(line, "| Kernel") && (header_columns(line); headers += 1)
+        startswith(line, "| `") || continue
         cells = strip.(split(strip(line, ['|', ' ']), '|'))
-        cells = replace.(cells, '*' => "", '`' => "")
-        threads, kernel = parse(Int, cells[1]), cells[2]
-        get!(Dict{Int, NamedTuple}, times, kernel)[threads] = NamedTuple{COLUMNS}(Tuple(parse.(Float64, cells[3:7])))
+        kernel, threads = strip(cells[1], '`'), parse(Int, cells[2])
+        # (the best time of a row is in `**`)
+        value(c) = parse(Float64, match(r"\d+\.?\d*(?:[eE][-+]?\d+)?", c).match)
+        get!(Dict{Int, NamedTuple}, times, kernel)[threads] = NamedTuple{COLUMNS}(Tuple(value.(cells[3:8])))
     end
+    isempty(times) && error("there are no tables of reference results in $path")
+    headers == 0 && error("the tables of $path have no header")
     return times
 end
 
-# The round numbers (1, 1.2, 1.5, 2, 2.5, 3, 4, 5, 6 and 8, times a power of ten) in the range of an axis, for its ticks
+# The round numbers (1, 1.2, 1.5, 2, 2.5, 3, 4, 5, 6 and 8, times a power of ten, fewer of them for a wide range) in the range of an axis, for its ticks
 function round_ticks(lo, hi)
-    candidates = [m * 10.0^k for k in floor(Int, log10(lo)) - 1:ceil(Int, log10(hi)), m in (1, 1.2, 1.5, 2, 2.5, 3, 4, 5, 6, 8)]
+    # (fewer of them the wider the range is, so that the labels of a range of several decades do not overlap)
+    span = hi / lo
+    multiples = span > 30 ? (1,) : span > 6 ? (1, 3) : span > 2.5 ? (1, 2, 5) : (1, 1.2, 1.5, 2, 2.5, 3, 4, 5, 6, 8)
+    candidates = [m * 10.0^k for k in floor(Int, log10(lo)) - 1:ceil(Int, log10(hi)), m in multiples]
     return sort!([y for y in vec(candidates) if lo <= y <= hi])
 end
 
 function plot_times(kernels, times)
     # The static executable is under the others (a thin line: the line of `static+opt`, which is thicker and dashed, is over it, so that both are seen where they are the
-    # same), and Julia is under JuliaC (which are often the same time). The bold lines have circles and the light ones diamonds: C, static and static+opt are compiled,
+    # same), and Julia is under JuliaC (which are often the same time). The bold lines have circles and the light ones diamonds: C, C+opt, static and static+opt are compiled,
     # and Julia and JuliaC are made by Julia itself. The marks of `static+opt` are hollow.
     series = [
         (label = "C", column = :c, color = BLUE, marker = :circle, linewidth = 2, markersize = 10, linestyle = :dash, hollow = false),
+        (label = "C+opt", column = :copt, color = BLUE, marker = :circle, linewidth = 2, markersize = 10, linestyle = :dot, hollow = false),
         (label = "static", column = :static, color = RED, marker = :hexagon, linewidth = 2, markersize = 10, linestyle = :dash, hollow = false),
         (label = "static+opt", column = :opt, color = RED, marker = :hexagon, linewidth = 2, markersize = 10, linestyle = :dot, hollow = false),
         (label = "Julia", column = :julia, color = GREEN, marker = :diamond, linewidth = 2, markersize = 10, linestyle = :solid, hollow = true),
         (label = "JuliaC", column = :juliac, color = GREEN, marker = :diamond, linewidth = 2, markersize = 10, linestyle = :dot, hollow = false),
     ]
     # (the legend is in the order of the table)
-    legend_order = [1, 2, 3, 4, 5]
+    legend_order = collect(eachindex(series))
     # (the time of all the threads: the time of the run, and the number of threads that made it)
     work(t, n, s) = getproperty(t[n], s.column) * n
 
@@ -106,11 +115,14 @@ function plot_times(kernels, times)
 end
 
 function main()
-    times = read_table(README)
-    fig = plot_times(KERNELS, times)
-    save(OUT_PNG, fig; px_per_unit = 2)
-    save(OUT_SVG, fig)
-    println("wrote ", normpath(OUT_PNG), " and ", normpath(OUT_SVG), " (", length(KERNELS), " kernels)")
+    times = read_tables(RESULTS)
+    for (group, kernels) in pairs(GROUPS)
+        fig = plot_times(kernels, times)
+        png, svg = (joinpath(@__DIR__, "$(group)_times.$ext") for ext in ("png", "svg"))
+        save(png, fig; px_per_unit = 2)
+        save(svg, fig)
+        println("wrote ", normpath(png), " and ", normpath(svg), " (", length(kernels), " kernels)")
+    end
 end
 
 main()

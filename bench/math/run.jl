@@ -1,5 +1,5 @@
 # Scalar elementary functions: the time of one call (nanoseconds) of the executables (static, and static+opt with `optimize = true`), of Julia, and of the C library
-# (clang -O3), and the checksums, which are compared. `julia +1.14 --project=. bench/math/run.jl [Float64 only]`
+# (clang -O2), and the checksums, which are compared. `julia +1.14 --project=. bench/math/run.jl [Float64 only]`
 using StaticRuntime, Printf
 include(joinpath(@__DIR__, "kernels.jl"))
 
@@ -31,7 +31,7 @@ function main_run()
     end
     results["julia"] = parse_report(read(pipe, String))
     cexe = joinpath(dir, "kernels_c")
-    run(`clang -O3 $(joinpath(@__DIR__, "kernels.c")) -o $cexe -lm`)
+    run(`clang -O2 $(joinpath(@__DIR__, "kernels.c")) -o $cexe -lm`)
     results["C"] = parse_report(read(`$cexe`, String))
     @printf("%-8s %9s %11s %9s %9s\n", "ns/call", "static", "static+opt", "julia", "C")
     for (name, _...) in OPS
