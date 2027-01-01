@@ -191,6 +191,8 @@ jobs:
           STATIC_RUNTIME_GC: ${{ matrix.gc }}
           FUZZ_COUNT: 30
   docs:
+    # the manual, with the worked examples (`examples/`, `docs/make.jl`): the pages are made from their source files, and the examples for WebAssembly (bonito and sciml) are built here, each in its
+    # own environment (Bonito, and for sciml the solvers), and served with the manual at `live/`. A build that fails fails the job, so they are tested with every push.
     name: Documentation
     runs-on: ubuntu-latest
     permissions:

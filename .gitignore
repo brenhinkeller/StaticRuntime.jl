@@ -12,3 +12,4 @@ build/
 *.ll
 /graveyard
 /bench
+/docs/src/examples/

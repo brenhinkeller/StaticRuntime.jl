@@ -155,8 +155,121 @@ function write_wasm_hosts(wasm::AbstractString; signatures = nothing, nthreads::
     base = endswith(wasm, ".wasm") ? wasm[1:end-5] : wasm
     write(base * ".mjs", wasm_host_source("node"; signatures, nthreads))
     write(base * ".browser.mjs", wasm_host_source("browser"; signatures, nthreads))
-    signatures === nothing || write(base * ".worker.mjs", wasm_worker_source(basename(base), signatures))
+    if signatures !== nothing
+        write(base * ".worker.mjs", wasm_worker_source(basename(base), signatures))
+        write_typescript_declarations(base, signatures)
+    end
     return
+end
+
+## What TypeScript (and an editor) is told of a library: a declaration file for each module that is written (`name.mjs`, `name.browser.mjs` and `name.worker.mjs`, as `name.d.mts`, ...), and a `package.json` that
+## maps the names of a package to them, so that a bundler or `import` of the folder finds the right module and its types
+
+# what a value of a type of Julia is in TypeScript, as an argument of a function of the library (the host converts it: see `toWasm` in `runtime/wasm/library.js`)
+typescript_value(::Val{:Bool}) = "boolean"
+typescript_value(::Val{:Int64}) = "number | bigint"
+typescript_value(::Val{:UInt64}) = "number | bigint"
+typescript_value(::Val{:Nothing}) = "void"
+typescript_value(::Val) = "number"
+
+# the typed array of the element type of a pointer, if the host has one (it has none for `Bool` and `Cvoid`)
+typescript_array(::Val{:Int8}) = "Int8Array"
+typescript_array(::Val{:UInt8}) = "Uint8Array"
+typescript_array(::Val{:Int16}) = "Int16Array"
+typescript_array(::Val{:UInt16}) = "Uint16Array"
+typescript_array(::Val{:Int32}) = "Int32Array"
+typescript_array(::Val{:UInt32}) = "Uint32Array"
+typescript_array(::Val{:Int64}) = "BigInt64Array"
+typescript_array(::Val{:UInt64}) = "BigUint64Array"
+typescript_array(::Val{:Float32}) = "Float32Array"
+typescript_array(::Val{:Float64}) = "Float64Array"
+typescript_array(::Val) = nothing
+
+# a pointer is a typed array (copied in for the call, and written back after it), a string for the bytes of a text, null, or an address
+function typescript_pointer(element::Symbol)
+    array = typescript_array(Val(element))
+    text = element in (:Int8, :UInt8)
+    return join(filter(!isnothing, (array, text ? "string" : nothing, "bigint", "null")), " | ")
+end
+
+typescript_argument(type::AbstractString) = startswith(type, "Ptr{") ? typescript_pointer(Symbol(type[5:end-1])) : typescript_value(Val(Symbol(type)))
+# (an address that a function gives back is a `bigint`; a 64-bit integer is a `number` where it is a safe one)
+typescript_result(type::AbstractString) = startswith(type, "Ptr{") ? "bigint" : typescript_value(Val(Symbol(type)))
+
+# the functions of a library, as the members of an interface (`arguments` of each, as `arg1`, `arg2`, ...)
+function typescript_functions(signatures, returns)
+    lines = String[]
+    for (name, args, ret) in signatures
+        parameters = join(("arg$i: $(typescript_argument(type))" for (i, type) in enumerate(args)), ", ")
+        push!(lines, "  $name($parameters): $(returns(ret));")
+    end
+    return join(lines, "\n")
+end
+
+const TYPESCRIPT_NOTE = "// Written by `compile_shlib` (StaticRuntime.jl), with the library: the types of its functions, as Julia has them (`arg1`, ... are its arguments in order).\n"
+
+# the declarations of the host for a browser (`load(source, options)`), for Node.js (`load(options)`), and the worker with its client
+function typescript_declarations(signatures)
+    functions = typescript_functions(signatures, typescript_result)
+    asynchronous = typescript_functions(signatures, ret -> "Promise<{ value: $(typescript_result(ret)); seconds: number }>")
+    options = """
+    export interface LoadOptions {
+      /** the functions of the page that Julia calls (`@jsimport`), by their names */
+      imports?: Record<string, (...args: any[]) => any>;
+      stdout?: (text: string) => void;
+      stderr?: (text: string) => void;
+      env?: Record<string, string>;
+    }
+    """
+    library = "export interface Library {\n$functions\n  /** the files that the library has, which are in memory */\n  files: { readFile(path: string): Uint8Array; list(path?: string): string[]; fs: unknown };\n}\n"
+    browser = TYPESCRIPT_NOTE * options * "\n" * library * """
+
+    /** the module of the library, as a URL or a path to fetch, a `Response`, or its bytes */
+    export function load(source: string | URL | Response | ArrayBuffer | Uint8Array | WebAssembly.Module, options?: LoadOptions): Promise<Library>;
+    /** throws where the engine has no relaxed `fma` that fuses (which the library needs) */
+    export function checkRelaxedFma(bytes: Uint8Array): void;
+    """
+    node = TYPESCRIPT_NOTE * "export interface Library {\n$functions\n}\n\n" * "/** loads the library that is next to this file */\nexport function load(options?: { imports?: Record<string, (...args: any[]) => any> }): Promise<Library>;\n"
+    worker = TYPESCRIPT_NOTE * """
+    export interface Result<T> { value: T; seconds: number }
+    export interface WorkerOptions { /** one library for every call, so that what a call leaves in it is there for the next */ keep?: boolean }
+
+    """ * "export class Julia {\n  constructor(handlers?: Record<string, (...args: any[]) => void>, options?: WorkerOptions);\n" * asynchronous *
+        "\n  /** a function of the library by its name: a typed array that is given is written into when the promise is resolved */\n  call(name: string, ...args: unknown[]): Promise<Result<unknown>>;\n  /** stops what runs, and fails what waits */\n  terminate(): void;\n}\n"
+    return (; browser, node, worker)
+end
+
+# `name.d.mts` for each module of the library (`name.mjs`, `name.browser.mjs`, `name.worker.mjs`), and the `package.json` of the folder
+function write_typescript_declarations(base::AbstractString, signatures)
+    declarations = typescript_declarations(signatures)
+    write(base * ".d.mts", declarations.node)
+    write(base * ".browser.d.mts", declarations.browser)
+    write(base * ".worker.d.mts", declarations.worker)
+    name = basename(base)
+    write(joinpath(dirname(base), "package.json"), wasm_package_json(name))
+    return
+end
+
+# the package of the folder: `import { load } from "name"` is the module for a browser and a bundler (`name/worker` is the worker, and `name/node` the module for Node.js), and the file `name.wasm` is in it
+function wasm_package_json(name::AbstractString)
+    return """
+    {
+      "name": "$name",
+      "version": "0.0.0",
+      "description": "A library of Julia for WebAssembly, made by StaticRuntime.jl",
+      "type": "module",
+      "private": true,
+      "main": "./$name.browser.mjs",
+      "types": "./$name.browser.d.mts",
+      "exports": {
+        ".": { "types": "./$name.browser.d.mts", "default": "./$name.browser.mjs" },
+        "./worker": { "types": "./$name.worker.d.mts", "default": "./$name.worker.mjs" },
+        "./node": { "types": "./$name.d.mts", "default": "./$name.mjs" },
+        "./$name.wasm": "./$name.wasm"
+      },
+      "files": ["$name.wasm", "$name.mjs", "$name.browser.mjs", "$name.worker.mjs", "*.d.mts"]
+    }
+    """
 end
 
 # The worker of a library for a browser, and the client that the page has of it (`runtime/wasm/worker.mjs`): the names of the functions of the library, and how many arguments each takes

@@ -109,6 +109,20 @@ end
     dir = mktempdir()
     wasm = compile_shlib(LibraryFunctions.LIBRARY, dir, "library"; target = "wasm64-unknown-unknown")
     @test isfile(wasm) && isfile(joinpath(dir, "library.browser.mjs"))
+    # the declarations for TypeScript, which say what each function takes and gives (as `toWasm` and `fromWasm` of `runtime/wasm/library.js` do), and the `package.json` that maps the names of a package to the files
+    browser_types = read(joinpath(dir, "library.browser.d.mts"), String)
+    @test occursin("total(arg1: Float64Array | bigint | null, arg2: number | bigint): number;", browser_types)
+    @test occursin("sorted_(arg1: Float64Array | bigint | null, arg2: number | bigint): void;", browser_types)
+    @test occursin("shout(arg1: Uint8Array | string | bigint | null): number | bigint;", browser_types)
+    @test occursin("even(arg1: number): boolean;", browser_types)
+    @test occursin("export function load(", browser_types)
+    @test occursin("total(arg1: Float64Array | bigint | null, arg2: number | bigint): Promise<{ value: number; seconds: number }>;", read(joinpath(dir, "library.worker.d.mts"), String))
+    @test occursin("export function load(options?", read(joinpath(dir, "library.d.mts"), String))
+    package = read(joinpath(dir, "package.json"), String)
+    @test occursin("\"type\": \"module\"", package)
+    # (the files that it names: the keys of `exports` such as "./worker" are not)
+    named = [m.captures[1] for m in eachmatch(r"\"\./([^\"*]+\.[a-z]+)\"", package)]
+    @test !isempty(named) && all(f -> isfile(joinpath(dir, f)), named)
     node = node_command()
     if node !== nothing
         @test readchomp(ignorestatus(`$node $(joinpath(@__DIR__, "js", "check_library.mjs")) $(joinpath(dir, "library.mjs"))`)) |> output -> endswith(output, "ok")

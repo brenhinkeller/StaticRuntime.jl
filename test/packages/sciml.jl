@@ -18,18 +18,6 @@ sc_coupled!(du, u, p, t) = (du[1] = -p * u[1] + 0.1u[2] * u[3]; du[2] = -2p * u[
 sc_coupled(alg, make = ODEProblem) = () -> (sol = solve(make(sc_coupled!, [1.0, 1.0, opaque(0.5)], (0.0, 1.0), 2.0), alg; reltol = 1e-8, abstol = 1e-8); println(round.(sol.u[end]; digits = 5), " ", length(sol.t)); 0)
 sc_plain(f, u0) = () -> (sol = solve(ODEProblem(f, u0, (0.0, 1.0), opaque(2.0)), Tsit5()); println(round.(sol.u[end]; digits = 4), " ", length(sol.t)); 0)
 
-# The example of the README and of the manual's home page, as it is there: the Lorenz system, plotted with UnicodePlots
-function sc_readme_example(args::Vector{String})
-    ρ = length(args) > 0 ? parse(Float64, args[1]) : 28.0
-    prob = ODEProblem{false, SciMLBase.FullSpecialize}(sc_lorenz, SVector(1.0, 0.0, 0.0), (0.0, 30.0), SVector(10.0, ρ, 8 / 3))
-    sol = solve(prob, Tsit5(); saveat = 0.01)
-    x = [u[1] for u in sol.u]
-    z = [u[3] for u in sol.u]
-    println(lineplot(x, z; title = "Lorenz attractor, ρ = $ρ", xlabel = "x", ylabel = "z", width = 60, height = 20))
-    println(length(sol.t), " points, ", sol.stats.naccept, " steps")
-    return 0
-end
-
 # stiff methods of other families, SDEs, nonlinear and linear problems
 sc_heat!(du, u, p, t) = (n = length(u); for i in 1:n; du[i] = p * ((i > 1 ? u[i - 1] : 0.0) - 2u[i] + (i < n ? u[i + 1] : 0.0)); end; nothing)
 sc_heat_u0() = [exp(-(i - 10.0)^2 / 4) for i in 1:20]
@@ -72,8 +60,7 @@ sc_ensemble_problem() = EnsembleProblem(ODEProblem(sc_decay!, [1.0, 1.0], (0.0, 
         "ODEProblem{true}(f!, ...)" => () -> (sol = solve(ODEProblem{true}(sc_decay!, [1.0, 1.0], (0.0, 1.0), opaque(2.0)), Tsit5()); println(round.(sol.u[end]; digits = 4)); 0),
         "Rosenbrock23, in place" => sc_coupled(Rosenbrock23()),
         "ImplicitEuler, in place" => () -> (sol = solve(ODEProblem(sc_decay!, [1.0, 1.0], (0.0, 1.0), opaque(2.0)), ImplicitEuler()); println(round.(sol.u[end]; digits = 3)); 0),
-        "the README example: Lorenz, plotted with UnicodePlots" => () -> sc_readme_example([opaque("28")]),
-    ], exact = ("ODEProblem(f, ...), SVector", "the README example: Lorenz, plotted with UnicodePlots")) # (the cases are compiled as programs of up to 24, which is faster than a program each: the first 24 take under two minutes as one)
+    ], exact = ("ODEProblem(f, ...), SVector")) # (the cases are compiled as programs of up to 24, which is faster than a program each: the first 24 take under two minutes as one)
 
     @testset "Other stiff methods, and the integrator" begin
         check_cases([
