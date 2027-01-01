@@ -37,6 +37,16 @@ if (!isMainThread) {
   check('the functions of the library are methods', ['send', 'total', 'shout'].every((name) => typeof julia[name] === 'function'), true);
   const total = await julia.total(new Float64Array([1, 2, 3.5]), 3);
   check('a value, and how long it took', [total.value, typeof total.seconds], '6.5,number');
+  // (an array that is given is filled by the function, as it is in the page: the worker has a copy, and sends it back)
+  const unsorted = new Float64Array([3, 1, 2]);
+  await julia.sorted_(unsorted, 3);
+  check('an array is written into', Array.from(unsorted), '1,2,3');
+  const whole = new Float64Array([5, 4, 3, 2, 1]);
+  await julia.sorted_(whole.subarray(1, 4), 3);
+  check('and a part of one', Array.from(whole), '5,2,3,4,1');
+  const reading = new Float64Array([1, 2, 3.5]);
+  await julia.total(reading, 3);
+  check('one that is only read is as it was', Array.from(reading), '1,2,3.5');
   check('a string for a pointer', (await julia.shout('héllo')).value, 5);
   check('the same by its name', (await julia.call('total', new Float64Array([4]), 1)).value, 4);
   await julia.send(3);

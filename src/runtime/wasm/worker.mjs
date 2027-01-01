@@ -5,6 +5,7 @@
 //   const julia = new Julia({ progress(n, total) { bar.value = n / total; } });   // the functions of the page that Julia calls (`@jsimport`), by their names
 //   const julia = new Julia(handlers, { keep: true });                            // the same library for every call, so that what a call leaves in it (globals, the heap) is there for the next
 //   const { value, seconds } = await julia.f(a, b);                               // a function of the library, by its name; `julia.call('f', a, b)` is the same
+//   await julia.sort_(x, x.length);                                               // a typed array that is given is filled by the function, as it is when the library is loaded in the page: `x` is sorted when the call is done
 //   julia.terminate();                                                            // stops what is running, and fails what waits
 //
 // The library runs in a Web Worker, so the page does not freeze. The module is compiled once, and each call has a library of its own (one that stopped on an error is not used again), unless `keep` is given: then there is one, which each call uses, and that is made again after an error. What Julia
@@ -35,7 +36,9 @@ if (typeof WorkerGlobalScope !== 'undefined' && self instanceof WorkerGlobalScop
       if (typeof library[name] !== 'function') throw new Error(`the library has no function ${name}`);
       const t = performance.now();
       const value = library[name](...args);
-      postMessage({ type: 'result', id, value, seconds: (performance.now() - t) / 1000 });
+      // (the typed arrays that were given are sent back with the result, which moves their memory and does not copy it; where two of them are views of one buffer, it is moved once)
+      const arrays = args.map((a) => (ArrayBuffer.isView(a) ? a : null));
+      postMessage({ type: 'result', id, value, seconds: (performance.now() - t) / 1000, arrays }, [...new Set(arrays.filter(Boolean).map((a) => a.buffer))]);
     } catch (e) {
       kept = null; // (a library that stopped is not used again)
       const error = said.slice(said.lastIndexOf('ERROR')).trim();
@@ -55,7 +58,11 @@ export class Julia {
       if (m.type === 'import') return this.#handlers[m.name]?.(...m.args);
       const call = this.#pending.get(m.id);
       this.#pending.delete(m.id);
-      if (m.type === 'result') call?.resolve({ value: m.value, seconds: m.seconds });
+      if (m.type === 'result') {
+        // (what the function wrote into the arrays that were given, which the worker had copies of, is written into them)
+        m.arrays?.forEach((done, i) => done && call?.args[i].constructor === done.constructor && call.args[i].set(done));
+        call?.resolve({ value: m.value, seconds: m.seconds });
+      }
       else call?.reject(new Error(m.message));
     };
     this.#worker.onerror = (e) => this.#fail(new Error(e.message || 'the library of Julia could not be started: is it built?'));
@@ -66,7 +73,7 @@ export class Julia {
     if (name in EXPORTS && args.length !== EXPORTS[name]) return Promise.reject(new TypeError(`${name} takes ${EXPORTS[name]} arguments, not ${args.length}`));
     return new Promise((resolve, reject) => {
       const id = this.#next++;
-      this.#pending.set(id, { resolve, reject });
+      this.#pending.set(id, { resolve, reject, args });
       this.#worker.postMessage({ id, name, args, keep: this.#keep });
     });
   }

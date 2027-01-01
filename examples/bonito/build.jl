@@ -1,10 +1,11 @@
 # A page made with Bonito whose sliders call Julia that was compiled to WebAssembly: no Julia runs behind the page.
 #
-#   julia --project=. build.jl        (an environment with StaticRuntime and Bonito)
+#   julia --project=. -e 'using Pkg; Pkg.instantiate()'     (once: the `Project.toml` here has Bonito and the StaticRuntime of this repository)
+#   julia --project=. build.jl
 #   cd site && python3 -m http.server   and open http://localhost:8000 in Firefox 134 or Chrome 133 or later
 #
-# What happens: `compile_shlib` makes `wave.wasm` and the file `wave.browser.mjs` that loads it, `export_static` writes the page, and the page
-# imports `wave.browser.mjs` when it loads. The two files go next to `index.html`, as the page looks for them by their names.
+# What happens: `compile_shlib` makes `wave.wasm`, the file `wave.browser.mjs` that loads it, and `wave.worker.mjs`, which runs it in a Web Worker and is
+# the client that the page has of it. `export_static` writes the page, and the three files go next to `index.html`, as the page looks for them by their names.
 using StaticRuntime, Bonito
 
 include("wave.jl")
@@ -28,17 +29,14 @@ app = App(title = "Compiled Julia in a static page") do session
         (async () => {
             const status = $(status);
             try {
-                const { load } = await import(new URL('./wave.browser.mjs', document.baseURI).href);
-                const wave = await load(new URL('./wave.wasm', document.baseURI).href);
+                const { Julia } = await import(new URL('./wave.worker.mjs', document.baseURI).href);
+                // (one library for every call, in a worker: the page does not wait for it)
+                const julia = new Julia({}, { keep: true });
                 const canvas = $(canvas);
                 const ctx = canvas.getContext('2d');
                 const n = 640;
                 const samples = new Float64Array(n);
-                // (a typed array that is given to a function of the library is filled by it)
-                const draw = (f, d) => {
-                    const t0 = performance.now();
-                    wave.wave_(samples, n, f, d);
-                    const ms = performance.now() - t0;
+                const render = (f, d, seconds) => {
                     ctx.clearRect(0, 0, canvas.width, canvas.height);
                     ctx.beginPath();
                     for (let i = 0; i < n; i++) {
@@ -46,13 +44,31 @@ app = App(title = "Compiled Julia in a static page") do session
                         i === 0 ? ctx.moveTo(i, y) : ctx.lineTo(i, y);
                     }
                     ctx.stroke();
-                    status.textContent = "wave_(" + f + ", " + d + ") ran in WebAssembly in " + ms.toFixed(2) + " ms";
+                    status.textContent = "wave_(" + f + ", " + d + ") ran in WebAssembly, in a worker, in " + (1000 * seconds).toFixed(2) + " ms";
+                };
+                // (one call at a time, and only the last of the values that came while it ran is used next: `samples` is written when a call is done)
+                let running = false, latest = null;
+                const request = async (f, d) => {
+                    latest = [f, d];
+                    if (running) return;
+                    running = true;
+                    try {
+                        while (latest !== null) {
+                            const [f, d] = latest;
+                            latest = null;
+                            const { seconds } = await julia.wave_(samples, n, f, d);
+                            render(f, d, seconds);
+                        }
+                    } catch (e) {
+                        status.textContent = "ERROR: " + e;
+                    }
+                    running = false;
                 };
                 const frequency = $(frequency.value);
                 const damping = $(damping.value);
-                draw(frequency.value, damping.value);
-                frequency.on((v) => draw(v, damping.value));
-                damping.on((v) => draw(frequency.value, v));
+                request(frequency.value, damping.value);
+                frequency.on((v) => request(v, damping.value));
+                damping.on((v) => request(frequency.value, v));
             } catch (e) {
                 status.textContent = "ERROR: " + e;
             }
@@ -62,7 +78,7 @@ app = App(title = "Compiled Julia in a static page") do session
 end
 
 export_static(joinpath(SITE, "index.html"), app)
-for file in ("wave.browser.mjs", "wave.wasm")
+for file in ("wave.browser.mjs", "wave.worker.mjs", "wave.wasm")
     cp(joinpath(library, file), joinpath(SITE, file); force = true)
 end
 println("wrote ", SITE)

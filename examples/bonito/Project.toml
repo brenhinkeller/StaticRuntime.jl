@@ -1,0 +1,6 @@
+[deps]
+Bonito = "824d6782-a2ef-11e9-3a09-e5662e0c26f8"
+StaticRuntime = "d747b762-a330-4f6e-bc20-fedef305c130"
+
+[sources]
+StaticRuntime = {path = "../.."}
