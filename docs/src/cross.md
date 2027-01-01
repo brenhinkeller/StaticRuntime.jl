@@ -280,6 +280,8 @@ stats.total(new Float64Array([1, 2, 3.5]), 3);          // 6.5
 * **Speed.** WebAssembly has no scalar `fma`, so the `fma` that `log`, `exp` and `^` call is Julia's software one, which can be a quarter of the time of a calculation that uses them, so `fma` is the fused multiply-add of the relaxed SIMD of WebAssembly (`f64x2.relaxed_madd`), as it is natively: Manitoba of Thermochron runs 20% faster. The module then needs an engine that has relaxed SIMD (Chrome, Firefox and Safari do,
   and fuse it on the machines of today). The host checks this when it loads the module, and throws if the engine has none or does not fuse it, since `fma` would be only `x * y + z` there. `STATIC_RUNTIME_WASM_RELAXED_FMA=0` when compiling gives the software `fma` for such an engine.
 
+A page made with [Bonito](https://github.com/SimonDanisch/Bonito.jl) can call such a library from its sliders and buttons, with no Julia behind the page: `examples/bonito` compiles a function, exports the page with `export_static` and serves the two files of the library next to it. In a static export only `Bonito.onload` runs JavaScript on the page, and what Bonito sends to Julia over its connection needs a server, so the handlers that call the library are written in JavaScript.
+
 ## What works
 
 | host | target | state |

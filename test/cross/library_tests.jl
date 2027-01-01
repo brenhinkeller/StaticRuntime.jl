@@ -84,6 +84,27 @@ end
 spawned_ids(n::Int) = sum(t -> Int(1 <= fetch(t)::Int <= Threads.nthreads()), [Threads.@spawn Threads.threadid() for _ in 1:n])
 end
 
+# the library of the Bonito example (`examples/bonito`): the samples that it writes into an array of the page
+include(joinpath(@__DIR__, "..", "..", "examples", "bonito", "wave.jl"))
+
+@testset "The library of the Bonito example" begin
+    dir = mktempdir()
+    compile_shlib(Wave.SIGNATURES, dir, "wave"; target = "wasm64-unknown-unknown")
+    node = node_command()
+    if node !== nothing
+        write(joinpath(dir, "check.mjs"), """
+            import { load } from './wave.mjs';
+            const wave = await load();
+            const samples = new Float64Array(640);
+            wave.wave_(samples, 640, 5.0, 2.0);
+            console.log(samples[10], samples[100], samples[300]);
+            """)
+        want = join([exp(-2 * (i - 1) / 640) * sin(2pi * 5 * (i - 1) / 640) for i in (11, 101, 301)], " ")
+        got = split(readchomp(`$node $(joinpath(dir, "check.mjs"))`))
+        @test all(isapprox.(parse.(Float64, got), parse.(Float64, split(want)); atol = 1e-12))
+    end
+end
+
 @testset "A library for a page" begin
     dir = mktempdir()
     wasm = compile_shlib(LibraryFunctions.LIBRARY, dir, "library"; target = "wasm64-unknown-unknown")
