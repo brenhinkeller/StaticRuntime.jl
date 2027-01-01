@@ -86,7 +86,7 @@ let ax = Axis(MK_PLOTS_FIG[1, 1]), xs = 1.0:5.0
     stairs!(ax2, xs, xs .^ 2); hist!(ax2, [1.0, 2, 2, 3, 3, 3, 4, 4, 5]); contour!(ax2, 1:4, 1:4, Float64[i * j for i in 1:4, j in 1:4])
 end
 const MK_PLOTS_DRAWING = StaticRuntime.typed_drawing(MK_PLOTS_FIG)
-mk_png_checksum(drawing, name) = (path = joinpath(MK_DRAW_DIR, name); drawing(path); crc32c(read(path)))
+mk_checksum(drawing, name) = (path = joinpath(MK_DRAW_DIR, name); drawing(path); crc32c(read(path)))
 # (what CairoMakie writes for the scene, with the same settings as the drawing)
 function mk_cairomakie_png(drawing, name)
     path = joinpath(MK_DRAW_DIR, name)
@@ -96,6 +96,18 @@ function mk_cairomakie_png(drawing, name)
     return read(path)
 end
 
+# (what CairoMakie writes for the scene as an SVG: the counters that Cairo keeps of the images in a file, which are those of the
+# process, and the checksum that the ids have as a suffix, which is of the text with them, are not compared)
+mk_forget_screens!(scene) = (empty!(scene.current_screens); foreach(mk_forget_screens!, scene.children))
+function mk_cairomakie_svg(drawing)
+    io = IOBuffer()
+    screen = CairoMakie.Screen(drawing.scene, drawing.config, io, CairoMakie.SVG)
+    Makie.backend_show(screen, io, MIME("image/svg+xml"), drawing.scene)
+    mk_forget_screens!(drawing.scene) # (`backend_show` keeps the screen in the scene and its children, which programs would then have as a constant)
+    return String(take!(io))
+end
+mk_svg_normal(svg) = replace(svg, r"source-\d+" => "source", r"-[0-9a-f]{8}(?=[\"\)])" => "")
+
 @testset "CairoMakie" begin
     @testset "the drawing is CairoMakie's" begin
         for (drawing, name) in ((MK_LINES_DRAWING, "lines"), (MK_SCATTER_DRAWING, "scatter"), (MK_IMAGES_DRAWING, "images"), (MK_MESHES_DRAWING, "meshes"), (MK_FIG_DRAWING, "figure"), (MK_PLOTS_DRAWING, "plots"))
@@ -103,11 +115,18 @@ end
             @test read(joinpath(MK_DRAW_DIR, name * "_typed.png")) == mk_cairomakie_png(drawing, name * "_cairomakie.png")
         end
     end
+    @testset "the drawing as an SVG is CairoMakie's" begin
+        for (drawing, name) in ((MK_LINES_DRAWING, "lines"), (MK_SCATTER_DRAWING, "scatter"), (MK_IMAGES_DRAWING, "images"), (MK_MESHES_DRAWING, "meshes"), (MK_FIG_DRAWING, "figure"), (MK_PLOTS_DRAWING, "plots"))
+            path = joinpath(MK_DRAW_DIR, name * "_typed.svg")
+            drawing(path)
+            @test mk_svg_normal(read(path, String)) == mk_svg_normal(mk_cairomakie_svg(drawing))
+        end
+    end
     check_cases([
-        "lines in a scene"  => () -> (println(mk_png_checksum(MK_LINES_DRAWING, "lines.png")); 0),
-        "lines and scatter" => () -> (println(mk_png_checksum(MK_SCATTER_DRAWING, "scatter.png")); 0),
-        "heatmaps and an image" => () -> (println(mk_png_checksum(MK_IMAGES_DRAWING, "images.png")); 0),
-        "meshes" => () -> (println(mk_png_checksum(MK_MESHES_DRAWING, "meshes.png")); 0),
+        "lines in a scene"  => () -> (println(mk_checksum(MK_LINES_DRAWING, "lines.png")); 0),
+        "lines and scatter" => () -> (println(mk_checksum(MK_SCATTER_DRAWING, "scatter.png")); 0),
+        "heatmaps and an image" => () -> (println(mk_checksum(MK_IMAGES_DRAWING, "images.png")); 0),
+        "meshes" => () -> (println(mk_checksum(MK_MESHES_DRAWING, "meshes.png")); 0),
     ])
     @testset "the glyph atlas is not in the program" begin
         exe = compile_main(() -> (MK_LINES_DRAWING(joinpath(tempdir(), "atlas_size.png")); 0))
@@ -118,6 +137,7 @@ end
         mesh!(scene3d, Point3f[(0, 0, 0), (1, 0, 0), (0, 1, 1)], [1 2 3]; color = :orange)
         @test_throws "3D camera" StaticRuntime.typed_drawing(scene3d)
     end
-    check_cases(["a figure with an axis" => () -> (println(mk_png_checksum(MK_FIG_DRAWING, "figure.png")); 0)]) # (a program of its own: it is large)
-    check_cases(["a figure with plots of lines, bars, polygons and text" => () -> (println(mk_png_checksum(MK_PLOTS_DRAWING, "plots.png")); 0)])
+    check_cases(["a figure with an axis" => () -> (println(mk_checksum(MK_FIG_DRAWING, "figure.png")); 0)]) # (a program of its own: it is large)
+    check_cases(["a figure with plots of lines, bars, polygons and text" => () -> (println(mk_checksum(MK_PLOTS_DRAWING, "plots.png")); 0)])
+    check_cases(["the same figure as an SVG" => () -> (println(mk_checksum(MK_PLOTS_DRAWING, "plots.svg")); 0)])
 end

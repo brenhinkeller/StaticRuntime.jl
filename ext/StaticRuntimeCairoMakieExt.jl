@@ -1,5 +1,5 @@
 # CairoMakie in a program: a figure (made before the program is compiled, see the extension for Makie) drawn with Cairo,
-# to an image that the program writes (`Cairo.write_to_png(screen.surface, path)`).
+# to a file that the program writes: an image (`Cairo.write_to_png(screen.surface, path)`), or vectors (an SVG).
 
 module StaticRuntimeCairoMakieExt
 
@@ -13,14 +13,17 @@ const CP = Makie.ComputePipeline
 # surface when the screen is made (`get_render_type(surface)`, a value of the library): a type that is made when the
 # program runs. A surface of an image is always one of `IMAGE`: the screen of one is made here with its type known (the
 # same as the package's, otherwise).
-@override function CairoMakie.Screen(scene::Scene, config::CairoMakie.ScreenConfig, surface::Cairo.CairoSurfaceImage)
-    dsf = CairoMakie.device_scaling_factor(CairoMakie.IMAGE, config)
+@override CairoMakie.Screen(scene::Scene, config::CairoMakie.ScreenConfig, surface::Cairo.CairoSurfaceImage) =
+    known_screen(scene, config, surface, Val(CairoMakie.IMAGE))
+
+function known_screen(scene::Scene, config::CairoMakie.ScreenConfig, surface::Cairo.CairoSurface, ::Val{RT}) where {RT}
+    dsf = CairoMakie.device_scaling_factor(RT, config)
     CairoMakie.surface_set_device_scale(surface, dsf)
     ctx = Cairo.CairoContext(surface)
     aa = CairoMakie.to_cairo_antialias(config.antialias)
     Cairo.set_antialias(ctx, aa)
     CairoMakie.set_miter_limit(ctx, 2.0)
-    return CairoMakie.Screen{CairoMakie.IMAGE}(scene, surface, ctx, dsf, aa, config.visible, config)
+    return CairoMakie.Screen{RT}(scene, surface, ctx, dsf, aa, config.visible, config)
 end
 
 # The matrix that the package projects many points with (a `poly` of points, `pie`) is read from the compute graph of the
@@ -61,15 +64,19 @@ struct TypedDrawing{S<:Tuple}
     steps::S
 end
 
-# (an image or a heatmap is drawn to an image of pixels, so the vector-backend case of `draw_image`, `not_svg`, is always true)
-draw_image_png(ctx, attributes::NamedTuple) = CairoMakie.draw_image(ctx, true, attributes)
+# (an image or a heatmap: the package draws it differently to an SVG, where `not_svg` of `draw_image` is false, which it
+# reads from the type of the screen: that is given here, and a function of Cairo calls is given the context)
+draw_raster(ctx, attributes::NamedTuple) = error("a raster is drawn with the screen that it is drawn to")
+
+draw_with(screen::CairoMakie.Screen, f, ctx, attributes) = f(ctx, attributes)
+draw_with(::CairoMakie.Screen{RT}, ::typeof(draw_raster), ctx, attributes) where {RT} = CairoMakie.draw_image(ctx, RT !== CairoMakie.SVG, attributes)
 
 # The function of Cairo calls that the package draws a plot of a type with, from the node `cairo_attributes` (see
 # `draw_atomic` of each type): those of the types that are supported.
 draw_function(::Union{Makie.Lines, Makie.LineSegments}) = CairoMakie.draw_lineplot
 draw_function(::Makie.Scatter) = CairoMakie.draw_atomic_scatter
 draw_function(::Makie.Text) = CairoMakie.draw_text
-draw_function(::Union{Makie.Heatmap, Makie.Image}) = draw_image_png
+draw_function(::Union{Makie.Heatmap, Makie.Image}) = draw_raster
 draw_function(p::Plot) = error("a `", Makie.plotkey(p), "` can not be drawn in a program yet")
 
 all_visible(::Tuple{}) = true
@@ -184,7 +191,7 @@ end
 function draw_plot_step(screen::CairoMakie.Screen, s::PlotStep)
     ctx = screen.context
     Cairo.save(ctx)
-    s.draw(ctx, s.attributes[])
+    draw_with(screen, s.draw, ctx, s.attributes[])
     Cairo.restore(ctx)
     draw_children(screen, s.children)
     return nothing
@@ -228,13 +235,43 @@ function (d::TypedDrawing)(screen::CairoMakie.Screen)
     return screen
 end
 
-# (an image the size of the scene, drawn and written to `path` as a PNG)
+# (written to `path`: an SVG where the name ends in `.svg`, as `save` of Makie says it, and a PNG otherwise)
 function (d::TypedDrawing)(path::AbstractString)
+    endswith(lowercase(path), ".svg") ? write_svg(d, path) : write_png(d, path)
+    return path
+end
+
+# (an image the size of the scene, as a PNG)
+function write_png(d::TypedDrawing, path::AbstractString)
     w, h = CairoMakie.scaled_scene_resolution(CairoMakie.IMAGE, d.config, d.scene)
     surface = Cairo.CairoImageSurface(fill(CairoMakie.ARGB32(0, 0, 0, 0), w, h))
     d(CairoMakie.Screen(d.scene, d.config, surface))
     Cairo.write_to_png(surface, String(path))
-    return path
+    return nothing
+end
+
+# (the scene as vectors: Cairo writes the file, and the ids in it are then made as the package makes them for one that it
+# saves, see `svg_ids`)
+function write_svg(d::TypedDrawing, path::AbstractString)
+    w, h = CairoMakie.scaled_scene_resolution(CairoMakie.SVG, d.config, d.scene)
+    surface = Cairo.CairoSVGSurface(String(path), w, h)
+    d(known_screen(d.scene, d.config, surface, Val(CairoMakie.SVG)))
+    Cairo.flush(surface)
+    Cairo.finish(surface)
+    write(path, svg_ids(read(path, String)))
+    return nothing
+end
+
+# What `backend_show` of the package does to the text of an SVG (it is in that function, and not one of its own): the
+# numbers of the surfaces are counted from 1, so that a figure that is drawn again is the same text, and the ids get the
+# checksum of the text as a suffix, so that those of two SVGs in a page are not the same
+function svg_ids(svg::String)
+    surfaceids = sort(unique(collect(m.match for m in eachmatch(r"surface\d+", svg))))
+    for (i, id) in enumerate(surfaceids)
+        svg = replace(svg, id => "surface$i")
+    end
+    salt = repr(CairoMakie.CRC32c.crc32c(svg))[(end - 7):end]
+    return replace(svg, r"((?:(?:id|xlink:href)=\"(?!data:)[^\"]+)|url\(#[^)]+)" => SubstitutionString("\\1-$salt"))
 end
 
 # The graphs of a scene: its own, those of its plots and the plots that they are made of, and those of its children.

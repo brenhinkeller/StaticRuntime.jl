@@ -527,6 +527,7 @@ main(argv) = (DRAWING("plot.png"); 0)            # (or `DRAWING(screen)`, on a `
 The scene is drawn once when the drawing is made (which adds to the graphs of the plots what drawing them needs), and a figure is made ready as saving it does (the limits of its axes).
 Each plot is then a step with its own types, in the order that CairoMakie draws them. 
 The image is what CairoMakie draws (the PNG is RGB, where `save` writes RGBA). 
+A file whose name ends in `.svg` is written as vectors (the text, the lines and the polygons stay sharp at any size, and can be styled in a page), with the same ids as `save` of CairoMakie gives them; any other name is a PNG. The SVG is what CairoMakie saves, except that Cairo numbers the images in a file from a counter of the process (`source-32`), which is not the same in two runs of either. 
 The fonts of the text are in the program (FreeType reads them from the bytes that the figure has); 
 `inputs` are the `typed_input`s that the program changes before drawing; what else changes is not drawn (it stops the program, as for `typed_node`), and plots that are added afterwards are not. Lines, line segments,
 scatter, text, polygons, images and heatmaps (on a regular grid or not, interpolated or not) and meshes of a 2D scene (one color, a color for each vertex, or numbers for each vertex and a colormap) are supported; meshes in a scene that has a 3D camera, with their lighting, are not yet.
