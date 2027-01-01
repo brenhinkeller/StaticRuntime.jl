@@ -58,7 +58,9 @@ function fuse_sincos!(ir::CC.IRCode)
             i = findfirst(a -> runs_with(order, first(a), call), anchors)
             i === nothing ? push!(anchors, [call]) : push!(anchors[i], call)
         end
-        both_function = SINCOS_PAIRS[k][3] # (that of Base)
+        # (that of Base, or the one that the program has in its place: `sincos` is of the polynomials that `vector_math` makes, where the target is faster with them)
+        base_function = SINCOS_PAIRS[k][3]
+        both_function = something(target_replacement(base_function, Any[T]), base_function)
         for members in anchors
             any(c -> c[3] == 1, members) && any(c -> c[3] == 2, members) || continue
             mi = Base.method_instance(both_function, Tuple{T})
