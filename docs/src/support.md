@@ -673,3 +673,6 @@ as well as a broader range of packages from the ecosystem, including:
 
 * **Parsers.jl** (version 3): 40 of 40 cases of the survey: 
   `parse` and `tryparse` of integers of every width (with `base` and `groupmark`), `Float16`, `Float32` and `Float64` (with `decimal`, hexadecimal floats, `Inf` and `NaN`), `Bool` (with other spellings), `Date`, `DateTime` and `Time` (with a format), `UUID`, `BigInt` and `BigFloat`, from strings and from spans of bytes; and `parsenext` and the kernels (`parseint`, `parsefloat`) that a reader of files is made of, in a loop over the fields of a line. The results of the floats are the same to the last bit as Julia's.
+
+* **JSON.jl** (version 1): 19 of 23 cases of the survey, and the other four are known gaps:
+  What does not compile currently includes operations on a value that was parsed to `Any` at runtime (e.g., `sum` of a parsed array, a loop over it), because a call on an `Any` is made over so many types that only the registered types are used (see `split_limit`), and any use of `JSON.lazy`. Parsing into a type that is given avoids the first problem.
