@@ -1,0 +1,16 @@
+{
+  "name": "life",
+  "version": "0.0.0",
+  "description": "A library of Julia for WebAssembly, made by StaticRuntime.jl",
+  "type": "module",
+  "private": true,
+  "main": "./life.browser.mjs",
+  "types": "./life.browser.d.mts",
+  "exports": {
+    ".": { "types": "./life.browser.d.mts", "default": "./life.browser.mjs" },
+    "./worker": { "types": "./life.worker.d.mts", "default": "./life.worker.mjs" },
+    "./node": { "types": "./life.d.mts", "default": "./life.mjs" },
+    "./life.wasm": "./life.wasm"
+  },
+  "files": ["life.wasm", "life.mjs", "life.browser.mjs", "life.worker.mjs", "*.d.mts"]
+}

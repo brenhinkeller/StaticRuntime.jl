@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="UTF-8"/><meta name="viewport" content="width=device-width, initial-scale=1.0"/><meta name="referrer" content="no-referrer"/><title>A page in plain JavaScript · StaticRuntime.jl</title><meta name="title" content="A page in plain JavaScript · StaticRuntime.jl"/><meta property="og:title" content="A page in plain JavaScript · StaticRuntime.jl"/><meta property="twitter:title" content="A page in plain JavaScript · StaticRuntime.jl"/><meta name="description" content="Documentation for StaticRuntime.jl."/><meta property="og:description" content="Documentation for StaticRuntime.jl."/><meta property="twitter:description" content="Documentation for StaticRuntime.jl."/><meta property="og:url" content="https://brenhinkeller.github.io/StaticRuntime.jl/examples/web/"/><meta property="twitter:url" content="https://brenhinkeller.github.io/StaticRuntime.jl/examples/web/"/><link rel="canonical" href="https://brenhinkeller.github.io/StaticRuntime.jl/examples/web/"/><script data-outdated-warner src="../../assets/warner.js"></script><link href="https://cdnjs.cloudflare.com/ajax/libs/lato-font/3.0.0/css/lato-font.min.css" rel="stylesheet" type="text/css"/><link href="https://cdnjs.cloudflare.com/ajax/libs/juliamono/0.63.2/juliamono.min.css" rel="stylesheet" type="text/css"/><link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.2/css/fontawesome.min.css" rel="stylesheet" type="text/css"/><link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.2/css/solid.min.css" rel="stylesheet" type="text/css"/><link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.2/css/brands.min.css" rel="stylesheet" type="text/css"/><link href="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.8/katex.min.css" rel="stylesheet" type="text/css"/><script>documenterBaseURL="../.."</script><script src="https://cdnjs.cloudflare.com/ajax/libs/require.js/2.3.6/require.min.js" data-main="../../assets/documenter.js"></script><script src="../../search_index.js"></script><script src="../../siteinfo.js"></script><script src="../../../versions.js"></script><link class="docs-theme-link" rel="stylesheet" type="text/css" href="../../assets/themes/catppuccin-mocha.css" data-theme-name="catppuccin-mocha"/><link class="docs-theme-link" rel="stylesheet" type="text/css" href="../../assets/themes/catppuccin-macchiato.css" data-theme-name="catppuccin-macchiato"/><link class="docs-theme-link" rel="stylesheet" type="text/css" href="../../assets/themes/catppuccin-frappe.css" data-theme-name="catppuccin-frappe"/><link class="docs-theme-link" rel="stylesheet" type="text/css" href="../../assets/themes/catppuccin-latte.css" data-theme-name="catppuccin-latte"/><link class="docs-theme-link" rel="stylesheet" type="text/css" href="../../assets/themes/documenter-dark.css" data-theme-name="documenter-dark" data-theme-primary-dark/><link class="docs-theme-link" rel="stylesheet" type="text/css" href="../../assets/themes/documenter-light.css" data-theme-name="documenter-light" data-theme-primary/><script src="../../assets/themeswap.js"></script></head><body><div id="documenter"><nav class="docs-sidebar"><div class="docs-package-name"><span class="docs-autofit"><a href="../../">StaticRuntime.jl</a></span></div><button class="docs-search-query input is-rounded is-small is-clickable my-2 mx-auto py-1 px-2" id="documenter-search-query">Search docs (Ctrl + /)</button><ul class="docs-menu"><li><a class="tocitem" href="../../">Home</a></li><li><a class="tocitem" href="../../usage/">Basic Usage</a></li><li><a class="tocitem" href="../../scripts/">Compiling scripts</a></li><li><a class="tocitem" href="../../cross/">Cross-compiling</a></li><li><span class="tocitem">Worked examples</span><ul><li><a class="tocitem" href="../">Overview</a></li><li><a class="tocitem" href="../bonito/">A page with compiled Julia</a></li><li class="is-active"><a class="tocitem" href>A page in plain JavaScript</a><ul class="internal"><li><a class="tocitem" href="#The-rules"><span>The rules</span></a></li><li><a class="tocitem" href="#The-page"><span>The page</span></a></li></ul></li><li><a class="tocitem" href="../sciml/">SciML in a page</a></li><li><a class="tocitem" href="../sciml_native/">SciML on four threads</a></li><li><a class="tocitem" href="../threads/">Threads</a></li><li><a class="tocitem" href="../mpi/">MPI</a></li></ul></li><li><a class="tocitem" href="../../runtime/">The Runtime</a></li><li><a class="tocitem" href="../../performance/">Binary size and performance</a></li><li><a class="tocitem" href="../../compiling/">Compiling: overrides, passes, and inference</a></li><li><a class="tocitem" href="../../support/">Supported libraries and packages</a></li><li><a class="tocitem" href="../../limits/">Known Limitations</a></li><li><a class="tocitem" href="../../reference/">API Reference</a></li></ul><div class="docs-version-selector field has-addons"><div class="control"><span class="docs-label button is-static is-size-7">Version</span></div><div class="docs-selector control is-expanded"><div class="select is-fullwidth is-size-7"><select id="documenter-version-selector"></select></div></div></div></nav><div class="docs-main"><header class="docs-navbar"><a class="docs-sidebar-button docs-navbar-link fa-solid fa-bars is-hidden-desktop" id="documenter-sidebar-button" href="#"></a><nav class="breadcrumb"><ul class="is-hidden-mobile"><li><a class="is-disabled">Worked examples</a></li><li class="is-active"><a href>A page in plain JavaScript</a></li></ul><ul class="is-hidden-tablet"><li class="is-active"><a href>A page in plain JavaScript</a></li></ul></nav><div class="docs-right"><a class="docs-navbar-link" href="https://github.com/brenhinkeller/StaticRuntime.jl/blob/main/examples/web/life.jl" title="View source on GitHub"><span class="docs-icon fa-solid"></span></a><a class="docs-settings-button docs-navbar-link fa-solid fa-gear" id="documenter-settings-button" href="#" title="Settings"></a><a class="docs-article-toggle-button fa-solid fa-chevron-up" id="documenter-article-toggle-button" href="javascript:;" title="Collapse all docstrings"></a></div></header><article class="content" id="documenter-page"><h1 id="A-page-in-plain-JavaScript:-the-Game-of-Life"><a class="docs-heading-anchor" href="#A-page-in-plain-JavaScript:-the-Game-of-Life">A page in plain JavaScript: the Game of Life</a><a id="A-page-in-plain-JavaScript:-the-Game-of-Life-1"></a><a class="docs-heading-anchor-permalink" href="#A-page-in-plain-JavaScript:-the-Game-of-Life" title="Permalink"></a></h1><p>The other pages of these examples are made with <a href="https://github.com/SimonDanisch/Bonito.jl">Bonito</a>. A page does not need a framework to use a
+compiled library: what StaticRuntime writes for it is ES modules, which any page (or bundler, or Node) can import. This example is a page of plain
+HTML and JavaScript that draws the Game of Life, and a TypeScript script that uses the same library with types.</p><p>This file is the Julia part: the rules of the game, as a script that <code>WasmLibrary</code> reads. The page is made by <code>build.jl</code>, below.</p><h2 id="The-rules"><a class="docs-heading-anchor" href="#The-rules">The rules</a><a id="The-rules-1"></a><a class="docs-heading-anchor-permalink" href="#The-rules" title="Permalink"></a></h2><p>The world is a grid of <code>width</code> by <code>height</code> cells, one byte each (1 is alive), in one array with the rows one after another. A cell is alive in the next
+generation if it has three live neighbours, or if it is alive and has two. The world wraps around: the left edge is next to the right one, and the top to the bottom.</p><p>The function takes two pointers, <code>next</code> to write the new generation to and <code>cells</code> to read the old one from. In the page they are two <code>Uint8Array</code>s, and the library
+gets copies of them. The copy of what is written comes back, and is written into the array that the page gave (for this, see the page below).</p><pre><code class="language-julia hljs">function step!(next::Ptr{UInt8}, cells::Ptr{UInt8}, width::Int, height::Int)
+    for y in 0:height-1, x in 0:width-1
+        neighbours = 0
+        for dy in -1:1, dx in -1:1
+            (dx == 0 &amp;&amp; dy == 0) &amp;&amp; continue
+            neighbours += unsafe_load(cells, mod(y + dy, height) * width + mod(x + dx, width) + 1)
+        end
+        alive = unsafe_load(cells, y * width + x + 1) == 0x01
+        unsafe_store!(next, (neighbours == 3 || (alive &amp;&amp; neighbours == 2)) ? 0x01 : 0x00, y * width + x + 1)
+    end
+    return nothing
+end</code></pre><p>A function can give a number back, too. <code>population</code> counts the live cells, and the page shows it.</p><pre><code class="language-julia hljs">function population(cells::Ptr{UInt8}, n::Int)
+    total = 0
+    for i in 1:n
+        total += unsafe_load(cells, i)
+    end
+    return Int(total)
+end</code></pre><p>The functions of the library, and the types of their arguments, in the order of the call. (<code>step!</code> is called <code>step_</code> in JavaScript, where <code>!</code> is not allowed in a name.)</p><pre><code class="language-julia hljs">const SIGNATURES = [(step!, (Ptr{UInt8}, Ptr{UInt8}, Int, Int)), (population, (Ptr{UInt8}, Int))]</code></pre><h2 id="The-page"><a class="docs-heading-anchor" href="#The-page">The page</a><a id="The-page-1"></a><a class="docs-heading-anchor-permalink" href="#The-page" title="Permalink"></a></h2><p><code>build.jl</code> compiles the library, writes a page of plain HTML and JavaScript, and puts both in a folder, <code>site/</code>, that is served as it is.</p><pre><code class="language-sh hljs">julia --project=. -e &#39;using Pkg; Pkg.instantiate()&#39;    # once: the StaticRuntime of this repository (nothing else is needed)
+julia --project=. build.jl
+cd site &amp;&amp; python3 -m http.server                      # then open http://localhost:8000</code></pre><p>It needs a browser with <code>memory64</code>, which is Firefox 134 or Chrome 133 or later (not Safari yet).</p><p><strong><a href="../../live/web/index.html">Open the page</a></strong>, as this documentation builds it (the rules of the game run in your browser).</p><h3 id="Compiling-the-library"><a class="docs-heading-anchor" href="#Compiling-the-library">Compiling the library</a><a id="Compiling-the-library-1"></a><a class="docs-heading-anchor-permalink" href="#Compiling-the-library" title="Permalink"></a></h3><p><code>WasmLibrary(joinpath(@__DIR__, &quot;life.jl&quot;))</code> reads the script and compiles the functions of its <code>SIGNATURES</code> to WebAssembly, as in the <a href="../bonito/">Bonito example</a>.
+It makes <code>life.wasm</code> and the modules that load it: <code>life.browser.mjs</code> (for the main thread of a page), <code>life.worker.mjs</code> (a client that runs the library in a Web Worker),
+and <code>life.mjs</code> (for Node.js). It also writes <code>life.d.mts</code>, <code>life.browser.d.mts</code> and <code>life.worker.d.mts</code>, the TypeScript types of the functions, with the names that their
+arguments have in Julia.</p><p>The page needs three of them, which are copied into <code>site/</code> (the client looks for the other two next to itself, by their names), and the module for Node is copied for the TypeScript below.</p><pre><code class="language-julia hljs">using StaticRuntime
+
+library = WasmLibrary(joinpath(@__DIR__, &quot;life.jl&quot;))
+
+const SITE = joinpath(@__DIR__, &quot;site&quot;)
+rm(SITE; recursive = true, force = true)
+mkpath(SITE)
+for file in readdir(library.directory)
+    endswith(file, &quot;.o&quot;) || cp(joinpath(library.directory, file), joinpath(SITE, file))
+end</code></pre><h3 id="The-HTML"><a class="docs-heading-anchor" href="#The-HTML">The HTML</a><a id="The-HTML-1"></a><a class="docs-heading-anchor-permalink" href="#The-HTML" title="Permalink"></a></h3><p>A canvas to draw on, four buttons and a line of text. Nothing in it is about Julia: the script is a module (<code>type=&quot;module&quot;</code>), which is what lets it <code>import</code> the client.</p><pre><code class="language-julia hljs">const INDEX_HTML = &quot;&quot;&quot;
+&lt;!DOCTYPE html&gt;
+&lt;html lang=&quot;en&quot;&gt;
+&lt;head&gt;
+  &lt;meta charset=&quot;utf-8&quot;&gt;
+  &lt;title&gt;The Game of Life, in Julia compiled to WebAssembly&lt;/title&gt;
+  &lt;style&gt;
+    body { font-family: sans-serif; padding: 1em; }
+    canvas { border: 1px solid #888; display: block; margin: 0.5em 0; cursor: pointer; image-rendering: pixelated; }
+  &lt;/style&gt;
+&lt;/head&gt;
+&lt;body&gt;
+  &lt;h3&gt;The Game of Life&lt;/h3&gt;
+  &lt;div&gt;
+    &lt;button id=&quot;run&quot;&gt;Run&lt;/button&gt; &lt;button id=&quot;step&quot;&gt;Step&lt;/button&gt; &lt;button id=&quot;random&quot;&gt;Random&lt;/button&gt; &lt;button id=&quot;clear&quot;&gt;Clear&lt;/button&gt;
+  &lt;/div&gt;
+  &lt;canvas id=&quot;world&quot;&gt;&lt;/canvas&gt;
+  &lt;div id=&quot;status&quot;&gt;loading the library...&lt;/div&gt;
+  &lt;script type=&quot;module&quot; src=&quot;main.js&quot;&gt;&lt;/script&gt;
+&lt;/body&gt;
+&lt;/html&gt;
+&quot;&quot;&quot;
+write(joinpath(SITE, &quot;index.html&quot;), INDEX_HTML)</code></pre><h3 id="The-JavaScript"><a class="docs-heading-anchor" href="#The-JavaScript">The JavaScript</a><a id="The-JavaScript-1"></a><a class="docs-heading-anchor-permalink" href="#The-JavaScript" title="Permalink"></a></h3><p>This is the page, in seven steps, in the order that they are in the file:</p><ol><li><code>import { Julia } from &#39;./life.worker.mjs&#39;</code> is the client of the library. <code>new Julia({}, { keep: true })</code> starts the worker, and <code>keep</code> makes it
+use one library for all the calls (the default is a new one for each call, which costs more and forgets what a call leaves behind).</li><li><code>cells</code> is a <code>Uint8Array</code> of the world, as the function <code>step!</code> reads it. <code>draw</code> paints it on the canvas.</li><li><code>step</code> makes an array for the next generation, and calls <code>await julia.step_(next, cells, width, height)</code>. The call runs in the worker, so the page does not freeze,
+and <strong>when the promise is resolved <code>next</code> has been written</strong>: the library works on copies of the arrays, and the client writes what it did back into them.</li><li>The second call, <code>julia.population(cells, cells.length)</code>, gives a number back. What a call gives is <code>{ value, seconds }</code>, and <code>seconds</code> is the time in the worker.</li><li><code>run</code> is a loop: a step, then <code>requestAnimationFrame</code> so that the page is drawn, and again until the button says to stop.</li><li>Clicking the canvas flips the cell under the pointer (so a world that is cleared can be drawn on), and <code>Random</code> fills it with about a third of live cells.</li><li>An error in a call (the library is not built, or the browser has no <code>memory64</code>) is shown in the line of text, where the calls would have shown their results.</li></ol><pre><code class="language-julia hljs">const MAIN_JS = raw&quot;&quot;&quot;
+import { Julia } from &#39;./life.worker.mjs&#39;;
+
+const width = 96, height = 64, scale = 8;
+const canvas = document.getElementById(&#39;world&#39;);
+canvas.width = width * scale;
+canvas.height = height * scale;
+const context = canvas.getContext(&#39;2d&#39;);
+const status = document.getElementById(&#39;status&#39;);
+const julia = new Julia({}, { keep: true });
+
+let cells = new Uint8Array(width * height);
+let generation = 0, running = false, seconds = 0;
+
+const draw = () =&gt; {
+  context.fillStyle = &#39;#fff&#39;;
+  context.fillRect(0, 0, canvas.width, canvas.height);
+  context.fillStyle = &#39;#222&#39;;
+  for (let y = 0; y &lt; height; y++)
+    for (let x = 0; x &lt; width; x++)
+      if (cells[y * width + x]) context.fillRect(x * scale, y * scale, scale - 1, scale - 1);
+};
+
+const step = async () =&gt; {
+  const next = new Uint8Array(cells.length);
+  const stepped = await julia.step_(next, cells, width, height);
+  cells = next;
+  generation++;
+  const { value: alive } = await julia.population(cells, cells.length);
+  seconds = stepped.seconds;
+  draw();
+  status.textContent = `generation ${generation}, ${alive} alive; a step ran in WebAssembly, in a worker, in ${(1000 * seconds).toFixed(2)} ms`;
+};
+
+const loop = async () =&gt; {
+  while (running) {
+    await step();
+    await new Promise(requestAnimationFrame);
+  }
+};
+
+const show = (action) =&gt; async () =&gt; {
+  try {
+    await action();
+  } catch (e) {
+    running = false;
+    status.textContent = &#39;ERROR: &#39; + e.message;
+  }
+};
+
+document.getElementById(&#39;run&#39;).onclick = show(async (event) =&gt; {
+  running = !running;
+  document.getElementById(&#39;run&#39;).textContent = running ? &#39;Pause&#39; : &#39;Run&#39;;
+  if (running) await loop();
+});
+document.getElementById(&#39;step&#39;).onclick = show(step);
+document.getElementById(&#39;random&#39;).onclick = () =&gt; {
+  cells = cells.map(() =&gt; (Math.random() &lt; 0.3 ? 1 : 0));
+  generation = 0;
+  draw();
+  status.textContent = &#39;a random world&#39;;
+};
+document.getElementById(&#39;clear&#39;).onclick = () =&gt; {
+  cells.fill(0);
+  generation = 0;
+  draw();
+  status.textContent = &#39;click the world to draw on it&#39;;
+};
+canvas.onclick = (event) =&gt; {
+  const box = canvas.getBoundingClientRect();
+  const x = Math.floor((event.clientX - box.left) / box.width * width);
+  const y = Math.floor((event.clientY - box.top) / box.height * height);
+  cells[y * width + x] ^= 1;
+  draw();
+};
+
+document.getElementById(&#39;random&#39;).onclick();
+&quot;&quot;&quot;
+write(joinpath(SITE, &quot;main.js&quot;), MAIN_JS)
+println(&quot;wrote &quot;, SITE)</code></pre><h3 id="TypeScript"><a class="docs-heading-anchor" href="#TypeScript">TypeScript</a><a id="TypeScript-1"></a><a class="docs-heading-anchor-permalink" href="#TypeScript" title="Permalink"></a></h3><p>The same library can be used from TypeScript, with types. The declaration files that were written with it (<code>life.d.mts</code>, and one for each of the other modules) are next
+to the modules, so TypeScript finds them when a file imports one, and an editor shows the types of the functions and the names that their arguments have in Julia:
+<code>step_(next: Uint8Array | string | bigint | null, cells: Uint8Array | string | bigint | null, width: number | bigint, height: number | bigint): void</code>. (A pointer to bytes is an array
+of the page, or a string, or an address in the memory of the library; a 64-bit integer is a <code>number</code> or a <code>bigint</code>.)</p><p><code>check.ts</code>, in this folder, is a script that loads the library for Node.js and runs a glider for four generations:</p><pre><code class="language-ts hljs">import { load } from &#39;./site/life.mjs&#39;;
+const life = await load();
+// ... `life.step_(next, cells, width, height)`, `Number(life.population(cells, cells.length))`</code></pre><p>With Node.js 24 or later, <code>node check.ts</code> runs it as it is (Node removes the types), and <code>tsc</code> checks them.</p></article><nav class="docs-footer"><a class="docs-footer-prevpage" href="../bonito/">« A page with compiled Julia</a><a class="docs-footer-nextpage" href="../sciml/">SciML in a page »</a><div class="flexbox-break"></div><p class="footer-message">Powered by <a href="https://github.com/JuliaDocs/Documenter.jl">Documenter.jl</a> and the <a href="https://julialang.org/">Julia Programming Language</a>.</p></nav></div><div class="modal" id="documenter-settings"><div class="modal-background"></div><div class="modal-card"><header class="modal-card-head"><p class="modal-card-title">Settings</p><button class="delete"></button></header><section class="modal-card-body"><p><label class="label">Theme</label><div class="select"><select id="documenter-themepicker"><option value="auto">Automatic (OS)</option><option value="documenter-light">documenter-light</option><option value="documenter-dark">documenter-dark</option><option value="catppuccin-latte">catppuccin-latte</option><option value="catppuccin-frappe">catppuccin-frappe</option><option value="catppuccin-macchiato">catppuccin-macchiato</option><option value="catppuccin-mocha">catppuccin-mocha</option></select></div></p><hr/><p>This document was generated with <a href="https://github.com/JuliaDocs/Documenter.jl">Documenter.jl</a> version 1.20.0 on <span class="colophon-date" title="Saturday 2 January 2027 07:29">Saturday 2 January 2027</span>. Using Julia version 1.14.0-rc2.</p></section><footer class="modal-card-foot"></footer></div></div></div></body></html>

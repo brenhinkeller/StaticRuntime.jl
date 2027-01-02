@@ -1,0 +1,20 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>The Game of Life, in Julia compiled to WebAssembly</title>
+  <style>
+    body { font-family: sans-serif; padding: 1em; }
+    canvas { border: 1px solid #888; display: block; margin: 0.5em 0; cursor: pointer; image-rendering: pixelated; }
+  </style>
+</head>
+<body>
+  <h3>The Game of Life</h3>
+  <div>
+    <button id="run">Run</button> <button id="step">Step</button> <button id="random">Random</button> <button id="clear">Clear</button>
+  </div>
+  <canvas id="world"></canvas>
+  <div id="status">loading the library...</div>
+  <script type="module" src="main.js"></script>
+</body>
+</html>
