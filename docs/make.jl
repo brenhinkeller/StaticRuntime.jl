@@ -19,13 +19,24 @@ function example_page(name::AbstractString, directory::AbstractString, sources::
     return "examples/$name.md"
 end
 
+# (in the order that they are read: programs and libraries for the host, then pages for a browser, starting with one in plain JavaScript, then programs that use several threads or processes)
 example_pages = [
     "Overview" => "examples.md",
-    "A page with compiled Julia" => example_page("bonito", "bonito", "wave.jl", "build.jl"),
-    "SciML in a page" => example_page("sciml", "sciml", "lorenz.jl", "build.jl"),
-    "SciML on four threads" => example_page("sciml_native", "sciml", "native.jl"),
-    "Threads" => example_page("threads", "threads", "mandelbrot.jl", "build.jl"),
-    "MPI" => example_page("mpi", "mpi", "heat.jl", "build.jl"),
+    "Programs and libraries" => [
+        "A first executable" => example_page("executable", "executable", "words.jl", "build.jl"),
+        "A shared library" => example_page("library", "library", "stats.jl", "build.jl"),
+    ],
+    "In a browser" => [
+        "Plain JavaScript and TypeScript" => example_page("web", "web", "life.jl", "build.jl"),
+        "Bonito" => example_page("bonito", "bonito", "wave.jl", "build.jl"),
+        "SciML in a page" => example_page("sciml", "sciml", "lorenz.jl", "build.jl"),
+    ],
+    "Threads and processes" => [
+        "Threads" => example_page("threads", "threads", "mandelbrot.jl", "build.jl"),
+        "Threads in a page" => example_page("web_threads", "web_threads", "mandelbrot.jl", "build.jl"),
+        "SciML on four threads" => example_page("sciml_native", "sciml", "native.jl"),
+        "MPI" => example_page("mpi", "mpi", "heat.jl", "build.jl"),
+    ],
 ]
 
 # The pages that the examples make (the examples for WebAssembly), built with the manual and served with it, at `live/`, when the manual is made in CI (or with `DOCS_EXAMPLES=true`):
@@ -48,7 +59,7 @@ makedocs(;
     repo="https://github.com/brenhinkeller/StaticRuntime.jl/blob/{commit}{path}#{line}",
     sitename="StaticRuntime.jl",
     format=Documenter.HTML(;
-        prettyurls=get(ENV, "CI", "false") == "true",
+        prettyurls=true, # (always: a page is in a folder of its own, so the links to `live/` are the same locally as they are online; open the manual with a server, `python3 -m http.server -d docs/build`)
         edit_link="main",
         canonical="https://brenhinkeller.github.io/StaticRuntime.jl",
         assets=String[],
@@ -56,6 +67,7 @@ makedocs(;
     pages=[
         "Home" => "index.md",
         "Basic Usage" => "usage.md",
+        "Writing code to be compiled" => "writing.md",
         "Compiling scripts" => "scripts.md",
         "Cross-compiling" => "cross.md",
         "Worked examples" => example_pages,
@@ -68,8 +80,30 @@ makedocs(;
     ],
 )
 
+# Every link to a page that an example makes has to arrive at it (a link from a page that is in a folder of its own is `../live/...`, and the manual was once deployed with a link that was not),
+# and the page of each example has to have one: `names` are the examples that make pages, and the page of each is `examples/<name>.md`
+function check_live_links(names::AbstractString...)
+    build = joinpath(@__DIR__, "build")
+    problems = String[]
+    for (directory, _, files) in walkdir(build), file in files
+        endswith(file, ".html") || continue
+        page = joinpath(directory, file)
+        for m in eachmatch(r"href=\"([^\"#?]*live/[^\"#?]*)\"", read(page, String))
+            target = normpath(joinpath(directory, m.captures[1]))
+            isfile(target) || push!(problems, string(relpath(page, build), " links to ", m.captures[1], ", which is not there"))
+        end
+    end
+    for name in names
+        page = joinpath(build, "examples", name, "index.html")
+        isfile(page) && occursin("live/$name/index.html", read(page, String)) || push!(problems, "the page of the example $name does not link to its page, live/$name/index.html")
+    end
+    isempty(problems) || error("the pages of the examples:\n", join(problems, "\n"))
+    return
+end
+
 if get(ENV, "CI", "false") == "true" || get(ENV, "DOCS_EXAMPLES", "false") == "true"
-    build_live_examples("bonito", "sciml")
+    build_live_examples("bonito", "web", "sciml", "web_threads")
+    check_live_links("bonito", "web", "sciml", "web_threads")
 end
 
 deploydocs(;

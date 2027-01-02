@@ -1,0 +1,5 @@
+[deps]
+StaticRuntime = "d747b762-a330-4f6e-bc20-fedef305c130"
+
+[sources]
+StaticRuntime = {path = "../.."}

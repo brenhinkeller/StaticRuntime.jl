@@ -44,18 +44,18 @@ end
 # the rows would be a `Vector{Any}`, and the program could not be compiled without the types, which the compiler says when it is tried.
 # (In Julia the program would run, a little slower.)
 #
-# The rest of `main` turns the counts into characters, and prints the picture, the number of threads that the program
-# had (`Threads.nthreads()`, which is the one that was compiled in) and the time.
+# The rest of `main` prints the picture, and it needs no characters to stand for the counts: the counts themselves are printed, each three places wide. Far from the
+# set there is one digit in the three places, near it two or three, and so the edge of the set is where the page gets dark. (A count above 999, which is that of the points in the set, is printed as 999.)
+# After it come the number of threads that the program had (`Threads.nthreads()`, which is the one that was compiled in) and the time.
 
 function main(args::Vector{String})
-    width, height, maxit = 100, 36, 20_000
+    width, height, maxit = 40, 30, 60_000
     t0 = time_ns()
     tasks = [Threads.@spawn(row(y, width, height, maxit)) for y in 1:height]
     rows = [fetch(t)::Vector{Int} for t in tasks]
     seconds = (time_ns() - t0) / 1.0e9
-    shades = " .:-=+*#%"
     for r in rows
-        println(String([k == maxit ? '@' : shades[1 + min(8, k ÷ 3)] for k in r]))
+        println(join(lpad(min(k, 999), 3) for k in r))
     end
     println("threads: ", Threads.nthreads(), ", rendered in ", round(seconds; digits = 3), " s")
     return 0

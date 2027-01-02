@@ -1,6 +1,6 @@
 # Threads
 
-`mandelbrot.jl` draws the Mandelbrot set in the terminal with one `Threads.@spawn` task for each row. `build.jl` compiles it
+`mandelbrot.jl` prints the Mandelbrot set in the terminal, as the number of steps of each point, with one `Threads.@spawn` task for each row. `build.jl` compiles it
 twice, for one thread and for four (`nthreads = 4`: the threads, their schedulers and the collector are part of the
 executable, and it is about 210 kB), and runs both, so the two times can be compared.
 

@@ -1,7 +1,8 @@
-# # A page with compiled Julia: sliders and a wave
+# # Bonito: sliders and a wave
 #
-# A web page whose sliders call Julia, with no Julia behind the page. The function is compiled to WebAssembly, and
-# the page, made with [Bonito](https://github.com/SimonDanisch/Bonito.jl), is a static set of files that any web server
+# The [previous example](web.md) wrote the page by hand. If the page is made in Julia, with
+# [Bonito](https://github.com/SimonDanisch/Bonito.jl), the same compiled library can be used from it: this is a web page whose sliders call Julia, with no Julia behind the page.
+# The function is compiled to WebAssembly, and the page is a static set of files that any web server
 # (or GitHub Pages) can serve. Moving a slider calls the compiled function in the browser, which is fast enough to be
 # live.
 #
