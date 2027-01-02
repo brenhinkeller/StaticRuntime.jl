@@ -196,17 +196,42 @@ typescript_argument(type::AbstractString) = startswith(type, "Ptr{") ? typescrip
 # (an address that a function gives back is a `bigint`; a 64-bit integer is a `number` where it is a safe one)
 typescript_result(type::AbstractString) = startswith(type, "Ptr{") ? "bigint" : typescript_value(Val(Symbol(type)))
 
-# the functions of a library, as the members of an interface (`arguments` of each, as `arg1`, `arg2`, ...)
+# The names that the arguments of a function have in its declaration: those of the method that is compiled, where they are names that JavaScript and TypeScript can have
+# (`arg1`, `arg2`, ... for those that are not: an argument that has no name, or is a reserved word, or is the name of another)
+function argument_names(f, types)
+    names = try
+        Base.method_argnames(which(f, Tuple{types...}))[2:end]
+    catch
+        Symbol[]
+    end
+    length(names) == length(types) || (names = Symbol[])
+    taken = Set{String}()
+    given = String[]
+    for i in eachindex(types)
+        name = isempty(names) ? "" : string(names[i])
+        usable = occursin(r"^[A-Za-z_][A-Za-z0-9_]*$", name) && !(name in TYPESCRIPT_RESERVED) && !(name in taken)
+        name = usable ? name : "arg$i"
+        push!(taken, name)
+        push!(given, name)
+    end
+    return given
+end
+
+const TYPESCRIPT_RESERVED = ("break", "case", "catch", "class", "const", "continue", "debugger", "default", "delete", "do", "else", "enum", "export", "extends", "false", "finally", "for", "function", "if", "import",
+                             "in", "instanceof", "new", "null", "return", "super", "switch", "this", "throw", "true", "try", "typeof", "var", "void", "while", "with", "yield", "let", "static", "await", "async",
+                             "implements", "interface", "package", "private", "protected", "public", "arguments", "eval")
+
+# the functions of a library, as the members of an interface (`arguments` of each, named as in Julia)
 function typescript_functions(signatures, returns)
     lines = String[]
-    for (name, args, ret) in signatures
-        parameters = join(("arg$i: $(typescript_argument(type))" for (i, type) in enumerate(args)), ", ")
+    for (name, args, ret, given) in signatures
+        parameters = join(("$(given[i]): $(typescript_argument(type))" for (i, type) in enumerate(args)), ", ")
         push!(lines, "  $name($parameters): $(returns(ret));")
     end
     return join(lines, "\n")
 end
 
-const TYPESCRIPT_NOTE = "// Written by `compile_shlib` (StaticRuntime.jl), with the library: the types of its functions, as Julia has them (`arg1`, ... are its arguments in order).\n"
+const TYPESCRIPT_NOTE = "// Written by `compile_shlib` (StaticRuntime.jl), with the library: the types of its functions, as Julia has them (its arguments are named as in Julia, or `arg1`, ... in order).\n"
 
 # the declarations of the host for a browser (`load(source, options)`), for Node.js (`load(options)`), and the worker with its client
 function typescript_declarations(signatures)
@@ -274,7 +299,7 @@ end
 
 # The worker of a library for a browser, and the client that the page has of it (`runtime/wasm/worker.mjs`): the names of the functions of the library, and how many arguments each takes
 function wasm_worker_source(name::AbstractString, signatures)
-    exports = join(("$(repr(n)): $(length(args))" for (n, args, _) in signatures), ", ")
+    exports = join(("$(repr(n)): $(length(args))" for (n, args, _...) in signatures), ", ")
     return replace(read(joinpath(@__DIR__, "runtime", "wasm", "worker.mjs"), String), "__NAME__" => name, "__EXPORTS__" => "{ $exports }")
 end
 
@@ -288,7 +313,7 @@ function wasm_host_source(platform::AbstractString; signatures = nothing, nthrea
         # (what is exported, or run: the shell of the platform has what a program and a library do)
         push!(parts, platform == "node" ? "runMain();\n" : "export { run, checkRelaxedFma };\n")
     else
-        entries = join(("  $(repr(name)): { args: [$(join(map(repr, args), ", "))], ret: $(repr(ret)) }," for (name, args, ret) in signatures), "\n")
+        entries = join(("  $(repr(name)): { args: [$(join(map(repr, args), ", "))], ret: $(repr(ret)) }," for (name, args, ret, _...) in signatures), "\n")
         push!(parts, part("library.js"), "const SIGNATURES = {\n$entries\n};\n", platform == "node" ? "threadMain();\n" : "", "export { load, checkRelaxedFma };\n")
     end
     return join(parts, "\n")
@@ -324,7 +349,7 @@ function compile_wasm_library(options::CompilationOptions, @nospecialize(args...
     # (what JavaScript calls them: the names that the symbols of a native library would be, as `demangle` says)
     names = String.(Base.invokelatest(StaticCompiler.compiled_names, funcs; demangle, target = static_target(resolve_target(target))))
     types = library_signatures(funcs; method_table = get(kwargs, :method_table, method_table))
-    signatures = [(n, [wasm_type_name(T, "argument") for T in args], wasm_type_name(ret, "return")) for (n, (args, ret)) in zip(names, types)]
+    signatures = [(n, [wasm_type_name(T, "argument") for T in args], wasm_type_name(ret, "return"), argument_names(f, args)) for (n, (args, ret), (f, _)) in zip(names, types, funcs)]
     entry = StaticCompiler.entry_list(library_dispatcher(funcs, types), DISPATCHER_TYPES)
     return run_front_end(:compile_shlib, options, entry, path, name; kind = library_kind(), kwargs...) do (@nospecialize entry_args), job, kw
         make_wasm_library(entry_args...; signatures, job..., kw...)
