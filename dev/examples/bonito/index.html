@@ -4,37 +4,31 @@ the page, made with <a href="https://github.com/SimonDanisch/Bonito.jl">Bonito</
 (or GitHub Pages) can serve. Moving a slider calls the compiled function in the browser, which is fast enough to be
 live.</p><p>This page is in two parts: the function (this file), and the page that calls it (<code>build.jl</code>, below).</p><h2 id="The-function"><a class="docs-heading-anchor" href="#The-function">The function</a><a id="The-function-1"></a><a class="docs-heading-anchor-permalink" href="#The-function" title="Permalink"></a></h2><p>A library for WebAssembly is made from functions with simple arguments: numbers, and pointers to numbers (which the
 page gives as typed arrays, <code>Float64Array</code> for a <code>Ptr{Float64}</code>). <code>wave!</code> fills the array <code>out</code> with <code>n</code> samples of a damped
-sine wave, <code>exp(-damping t) sin(2π frequency t)</code> for <code>t</code> from 0 to 1, and gives nothing back.</p><p>It is plain Julia, and the module has nothing to do with the compiler. Anything that
+sine wave, <code>exp(-damping t) sin(2π frequency t)</code> for <code>t</code> from 0 to 1, and gives nothing back.</p><p>This file is a script, as <code>compile_script</code> takes: plain Julia, with no module around it and nothing in it that is about the
+compiler, and <code>WasmLibrary</code> reads the definitions of it (it also works out <code>const</code>s when compiling, and follows <code>include</code>). Anything that
 <code>compile_shlib</code> takes would do here, not only loops over numbers: see the <a href="../sciml/">SciML page</a> for a function
-that runs a solver of differential equations.</p><pre><code class="language-julia hljs">module Wave
-
-function wave!(out::Ptr{Float64}, n::Int, frequency::Float64, damping::Float64)
+that runs a solver of differential equations.</p><pre><code class="language-julia hljs">function wave!(out::Ptr{Float64}, n::Int, frequency::Float64, damping::Float64)
     for i in 1:n
         t = (i - 1) / n
         unsafe_store!(out, exp(-damping * t) * sin(2pi * frequency * t), i)
     end
     return nothing
-end</code></pre><p><code>compile_shlib</code> is given the functions as a list of <code>(function, argument types)</code>.</p><pre><code class="language-julia hljs">const SIGNATURES = [(wave!, (Ptr{Float64}, Int, Float64, Float64))]
-
-end</code></pre><h2 id="The-page"><a class="docs-heading-anchor" href="#The-page">The page</a><a id="The-page-1"></a><a class="docs-heading-anchor-permalink" href="#The-page" title="Permalink"></a></h2><p><code>build.jl</code> compiles the library, builds the page, and writes both to a folder, <code>site/</code>, that is served as it is.</p><pre><code class="language-sh hljs">julia --project=. -e &#39;using Pkg; Pkg.instantiate()&#39;    # once: Bonito, and the StaticRuntime of this repository
+end</code></pre><p>The one thing that a library needs that a script does not: which functions are the library&#39;s, and the types of their arguments.
+<code>SIGNATURES</code> is a list of <code>(function, argument types)</code>.</p><pre><code class="language-julia hljs">const SIGNATURES = [(wave!, (Ptr{Float64}, Int, Float64, Float64))]</code></pre><h2 id="The-page"><a class="docs-heading-anchor" href="#The-page">The page</a><a id="The-page-1"></a><a class="docs-heading-anchor-permalink" href="#The-page" title="Permalink"></a></h2><p><code>build.jl</code> compiles the library, builds the page, and writes both to a folder, <code>site/</code>, that is served as it is.</p><pre><code class="language-sh hljs">julia --project=. -e &#39;using Pkg; Pkg.instantiate()&#39;    # once: Bonito, and the StaticRuntime of this repository
 julia --project=. build.jl
-cd site &amp;&amp; python3 -m http.server                      # then open http://localhost:8000</code></pre><p>It needs a browser with <code>memory64</code>, which is Firefox 134 or Chrome 133 or later (not Safari yet).</p><p><strong><a href="../../live/bonito/index.html">Open the page</a></strong>, as this documentation builds it (the function runs in your browser).</p><h3 id="Compiling-the-library"><a class="docs-heading-anchor" href="#Compiling-the-library">Compiling the library</a><a id="Compiling-the-library-1"></a><a class="docs-heading-anchor-permalink" href="#Compiling-the-library" title="Permalink"></a></h3><p><code>compile_shlib(SIGNATURES, dir, &quot;wave&quot;; target = &quot;wasm64-unknown-unknown&quot;)</code> makes three files in <code>dir</code>
-that a page needs:</p><ul><li><code>wave.wasm</code>, the WebAssembly module with the compiled function and the runtime that it needs (a few hundred kilobytes at most),</li><li><code>wave.browser.mjs</code>, a JavaScript module that loads it on the main thread of a page,</li><li><code>wave.worker.mjs</code>, a module that runs it in a Web Worker and gives the page a client with the functions of the library. The page
+cd site &amp;&amp; python3 -m http.server                      # then open http://localhost:8000</code></pre><p>It needs a browser with <code>memory64</code>, which is Firefox 134 or Chrome 133 or later (not Safari yet).</p><p><strong><a href="../../live/bonito/index.html">Open the page</a></strong>, as this documentation builds it (the function runs in your browser).</p><h3 id="Compiling-the-library"><a class="docs-heading-anchor" href="#Compiling-the-library">Compiling the library</a><a id="Compiling-the-library-1"></a><a class="docs-heading-anchor-permalink" href="#Compiling-the-library" title="Permalink"></a></h3><p><code>WasmLibrary(joinpath(@__DIR__, &quot;wave.jl&quot;))</code> reads the script, compiles the functions of its <code>SIGNATURES</code> to WebAssembly (it is <code>compile_shlib</code> with
+<code>target = &quot;wasm64-unknown-unknown&quot;</code>) and keeps where the files are. They are three:</p><ul><li><code>wave.wasm</code>, the WebAssembly module with the compiled function and the runtime that it needs (a few hundred kilobytes at most),</li><li><code>wave.browser.mjs</code>, a JavaScript module that loads it on the main thread of a page,</li><li><code>wave.worker.mjs</code>, a module that runs it in a Web Worker and gives the page a client with the functions of the library. The page
 does not wait for a call, and a long call does not freeze it. This is the one this page uses.</li></ul><p>(It also writes <code>.d.mts</code> files with the TypeScript types of the functions, and a <code>package.json</code>, for a page that is built with a bundler.)</p><pre><code class="language-julia hljs">using StaticRuntime, Bonito
 
-include(&quot;wave.jl&quot;)
-
-const SITE = joinpath(@__DIR__, &quot;site&quot;)
-mkpath(SITE)
-library = mktempdir()
-compile_shlib(Wave.SIGNATURES, library, &quot;wave&quot;; target = &quot;wasm64-unknown-unknown&quot;)</code></pre><h3 id="The-page-2"><a class="docs-heading-anchor" href="#The-page-2">The page</a><a class="docs-heading-anchor-permalink" href="#The-page-2" title="Permalink"></a></h3><p><code>App</code> is Bonito&#39;s description of a page, and the function that is given to it makes it. Here it has two sliders (<code>Bonito.Slider</code>,
+library = WasmLibrary(joinpath(@__DIR__, &quot;wave.jl&quot;))</code></pre><h3 id="The-page-2"><a class="docs-heading-anchor" href="#The-page-2">The page</a><a class="docs-heading-anchor-permalink" href="#The-page-2" title="Permalink"></a></h3><p><code>App</code> is Bonito&#39;s description of a page, and the function that is given to it makes it. Here it has two sliders (<code>Bonito.Slider</code>,
 each with an Observable of its value), a <code>canvas</code> to draw on, and a line of text for the status.</p><p>Bonito can run Julia when a slider moves (<code>on(slider.value) do ...</code>), but a static page has no Julia server to run it. What a
 static page can do is run JavaScript, and <code>Bonito.onload(session, page, js&quot;...&quot;)</code> is how: the function in it runs when the page has loaded. (A <code>js&quot;...&quot;</code>
 that is only a child of the page is not run in a static export.) <code>$(canvas)</code> and <code>$(frequency.value)</code> in the JavaScript are
-Bonito&#39;s interpolation: they become the element and the Observable of the page.</p><p>The JavaScript does four things:</p><ol><li>It imports <code>wave.worker.mjs</code>, next to the page, and makes the client, <code>new Julia({}, { keep: true })</code>: the worker and the library are
-started once, and kept for all the calls.</li><li><code>render</code> draws the samples on the canvas, and says in the status how long the call took (<code>seconds</code> is measured in the worker).</li><li><code>request(f, d)</code> calls the library: <code>await julia.wave_(samples, n, f, d)</code>. (<code>wave!</code> is <code>wave_</code> in JavaScript, as <code>!</code> is not allowed in a name.)
-The typed array <code>samples</code> is copied to the worker and back, and <strong>is filled when the promise resolves</strong>.</li><li>It makes one call at a time: a slider can move faster than a call runs, so only the last value that came while one was running is
-used for the next. Then it calls once, and connects the sliders: <code>frequency.on((v) =&gt; request(v, damping.value))</code>.</li></ol><pre><code class="language-julia hljs">app = App(title = &quot;Compiled Julia in a static page&quot;) do session
+Bonito&#39;s interpolation: they become the element and the Observable of the page.</p><p><code>$(library)</code> is the same kind of interpolation, for the library: with Bonito loaded, StaticRuntime makes the three files assets of the page (which
+Bonito serves, or writes next to the page when it is exported), and the value in the JavaScript is a <code>Promise</code> of the client of the library,
+<code>await $(library)</code>. The JavaScript does these things:</p><ol><li><code>const julia = await $(library)</code> starts the worker and the library, once, and keeps them for all the calls.</li><li><code>render</code> draws the samples on the canvas, and says in the status how long the call took (<code>seconds</code> is measured in the worker).</li><li><code>julia.bind(&#39;wave_&#39;, [samples, n, frequency, damping], { render })</code> connects the function to the page. It calls <code>wave_(samples, n, f, d)</code> (<code>wave!</code> is <code>wave_</code> in JavaScript, as <code>!</code> is
+not allowed in a name) once, and again each time that a slider moves, with the values that the sliders have then. The typed array <code>samples</code> is copied to the worker and back, and <strong>is filled when the call is done</strong>.</li><li>The calls are made with <code>latest</code>: one at a time, as a slider can move faster than a call runs, so that of the calls that come while one runs only the last is made, and the others are answered with
+<code>{ superseded: true }</code> (which <code>bind</code> ignores). What <code>render</code> is given is the result, with <code>seconds</code>, which is measured in the worker, and the values of the arguments of the call that it was made from.</li></ol><pre><code class="language-julia hljs">app = App(title = &quot;Compiled Julia in a static page&quot;) do session
     frequency = Bonito.Slider(1:0.5:20, value = 5.0)
     damping = Bonito.Slider(0:0.25:10, value = 2.0)
     canvas = Bonito.DOM.canvas(width = 640, height = 240, style = &quot;border:1px solid #888; display:block&quot;)
@@ -47,13 +41,12 @@ used for the next. Then it calls once, and connects the sliders: <code>frequency
         (async () =&gt; {
             const status = $(status);
             try {
-                const { Julia } = await import(new URL(&#39;./wave.worker.mjs&#39;, document.baseURI).href);
-                const julia = new Julia({}, { keep: true });
+                const julia = await $(library);
                 const canvas = $(canvas);
                 const ctx = canvas.getContext(&#39;2d&#39;);
                 const n = 640;
                 const samples = new Float64Array(n);
-                const render = (f, d, seconds) =&gt; {
+                const render = (result, samples, n, f, d) =&gt; {
                     ctx.clearRect(0, 0, canvas.width, canvas.height);
                     ctx.beginPath();
                     for (let i = 0; i &lt; n; i++) {
@@ -61,42 +54,20 @@ used for the next. Then it calls once, and connects the sliders: <code>frequency
                         i === 0 ? ctx.moveTo(i, y) : ctx.lineTo(i, y);
                     }
                     ctx.stroke();
-                    status.textContent = &quot;wave_(&quot; + f + &quot;, &quot; + d + &quot;) ran in WebAssembly, in a worker, in &quot; + (1000 * seconds).toFixed(2) + &quot; ms&quot;;
+                    status.textContent = &quot;wave_(&quot; + f + &quot;, &quot; + d + &quot;) ran in WebAssembly, in a worker, in &quot; + (1000 * result.seconds).toFixed(2) + &quot; ms&quot;;
                 };
-                let running = false, latest = null;
-                const request = async (f, d) =&gt; {
-                    latest = [f, d];
-                    if (running) return;
-                    running = true;
-                    try {
-                        while (latest !== null) {
-                            const [f, d] = latest;
-                            latest = null;
-                            const { seconds } = await julia.wave_(samples, n, f, d);
-                            render(f, d, seconds);
-                        }
-                    } catch (e) {
-                        status.textContent = &quot;ERROR: &quot; + e;
-                    }
-                    running = false;
-                };
-                const frequency = $(frequency.value);
-                const damping = $(damping.value);
-                request(frequency.value, damping.value);
-                frequency.on((v) =&gt; request(v, damping.value));
-                damping.on((v) =&gt; request(frequency.value, v));
+                julia.bind(&#39;wave_&#39;, [samples, n, $(frequency.value), $(damping.value)], { render, onerror: (e) =&gt; { status.textContent = &quot;ERROR: &quot; + e; } });
             } catch (e) {
                 status.textContent = &quot;ERROR: &quot; + e;
             }
         })();
     }&quot;&quot;&quot;)
     return page
-end</code></pre><h3 id="Writing-the-site"><a class="docs-heading-anchor" href="#Writing-the-site">Writing the site</a><a id="Writing-the-site-1"></a><a class="docs-heading-anchor-permalink" href="#Writing-the-site" title="Permalink"></a></h3><p><code>export_static</code> writes <code>index.html</code> (with Bonito&#39;s JavaScript and the page&#39;s data in it), and the three files of the library
-are copied next to it, because the page looks for <code>wave.worker.mjs</code> by that name. The folder <code>site/</code> is the page: copy
-it to any web server. The library is a file like an image, and the browser runs it.</p><pre><code class="language-julia hljs">export_static(joinpath(SITE, &quot;index.html&quot;), app)
-for file in (&quot;wave.browser.mjs&quot;, &quot;wave.worker.mjs&quot;, &quot;wave.wasm&quot;)
-    cp(joinpath(library, file), joinpath(SITE, file); force = true)
-end
+end</code></pre><h3 id="Writing-the-site"><a class="docs-heading-anchor" href="#Writing-the-site">Writing the site</a><a id="Writing-the-site-1"></a><a class="docs-heading-anchor-permalink" href="#Writing-the-site" title="Permalink"></a></h3><p><code>export_static(folder, Routes(&quot;/&quot; =&gt; app))</code> writes the page as <code>index.html</code>, with Bonito&#39;s JavaScript, and the files that it needs
+(among them the three of the library) into <code>folder</code>. The folder <code>site/</code> is the page: copy it to any web server. The library is a file like
+an image, and the browser runs it.</p><pre><code class="language-julia hljs">const SITE = joinpath(@__DIR__, &quot;site&quot;)
+rm(SITE; recursive = true, force = true)
+export_static(SITE, Routes(&quot;/&quot; =&gt; app))
 println(&quot;wrote &quot;, SITE)</code></pre><h3 id="Notes"><a class="docs-heading-anchor" href="#Notes">Notes</a><a id="Notes-1"></a><a class="docs-heading-anchor-permalink" href="#Notes" title="Permalink"></a></h3><ul><li>What the page sends to Julia through Bonito&#39;s connection (<code>on(observable)</code> in Julia) needs a server and does not work in a static
-export. Here the sliders are handled in JavaScript, by the compiled library.</li><li>To call the library on the main thread instead, import <code>load</code> from <code>wave.browser.mjs</code>:
-<code>const wave = await load(&#39;wave.wasm&#39;); wave.wave_(samples, n, f, d)</code>. The call then blocks the page while it runs, and returns at once.</li></ul></article><nav class="docs-footer"><a class="docs-footer-prevpage" href="../">« Overview</a><a class="docs-footer-nextpage" href="../sciml/">SciML in a page »</a><div class="flexbox-break"></div><p class="footer-message">Powered by <a href="https://github.com/JuliaDocs/Documenter.jl">Documenter.jl</a> and the <a href="https://julialang.org/">Julia Programming Language</a>.</p></nav></div><div class="modal" id="documenter-settings"><div class="modal-background"></div><div class="modal-card"><header class="modal-card-head"><p class="modal-card-title">Settings</p><button class="delete"></button></header><section class="modal-card-body"><p><label class="label">Theme</label><div class="select"><select id="documenter-themepicker"><option value="auto">Automatic (OS)</option><option value="documenter-light">documenter-light</option><option value="documenter-dark">documenter-dark</option><option value="catppuccin-latte">catppuccin-latte</option><option value="catppuccin-frappe">catppuccin-frappe</option><option value="catppuccin-macchiato">catppuccin-macchiato</option><option value="catppuccin-mocha">catppuccin-mocha</option></select></div></p><hr/><p>This document was generated with <a href="https://github.com/JuliaDocs/Documenter.jl">Documenter.jl</a> version 1.20.0 on <span class="colophon-date" title="Saturday 2 January 2027 02:19">Saturday 2 January 2027</span>. Using Julia version 1.14.0-rc2.</p></section><footer class="modal-card-foot"></footer></div></div></div></body></html>
+export. Here the sliders are handled in JavaScript, by the compiled library.</li><li>With a server (<code>Bonito.Server</code>), the same page works without the export: the files are served as assets.</li><li>To call the library on the main thread instead, import <code>load</code> from <code>wave.browser.mjs</code>: <code>const wave = await load(&#39;wave.wasm&#39;); wave.wave_(samples, n, f, d)</code>.
+The call then blocks the page while it runs, and returns at once.</li></ul></article><nav class="docs-footer"><a class="docs-footer-prevpage" href="../">« Overview</a><a class="docs-footer-nextpage" href="../sciml/">SciML in a page »</a><div class="flexbox-break"></div><p class="footer-message">Powered by <a href="https://github.com/JuliaDocs/Documenter.jl">Documenter.jl</a> and the <a href="https://julialang.org/">Julia Programming Language</a>.</p></nav></div><div class="modal" id="documenter-settings"><div class="modal-background"></div><div class="modal-card"><header class="modal-card-head"><p class="modal-card-title">Settings</p><button class="delete"></button></header><section class="modal-card-body"><p><label class="label">Theme</label><div class="select"><select id="documenter-themepicker"><option value="auto">Automatic (OS)</option><option value="documenter-light">documenter-light</option><option value="documenter-dark">documenter-dark</option><option value="catppuccin-latte">catppuccin-latte</option><option value="catppuccin-frappe">catppuccin-frappe</option><option value="catppuccin-macchiato">catppuccin-macchiato</option><option value="catppuccin-mocha">catppuccin-mocha</option></select></div></p><hr/><p>This document was generated with <a href="https://github.com/JuliaDocs/Documenter.jl">Documenter.jl</a> version 1.20.0 on <span class="colophon-date" title="Saturday 2 January 2027 06:22">Saturday 2 January 2027</span>. Using Julia version 1.14.0-rc2.</p></section><footer class="modal-card-foot"></footer></div></div></div></body></html>
