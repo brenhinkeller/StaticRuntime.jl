@@ -468,3 +468,54 @@ function check_js_types(arguments, R)
         throw(ArgumentError("a function of `@jsimport` takes and returns $(join(SLOT_TYPES, ", ")), `Vector`s of those and `String`s (and a result can be `Nothing`): not `$arguments` and `$R`"))
     return nothing
 end
+
+
+## A library for WebAssembly, as a value that a package can use to put it in a page (see `ext/StaticRuntimeBonitoExt.jl`)
+
+"""
+    WasmLibrary(signatures, name; directory = mktempdir(), kwargs...)
+
+Compile the functions of `signatures` (as in [`compile_shlib`](@ref): a list of `(f, types)`) to a library for WebAssembly, `name.wasm`, with the modules that load it
+(`name.browser.mjs`, and `name.worker.mjs`, the client that runs it in a Web Worker: see [A library for a page](@ref)), in `directory`. The keywords are those of `compile_shlib`.
+
+With [Bonito](https://github.com/SimonDanisch/Bonito.jl) loaded, a `WasmLibrary` can be interpolated in the JavaScript of a page, where it is a `Promise` of the client
+(`const julia = await \$(library)`, and then `await julia.f(x)`, or `julia.latest("f", x)` for a slider: see [Worked examples](@ref)), and the files are served
+or exported with the page. `files(library)` names them.
+"""
+struct WasmLibrary
+    name::String
+    directory::String
+    signatures::Vector{Tuple} # `(f, types)` of each function, in the order of the library
+    # (no constructor that takes just these: what makes one is `WasmLibrary(signatures, name)` and `WasmLibrary(script)`)
+    WasmLibrary(::Val{:made}, name::AbstractString, directory::AbstractString, signatures) = new(String(name), String(directory), erase_functions(signatures))
+end
+
+function WasmLibrary(signatures, name::AbstractString; directory::AbstractString = mktempdir(), kwargs...)
+    compile_shlib(signatures, directory, name; target = "wasm64-unknown-unknown", kwargs...)
+    return WasmLibrary(Val(:made), name, directory, signatures)
+end
+
+"""
+    WasmLibrary(script, [name]; directory = mktempdir(), kwargs...)
+
+The same from a script (a path of a `.jl` file, as for [`compile_script`](@ref)): its definitions (`using`, functions, types, `const`, `include`) are done when compiling, in a module of their own, with the
+variables that are worked out from literals (and `@comptime`), as they are for a script, and the script has to define `SIGNATURES`, the list of `(f, types)` of the functions of the library. What a script does
+when it runs, printing and the like, is not done by a library. `name` is that of the file by default.
+"""
+function WasmLibrary(script::AbstractString, name::AbstractString = first(splitext(basename(script))); kwargs...)
+    isfile(script) || throw(ArgumentError("there is no file $script"))
+    main = lower_script(read(script, String), script)
+    mod = parentmodule(main)
+    # (the script was evaluated after this function began to run, so what it defined is in a later world)
+    Base.invokelatest(isdefined, mod, :SIGNATURES) || throw(ArgumentError("the script $script has to define `SIGNATURES`, the list of `(f, types)` of the functions of the library (as `const SIGNATURES = [(f, (Float64, Int))]`)"))
+    return Base.invokelatest(WasmLibrary, Base.invokelatest(getfield, mod, :SIGNATURES), name; kwargs...)
+end
+
+"""
+    files(library::WasmLibrary)
+
+The paths of the files of a library for a page: a `NamedTuple` of `browser` (the module that loads it in a page), `worker` (the client, which runs it in a Web Worker) and `wasm`.
+"""
+files(library::WasmLibrary) = (browser = joinpath(library.directory, library.name * ".browser.mjs"),
+                               worker = joinpath(library.directory, library.name * ".worker.mjs"),
+                               wasm = joinpath(library.directory, library.name * ".wasm"))

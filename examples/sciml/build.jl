@@ -16,17 +16,13 @@
 #
 # ### Compiling
 #
-# Compiling the library takes about fifteen seconds and makes a `lorenz.wasm` of 460 kB that has the solver in it. The
-# page gets the library in the same three files as before (`.wasm`, `.browser.mjs` and `.worker.mjs`).
+# `WasmLibrary` compiles the library, which takes about fifteen seconds and makes a `lorenz.wasm` of 460 kB that has the solver in it. The
+# page gets the library in the same three files as in the [Bonito example](bonito.md) (`.wasm`, `.browser.mjs` and `.worker.mjs`), and `$(library)` in the
+# JavaScript below is the client of it.
 
 using StaticRuntime, Bonito
 
-include("lorenz.jl")
-
-const SITE = joinpath(@__DIR__, "site")
-mkpath(SITE)
-library = mktempdir()
-compile_shlib(Lorenz.SIGNATURES, library, "lorenz"; target = "wasm64-unknown-unknown")
+library = WasmLibrary(joinpath(@__DIR__, "lorenz.jl"))
 
 # ### The page itself
 #
@@ -37,7 +33,7 @@ compile_shlib(Lorenz.SIGNATURES, library, "lorenz"; target = "wasm64-unknown-unk
 #   WebAssembly, and the array is filled when it is done. The result is the number of steps, and the time that the call took.
 # * `render` draws the x of each point against its z, as a line of short pieces whose colour goes from blue to red with the time, so that
 #   the two lobes of the butterfly, and the way that the curve goes from one to the other, can be seen.
-# * each slider asks for a new solution, one at a time, as in the last page: while a call runs only the latest values that came are kept.
+# * each slider asks for a new solution with `julia.latest`, one at a time, as in the last page: while a call runs only the latest values that came are kept.
 #
 # Try ρ below 24.74 (with `σ = 10` and `β = 8/3` the curve then settles to a point at the centre of a lobe) and above it (it wanders for ever).
 
@@ -56,8 +52,7 @@ app = App(title = "SciML, compiled to WebAssembly") do session
         (async () => {
             const status = $(status);
             try {
-                const { Julia } = await import(new URL('./lorenz.worker.mjs', document.baseURI).href);
-                const julia = new Julia({}, { keep: true });
+                const julia = await $(library);
                 const canvas = $(canvas);
                 const ctx = canvas.getContext('2d');
                 const n = 4000, tmax = 40;
@@ -75,22 +70,13 @@ app = App(title = "SciML, compiled to WebAssembly") do session
                     }
                     status.textContent = steps + " steps of the solver, " + n + " points, in WebAssembly, in a worker: " + (1000 * seconds).toFixed(1) + " ms";
                 };
-                let running = false, latest = null;
                 const request = async (s, r, b) => {
-                    latest = [s, r, b];
-                    if (running) return;
-                    running = true;
                     try {
-                        while (latest !== null) {
-                            const [s, r, b] = latest;
-                            latest = null;
-                            const { value, seconds } = await julia.solve_lorenz_(points, n, s, r, b, tmax);
-                            render(value, seconds);
-                        }
+                        const result = await julia.latest('solve_lorenz_', points, n, s, r, b, tmax);
+                        if (!result.superseded) render(result.value, result.seconds);
                     } catch (e) {
                         status.textContent = "ERROR: " + e;
                     }
-                    running = false;
                 };
                 const sigma = $(sigma.value), rho = $(rho.value), beta = $(beta.value);
                 request(sigma.value, rho.value, beta.value);
@@ -107,8 +93,7 @@ end
 
 # ### Writing the site
 
-export_static(joinpath(SITE, "index.html"), app)
-for file in ("lorenz.browser.mjs", "lorenz.worker.mjs", "lorenz.wasm")
-    cp(joinpath(library, file), joinpath(SITE, file); force = true)
-end
+const SITE = joinpath(@__DIR__, "site")
+rm(SITE; recursive = true, force = true)
+export_static(SITE, Routes("/" => app))
 println("wrote ", SITE)

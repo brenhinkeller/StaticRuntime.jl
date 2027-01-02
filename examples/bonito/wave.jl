@@ -13,11 +13,10 @@
 # page gives as typed arrays, `Float64Array` for a `Ptr{Float64}`). `wave!` fills the array `out` with `n` samples of a damped
 # sine wave, `exp(-damping t) sin(2π frequency t)` for `t` from 0 to 1, and gives nothing back.
 #
-# It is plain Julia, and the module has nothing to do with the compiler. Anything that
+# This file is a script, as `compile_script` takes: plain Julia, with no module around it and nothing in it that is about the
+# compiler, and [`WasmLibrary`](@ref) reads the definitions of it (it also works out `const`s when compiling, and follows `include`). Anything that
 # [`compile_shlib`](@ref) takes would do here, not only loops over numbers: see the [SciML page](sciml.md) for a function
 # that runs a solver of differential equations.
-
-module Wave
 
 function wave!(out::Ptr{Float64}, n::Int, frequency::Float64, damping::Float64)
     for i in 1:n
@@ -27,8 +26,7 @@ function wave!(out::Ptr{Float64}, n::Int, frequency::Float64, damping::Float64)
     return nothing
 end
 
-# `compile_shlib` is given the functions as a list of `(function, argument types)`.
+# The one thing that a library needs that a script does not: which functions are the library's, and the types of their arguments.
+# `SIGNATURES` is a list of `(function, argument types)`.
 
 const SIGNATURES = [(wave!, (Ptr{Float64}, Int, Float64, Float64))]
-
-end

@@ -21,6 +21,7 @@ Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
 [weakdeps]
 Automa = "67c07d97-cdcb-5c2c-af73-a7f9c32a568b"
 Bessels = "0e736298-9ec6-45e8-9647-e4fc86a2fe38"
+Bonito = "824d6782-a2ef-11e9-3a09-e5662e0c26f8"
 CairoMakie = "13f3f980-e62b-5c42-98c6-ff1f3baf88f0"
 Dates = "ade2ca70-3891-5945-98fb-dc099432e06a"
 DelimitedFiles = "8bb1440f-4735-579b-a4ab-409b98df4dab"
@@ -59,6 +60,7 @@ UnicodePlots = "b8865327-cd53-5732-bb35-84acbb429228"
 [extensions]
 StaticRuntimeAutomaExt = "Automa"
 StaticRuntimeBesselsExt = ["Bessels", "SpecialFunctions"]
+StaticRuntimeBonitoExt = "Bonito"
 StaticRuntimeCairoMakieExt = "CairoMakie"
 StaticRuntimeDatesExt = "Dates"
 StaticRuntimeDelimitedFilesExt = "DelimitedFiles"
@@ -97,6 +99,7 @@ StaticRuntimeUnicodePlotsExt = "UnicodePlots"
 [compat]
 Automa = "1"
 Bessels = "0.2"
+Bonito = "5"
 Binaryen_jll = "0.130.0"
 CairoMakie = "0.15"
 Dates = "1"

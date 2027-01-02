@@ -20,8 +20,6 @@
 # that gives the derivative, as SciML wants it. The state is an `SVector` of StaticArrays.jl: three numbers, in the registers, so that the
 # solver does not allocate for the states that it makes. (A `Vector` with a function that changes it in place works too.)
 
-module Lorenz
-
 using SciMLBase, OrdinaryDiffEqTsit5, StaticArrays
 
 lorenz(u, p, t) = SVector(p[1] * (u[2] - u[1]), u[1] * (p[2] - u[3]) - u[2], u[1] * u[2] - p[3] * u[3])
@@ -47,8 +45,6 @@ function solve_lorenz!(out::Ptr{Float64}, n::Int, σ::Float64, ρ::Float64, β::
     return solution.stats.naccept
 end
 
-# What `compile_shlib` is given: the function and the types of its arguments, in the order of the call.
+# What `WasmLibrary` is given by the script: the function and the types of its arguments, in the order of the call.
 
 const SIGNATURES = [(solve_lorenz!, (Ptr{Float64}, Int, Float64, Float64, Float64, Float64))]
-
-end

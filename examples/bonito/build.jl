@@ -16,8 +16,8 @@
 #
 # ### Compiling the library
 #
-# `compile_shlib(SIGNATURES, dir, "wave"; target = "wasm64-unknown-unknown")` makes three files in `dir`
-# that a page needs:
+# `WasmLibrary(joinpath(@__DIR__, "wave.jl"))` reads the script, compiles the functions of its `SIGNATURES` to WebAssembly (it is [`compile_shlib`](@ref) with
+# `target = "wasm64-unknown-unknown"`) and keeps where the files are. They are three:
 #
 # * `wave.wasm`, the WebAssembly module with the compiled function and the runtime that it needs (a few hundred kilobytes at most),
 # * `wave.browser.mjs`, a JavaScript module that loads it on the main thread of a page,
@@ -28,12 +28,7 @@
 
 using StaticRuntime, Bonito
 
-include("wave.jl")
-
-const SITE = joinpath(@__DIR__, "site")
-mkpath(SITE)
-library = mktempdir()
-compile_shlib(Wave.SIGNATURES, library, "wave"; target = "wasm64-unknown-unknown")
+library = WasmLibrary(joinpath(@__DIR__, "wave.jl"))
 
 # ### The page
 #
@@ -45,15 +40,16 @@ compile_shlib(Wave.SIGNATURES, library, "wave"; target = "wasm64-unknown-unknown
 # that is only a child of the page is not run in a static export.) `$(canvas)` and `$(frequency.value)` in the JavaScript are
 # Bonito's interpolation: they become the element and the Observable of the page.
 #
-# The JavaScript does four things:
+# `$(library)` is the same kind of interpolation, for the library: with Bonito loaded, StaticRuntime makes the three files assets of the page (which
+# Bonito serves, or writes next to the page when it is exported), and the value in the JavaScript is a `Promise` of the client of the library,
+# `await $(library)`. The JavaScript does four things:
 #
-# 1. It imports `wave.worker.mjs`, next to the page, and makes the client, `new Julia({}, { keep: true })`: the worker and the library are
-#    started once, and kept for all the calls.
+# 1. `const julia = await $(library)` starts the worker and the library, once, and keeps them for all the calls.
 # 2. `render` draws the samples on the canvas, and says in the status how long the call took (`seconds` is measured in the worker).
-# 3. `request(f, d)` calls the library: `await julia.wave_(samples, n, f, d)`. (`wave!` is `wave_` in JavaScript, as `!` is not allowed in a name.)
+# 3. `request(f, d)` calls the library: `await julia.latest('wave_', samples, n, f, d)`. (`wave!` is `wave_` in JavaScript, as `!` is not allowed in a name.)
 #    The typed array `samples` is copied to the worker and back, and **is filled when the promise resolves**.
-# 4. It makes one call at a time: a slider can move faster than a call runs, so only the last value that came while one was running is
-#    used for the next. Then it calls once, and connects the sliders: `frequency.on((v) => request(v, damping.value))`.
+# 4. `latest` makes one call at a time: a slider can move faster than a call runs, so of the calls that come while one runs only the last is made, and the others are answered with
+#    `{ superseded: true }` (which the page ignores). Then it calls once, and connects the sliders: `frequency.on((v) => request(v, damping.value))`.
 
 app = App(title = "Compiled Julia in a static page") do session
     frequency = Bonito.Slider(1:0.5:20, value = 5.0)
@@ -68,8 +64,7 @@ app = App(title = "Compiled Julia in a static page") do session
         (async () => {
             const status = $(status);
             try {
-                const { Julia } = await import(new URL('./wave.worker.mjs', document.baseURI).href);
-                const julia = new Julia({}, { keep: true });
+                const julia = await $(library);
                 const canvas = $(canvas);
                 const ctx = canvas.getContext('2d');
                 const n = 640;
@@ -84,22 +79,13 @@ app = App(title = "Compiled Julia in a static page") do session
                     ctx.stroke();
                     status.textContent = "wave_(" + f + ", " + d + ") ran in WebAssembly, in a worker, in " + (1000 * seconds).toFixed(2) + " ms";
                 };
-                let running = false, latest = null;
                 const request = async (f, d) => {
-                    latest = [f, d];
-                    if (running) return;
-                    running = true;
                     try {
-                        while (latest !== null) {
-                            const [f, d] = latest;
-                            latest = null;
-                            const { seconds } = await julia.wave_(samples, n, f, d);
-                            render(f, d, seconds);
-                        }
+                        const result = await julia.latest('wave_', samples, n, f, d);
+                        if (!result.superseded) render(f, d, result.seconds);
                     } catch (e) {
                         status.textContent = "ERROR: " + e;
                     }
-                    running = false;
                 };
                 const frequency = $(frequency.value);
                 const damping = $(damping.value);
@@ -116,19 +102,19 @@ end
 
 # ### Writing the site
 #
-# `export_static` writes `index.html` (with Bonito's JavaScript and the page's data in it), and the three files of the library
-# are copied next to it, because the page looks for `wave.worker.mjs` by that name. The folder `site/` is the page: copy
-# it to any web server. The library is a file like an image, and the browser runs it.
+# `export_static(folder, Routes("/" => app))` writes the page as `index.html`, with Bonito's JavaScript, and the files that it needs
+# (among them the three of the library) into `folder`. The folder `site/` is the page: copy it to any web server. The library is a file like
+# an image, and the browser runs it.
 
-export_static(joinpath(SITE, "index.html"), app)
-for file in ("wave.browser.mjs", "wave.worker.mjs", "wave.wasm")
-    cp(joinpath(library, file), joinpath(SITE, file); force = true)
-end
+const SITE = joinpath(@__DIR__, "site")
+rm(SITE; recursive = true, force = true)
+export_static(SITE, Routes("/" => app))
 println("wrote ", SITE)
 
 # ### Notes
 #
 # * What the page sends to Julia through Bonito's connection (`on(observable)` in Julia) needs a server and does not work in a static
 #   export. Here the sliders are handled in JavaScript, by the compiled library.
-# * To call the library on the main thread instead, import `load` from `wave.browser.mjs`:
-#   `const wave = await load('wave.wasm'); wave.wave_(samples, n, f, d)`. The call then blocks the page while it runs, and returns at once.
+# * With a server (`Bonito.Server`), the same page works without the export: the files are served as assets.
+# * To call the library on the main thread instead, import `load` from `wave.browser.mjs`: `const wave = await load('wave.wasm'); wave.wave_(samples, n, f, d)`.
+#   The call then blocks the page while it runs, and returns at once.

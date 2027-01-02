@@ -63,6 +63,21 @@ if (!isMainThread) {
   check('and it is made again', [(await keeper.remember(7)).value, (await keeper.remember(8)).value], '3,6');
   keeper.terminate();
 
+  // (the files given by their addresses, as a page does that has them under other names: here the ones next to the worker, by their full paths)
+  const where = pathToFileURL(process.argv[2]).href.replace(/\.worker\.mjs$/, '');
+  const placed = new Julia({}, { files: { browser: where + '.browser.mjs', wasm: where + '.wasm' } });
+  check('files given by their addresses', (await placed.total(new Float64Array([2, 3]), 2)).value, 5);
+  placed.terminate();
+
+  // (`latest`: one call at a time, and of those made while it runs only the last is made next; the others are answered with `superseded`)
+  const slider = new Julia({}, { keep: true });
+  const answers = await Promise.all([3, 1, 4, 1, 5].map((x) => slider.latest('total', new Float64Array([x]), 1)));
+  check('the first call is made, those replaced are superseded, and the last is made', answers.map((r) => (r.superseded ? 's' : r.value)).join(''), '3sss5');
+  check('a call after them', (await slider.latest('total', new Float64Array([7]), 1)).value, 7);
+  check('an error is passed on', (await rejected(slider.latest('nothing_here'))).message, 'the library has no function nothing_here');
+  check('and the next call is made', (await slider.latest('total', new Float64Array([2]), 1)).value, 2);
+  slider.terminate();
+
   check('the wrong number of arguments', (await rejected(julia.total(1))).message, 'total takes 2 arguments, not 1');
   check('a function that is not there', (await rejected(julia.call('nothing_here'))).message, 'the library has no function nothing_here');
   const stopped = julia.total(new Float64Array([1]), 1);
