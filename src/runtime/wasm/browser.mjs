@@ -192,7 +192,7 @@ if (typeof WorkerGlobalScope !== 'undefined' && self instanceof WorkerGlobalScop
 
 // the workers of the other threads, ready (a thread that the program starts takes one of them)
 async function startThreads(platform, env, cwd, out) {
-  const pool = [];
+  const pool = [], started = [];
   for (let i = 1; i < NTHREADS; i++) {
     const worker = new Worker(import.meta.url, { type: 'module', name: THREAD_WORKER });
     await new Promise((resolve, reject) => { worker.onmessage = ({ data }) => data.type === 'ready' && resolve(); worker.onerror = (e) => reject(new Error(`a thread could not be started: ${e.message}`)); });
@@ -202,9 +202,11 @@ async function startThreads(platform, env, cwd, out) {
   platform.spawn = (data) => {
     const worker = pool.pop();
     if (!worker) throw new Error('no worker is left for a thread');
+    started.push(worker);
     worker.postMessage({ ...data, env, cwd });
   };
-  return () => pool.splice(0).forEach((w) => w.terminate());
+  // (the workers that were given a thread are stopped too: it is for a library that is not used any more)
+  return () => [...pool.splice(0), ...started.splice(0)].forEach((w) => w.terminate());
 }
 
 // the platform of a host in a browser, with the module's bytes and the workers that the program has for its threads
@@ -228,8 +230,9 @@ async function run(source, options = {}) {
 // what a library exports as `load`
 // the functions of a library: `const library = await load('name.wasm', { stdout }); library.name(...)`. `library.files` is the files that it has, which are in memory
 async function load(source, options = {}) {
-  const { bytes, platform, results } = await browserPlatform(source, options);
+  const { bytes, platform, results, stop } = await browserPlatform(source, options);
   const host = instantiate(platform, bytes, options.imports);
   host.instance.exports.__static_init();
-  return Object.assign(wrapLibrary(host, SIGNATURES), { files: results });
+  // (`library[Symbol.for('StaticRuntime.stop')]()` stops the workers of a library that has threads, when it is not used any more: `worker.mjs` does it for the library of a call that is not kept)
+  return Object.assign(wrapLibrary(host, SIGNATURES), { files: results, [Symbol.for('StaticRuntime.stop')]: stop });
 }

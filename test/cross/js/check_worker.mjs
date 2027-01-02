@@ -18,8 +18,10 @@ if (!isMainThread) {
   for (const data of waiting.splice(0)) globalThis.onmessage({ data });
 } else {
   // (the `Worker` of a page)
+  const started = [];
   globalThis.Worker = class {
     constructor(url) {
+      started.push(this);
       this.thread = new Thread(fileURLToPath(import.meta.url), { workerData: { target: String(url) } });
       this.thread.on('message', (data) => this.onmessage?.({ data }));
       this.thread.on('error', (e) => this.onerror?.(e));
@@ -63,6 +65,17 @@ if (!isMainThread) {
   check('and it is made again', [(await keeper.remember(7)).value, (await keeper.remember(8)).value], '3,6');
   keeper.terminate();
 
+  // (a worker that the engine stops, or that does not start, fails what waits for it, and the next call starts another: the page is not left with a library that does not answer)
+  const fragile = new Julia({}, { keep: true });
+  await fragile.total(new Float64Array([1]), 1);
+  const before = started.length;
+  const waiting = rejected(fragile.total(new Float64Array([1]), 1));
+  started.at(-1).onerror(new Error('the worker stopped'));
+  check('a worker that stops fails the call', (await waiting).message, 'the worker stopped');
+  check('and the next call starts another', [(await fragile.total(new Float64Array([4]), 1)).value, started.length - before], '4,1');
+  fragile.terminate();
+  check('but not after terminate', (await rejected(fragile.total(new Float64Array([1]), 1))).stopped, true);
+
   // (the files given by their addresses, as a page does that has them under other names: here the ones next to the worker, by their full paths)
   const where = pathToFileURL(process.argv[2]).href.replace(/\.worker\.mjs$/, '');
   const placed = new Julia({}, { files: { browser: where + '.browser.mjs', wasm: where + '.wasm' } });
@@ -76,6 +89,21 @@ if (!isMainThread) {
   check('a call after them', (await slider.latest('total', new Float64Array([7]), 1)).value, 7);
   check('an error is passed on', (await rejected(slider.latest('nothing_here'))).message, 'the library has no function nothing_here');
   check('and the next call is made', (await slider.latest('total', new Float64Array([2]), 1)).value, 2);
+  // (`bind`: a function that is called again when an input changes, with the value that it has then)
+  const input = Object.assign(new EventTarget(), { value: '2' });
+  const data = new Float64Array([1, 2, 3, 4]);
+  const drawn = [];
+  const bound = slider.bind('total', [data, input], { render: (result, ...given) => drawn.push([result.value, given[1]]) });
+  await new Promise((r) => setTimeout(r, 300));
+  input.value = '3';
+  input.dispatchEvent(new Event('input'));
+  await new Promise((r) => setTimeout(r, 300));
+  check('a bound function is called at first, and when the input changes', JSON.stringify(drawn), '[[3,2],[6,3]]');
+  bound.stop();
+  input.value = '4';
+  input.dispatchEvent(new Event('input'));
+  await new Promise((r) => setTimeout(r, 200));
+  check('and not after it is stopped', drawn.length, 2);
   slider.terminate();
 
   check('the wrong number of arguments', (await rejected(julia.total(1))).message, 'total takes 2 arguments, not 1');

@@ -123,7 +123,8 @@ end
     @test occursin("shout(s: Uint8Array | string | bigint | null): number | bigint;", browser_types)
     @test occursin("even(x: number): boolean;", browser_types)
     @test occursin("export function load(", browser_types)
-    @test occursin("total(arg1: Float64Array | bigint | null, arg2: number | bigint): Promise<{ value: number; seconds: number }>;", read(joinpath(dir, "library.worker.d.mts"), String))
+    @test occursin("total(x: Float64Array | bigint | null, n: number | bigint): Promise<{ value: number; seconds: number }>;", read(joinpath(dir, "library.worker.d.mts"), String))
+    @test occursin("bind(name: string, args: unknown[]", read(joinpath(dir, "library.worker.d.mts"), String))
     @test occursin("export function load(options?", read(joinpath(dir, "library.d.mts"), String))
     package = read(joinpath(dir, "package.json"), String)
     @test occursin("\"type\": \"module\"", package)
@@ -145,6 +146,9 @@ end
         @test occursin("const NTHREADS = 4;", read(joinpath(tdir, "threaded.browser.mjs"), String))
         write(joinpath(tdir, "call.mjs"), "import { load } from './threaded.mjs'; const lib = await load(); console.log(lib.par_sum(1000), lib.spawned_ids(3), lib.par_sum(10));")
         @test readchomp(`$node $(joinpath(tdir, "call.mjs"))`) == "500500 3 55"
+        # and the same through the client that a page has, which runs it in a worker
+        check = joinpath(@__DIR__, "js", "check_threaded_worker.mjs")
+        @test readchomp(ignorestatus(`$node $check $(joinpath(tdir, "threaded.worker.mjs"))`)) == "500500 3 55\nleft after calls that did not keep: 0"
     end
     # in ordinary Julia the body of a function of `@jsimport` is run
     @test LibraryFunctions.steps(4) == 4 && LibraryFunctions.narrowed(1) == 0

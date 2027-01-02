@@ -257,10 +257,14 @@ function typescript_declarations(signatures)
     node = TYPESCRIPT_NOTE * "export interface Library {\n$functions\n}\n\n" * "/** loads the library that is next to this file */\nexport function load(options?: { imports?: Record<string, (...args: any[]) => any> }): Promise<Library>;\n"
     worker = TYPESCRIPT_NOTE * """
     export interface Result<T> { value: T; seconds: number }
-    export interface WorkerOptions { /** one library for every call, so that what a call leaves in it is there for the next */ keep?: boolean }
+    export interface WorkerOptions {
+      /** one library for every call, so that what a call leaves in it is there for the next */ keep?: boolean;
+      /** where the files of the library are, for a page that has them under other names */ files?: { browser?: string; wasm?: string };
+    }
+    export type Latest<T> = Result<T> | { superseded: true }
 
     """ * "export class Julia {\n  constructor(handlers?: Record<string, (...args: any[]) => void>, options?: WorkerOptions);\n" * asynchronous *
-        "\n  /** a function of the library by its name: a typed array that is given is written into when the promise is resolved */\n  call(name: string, ...args: unknown[]): Promise<Result<unknown>>;\n  /** stops what runs, and fails what waits */\n  terminate(): void;\n}\n"
+        "\n  /** a function of the library by its name: a typed array that is given is written into when the promise is resolved */\n  call(name: string, ...args: unknown[]): Promise<Result<unknown>>;\n  /** the same for a slider: one call runs at a time, and of those made while it runs only the last is made, the others being answered with `{ superseded: true }` */\n  latest(name: string, ...args: unknown[]): Promise<Latest<unknown>>;\n  /** a function that is called again when an input (an element of a form, an `Observable` of Bonito, or a function) changes: `render` is given each result that is not replaced, and the values of the call */\n  bind(name: string, args: unknown[], options?: { render?: (result: Result<unknown>, ...values: unknown[]) => void; on?: unknown[]; onerror?: (error: Error) => void }): { update(): Promise<void>; stop(): void };\n  /** stops what runs, and fails what waits */\n  terminate(): void;\n}\n"
     return (; browser, node, worker)
 end
 

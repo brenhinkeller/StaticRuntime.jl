@@ -20,9 +20,10 @@ add_three!(out::Ptr{Float64}, n::Int) = (for i in 1:n; unsafe_store!(out, 3.0 * 
     folder = mktempdir()
     export_static(folder, Routes("/" => app))
     html = read(joinpath(folder, "index.html"), String)
+    # (with `/` between the folders, as Bonito writes them in the page: a path on Windows has `\\`)
     found = String[]
     for (root, _, names) in walkdir(folder), name in names
-        push!(found, relpath(joinpath(root, name), folder))
+        push!(found, replace(relpath(joinpath(root, name), folder), '\\' => '/'))
     end
     # the three files of the library are assets of the page, in the folder of the export, and the page says where they are
     @test any(contains(r"^bonito/wasm/triple.*\.wasm$"), found)

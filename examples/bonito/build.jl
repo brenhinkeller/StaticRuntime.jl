@@ -42,14 +42,14 @@ library = WasmLibrary(joinpath(@__DIR__, "wave.jl"))
 #
 # `$(library)` is the same kind of interpolation, for the library: with Bonito loaded, StaticRuntime makes the three files assets of the page (which
 # Bonito serves, or writes next to the page when it is exported), and the value in the JavaScript is a `Promise` of the client of the library,
-# `await $(library)`. The JavaScript does four things:
+# `await $(library)`. The JavaScript does these things:
 #
 # 1. `const julia = await $(library)` starts the worker and the library, once, and keeps them for all the calls.
 # 2. `render` draws the samples on the canvas, and says in the status how long the call took (`seconds` is measured in the worker).
-# 3. `request(f, d)` calls the library: `await julia.latest('wave_', samples, n, f, d)`. (`wave!` is `wave_` in JavaScript, as `!` is not allowed in a name.)
-#    The typed array `samples` is copied to the worker and back, and **is filled when the promise resolves**.
-# 4. `latest` makes one call at a time: a slider can move faster than a call runs, so of the calls that come while one runs only the last is made, and the others are answered with
-#    `{ superseded: true }` (which the page ignores). Then it calls once, and connects the sliders: `frequency.on((v) => request(v, damping.value))`.
+# 3. `julia.bind('wave_', [samples, n, frequency, damping], { render })` connects the function to the page. It calls `wave_(samples, n, f, d)` (`wave!` is `wave_` in JavaScript, as `!` is
+#    not allowed in a name) once, and again each time that a slider moves, with the values that the sliders have then. The typed array `samples` is copied to the worker and back, and **is filled when the call is done**.
+# 4. The calls are made with `latest`: one at a time, as a slider can move faster than a call runs, so that of the calls that come while one runs only the last is made, and the others are answered with
+#    `{ superseded: true }` (which `bind` ignores). What `render` is given is the result, with `seconds`, which is measured in the worker, and the values of the arguments of the call that it was made from.
 
 app = App(title = "Compiled Julia in a static page") do session
     frequency = Bonito.Slider(1:0.5:20, value = 5.0)
@@ -69,7 +69,7 @@ app = App(title = "Compiled Julia in a static page") do session
                 const ctx = canvas.getContext('2d');
                 const n = 640;
                 const samples = new Float64Array(n);
-                const render = (f, d, seconds) => {
+                const render = (result, samples, n, f, d) => {
                     ctx.clearRect(0, 0, canvas.width, canvas.height);
                     ctx.beginPath();
                     for (let i = 0; i < n; i++) {
@@ -77,21 +77,9 @@ app = App(title = "Compiled Julia in a static page") do session
                         i === 0 ? ctx.moveTo(i, y) : ctx.lineTo(i, y);
                     }
                     ctx.stroke();
-                    status.textContent = "wave_(" + f + ", " + d + ") ran in WebAssembly, in a worker, in " + (1000 * seconds).toFixed(2) + " ms";
+                    status.textContent = "wave_(" + f + ", " + d + ") ran in WebAssembly, in a worker, in " + (1000 * result.seconds).toFixed(2) + " ms";
                 };
-                const request = async (f, d) => {
-                    try {
-                        const result = await julia.latest('wave_', samples, n, f, d);
-                        if (!result.superseded) render(f, d, result.seconds);
-                    } catch (e) {
-                        status.textContent = "ERROR: " + e;
-                    }
-                };
-                const frequency = $(frequency.value);
-                const damping = $(damping.value);
-                request(frequency.value, damping.value);
-                frequency.on((v) => request(v, damping.value));
-                damping.on((v) => request(frequency.value, v));
+                julia.bind('wave_', [samples, n, $(frequency.value), $(damping.value)], { render, onerror: (e) => { status.textContent = "ERROR: " + e; } });
             } catch (e) {
                 status.textContent = "ERROR: " + e;
             }

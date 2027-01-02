@@ -33,7 +33,7 @@ library = WasmLibrary(joinpath(@__DIR__, "lorenz.jl"))
 #   WebAssembly, and the array is filled when it is done. The result is the number of steps, and the time that the call took.
 # * `render` draws the x of each point against its z, as a line of short pieces whose colour goes from blue to red with the time, so that
 #   the two lobes of the butterfly, and the way that the curve goes from one to the other, can be seen.
-# * each slider asks for a new solution with `julia.latest`, one at a time, as in the last page: while a call runs only the latest values that came are kept.
+# * `julia.bind` calls the solver once, and again each time that a slider moves, one call at a time (with `julia.latest`, as in the last page): while a call runs only the latest values that came are kept.
 #
 # Try ρ below 24.74 (with `σ = 10` and `β = 8/3` the curve then settles to a point at the centre of a lobe) and above it (it wanders for ever).
 
@@ -57,7 +57,7 @@ app = App(title = "SciML, compiled to WebAssembly") do session
                 const ctx = canvas.getContext('2d');
                 const n = 4000, tmax = 40;
                 const points = new Float64Array(3 * n);
-                const render = (steps, seconds) => {
+                const render = (result) => {
                     ctx.clearRect(0, 0, canvas.width, canvas.height);
                     // x against z, coloured by the time (the solution is the same for a slider that is still)
                     for (let i = 1; i < n; i++) {
@@ -68,21 +68,9 @@ app = App(title = "SciML, compiled to WebAssembly") do session
                         ctx.lineTo(320 + 11 * x1, 460 - 9 * z1);
                         ctx.stroke();
                     }
-                    status.textContent = steps + " steps of the solver, " + n + " points, in WebAssembly, in a worker: " + (1000 * seconds).toFixed(1) + " ms";
+                    status.textContent = result.value + " steps of the solver, " + n + " points, in WebAssembly, in a worker: " + (1000 * result.seconds).toFixed(1) + " ms";
                 };
-                const request = async (s, r, b) => {
-                    try {
-                        const result = await julia.latest('solve_lorenz_', points, n, s, r, b, tmax);
-                        if (!result.superseded) render(result.value, result.seconds);
-                    } catch (e) {
-                        status.textContent = "ERROR: " + e;
-                    }
-                };
-                const sigma = $(sigma.value), rho = $(rho.value), beta = $(beta.value);
-                request(sigma.value, rho.value, beta.value);
-                sigma.on((v) => request(v, rho.value, beta.value));
-                rho.on((v) => request(sigma.value, v, beta.value));
-                beta.on((v) => request(sigma.value, rho.value, v));
+                julia.bind('solve_lorenz_', [points, n, $(sigma.value), $(rho.value), $(beta.value), tmax], { render, onerror: (e) => { status.textContent = "ERROR: " + e; } });
             } catch (e) {
                 status.textContent = "ERROR: " + e;
             }
