@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>The Mandelbrot set, in Julia on threads in WebAssembly</title>
+  <style>
+    body { font-family: system-ui, sans-serif; margin: 0 auto; padding: 1em; max-width: 960px; background: #14141a; color: #e8e8ec; }
+    h1 { font-size: 1.2em; font-weight: 600; }
+    #controls { display: flex; flex-wrap: wrap; gap: 0.5em 1em; align-items: center; margin: 0.7em 0; }
+    button, select { font: inherit; color: inherit; background: #2a2a34; border: 1px solid #4a4a58; border-radius: 4px; padding: 0.2em 0.6em; }
+    canvas { display: block; width: 100%; }
+    #set { border-radius: 4px; cursor: grab; touch-action: none; }
+    #set:active { cursor: grabbing; }
+    #scale { height: 12px; margin-top: 0.8em; border-radius: 2px; }
+    #ticks { display: flex; justify-content: space-between; font-size: 0.8em; color: #b4b4c0; font-variant-numeric: tabular-nums; }
+    #status, #point { font-size: 0.9em; margin-top: 0.6em; color: #b4b4c0; min-height: 1.3em; font-variant-numeric: tabular-nums; }
+  </style>
+</head>
+<body>
+  <h1>The Mandelbrot set, in Julia on four threads</h1>
+  <canvas id="set" width="960" height="600" tabindex="0" aria-label="Heat map of the Mandelbrot set. The keys plus and minus zoom, and the arrows move."></canvas>
+  <canvas id="scale" width="256" height="1"></canvas>
+  <div id="ticks"><span></span><span></span><span></span><span></span><span></span></div>
+  <div id="controls">
+    <span><button id="in" aria-label="Zoom in">+</button> <button id="out" aria-label="Zoom out">−</button></span>
+    <label>Place <select id="place"></select></label>
+    <label>Colours <select id="palette"></select></label>
+    <label><input type="checkbox" id="threads" checked> four threads</label>
+  </div>
+  <div id="status">loading the library...</div>
+  <div id="point"></div>
+  <script type="module" src="main.js"></script>
+</body>
+</html>

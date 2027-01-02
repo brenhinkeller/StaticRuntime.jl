@@ -577,7 +577,10 @@ return { instance, allocate, release, flush: flushStdout, bytes: u8, view: dv, E
 
 // the memory that a module imports, from the section of the imports of the binary: `{ initial, maximum, shared }` in pages, or null where it has none to import (JavaScript can not look at the limits)
 function memoryLimits(bytes) {
-  if (bytes instanceof WebAssembly.Module) return null;
+  if (bytes instanceof WebAssembly.Module) {
+    if (WebAssembly.Module.imports(bytes).some(({ kind }) => kind === 'memory')) throw new TypeError('a module that has threads has to be given as its bytes, or where to fetch them, and not compiled');
+    return null;
+  }
   const b = new Uint8Array(bytes);
   let i = 8;
   const leb = () => { let r = 0n, shift = 0n, x; do { x = b[i++]; r |= BigInt(x & 127) << shift; shift += 7n; } while (x & 128); return r; };

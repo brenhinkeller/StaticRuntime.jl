@@ -192,7 +192,7 @@ if (typeof WorkerGlobalScope !== 'undefined' && self instanceof WorkerGlobalScop
 
 // the workers of the other threads, ready (a thread that the program starts takes one of them)
 async function startThreads(platform, env, cwd, out) {
-  const pool = [];
+  const pool = [], started = [];
   for (let i = 1; i < NTHREADS; i++) {
     const worker = new Worker(import.meta.url, { type: 'module', name: THREAD_WORKER });
     await new Promise((resolve, reject) => { worker.onmessage = ({ data }) => data.type === 'ready' && resolve(); worker.onerror = (e) => reject(new Error(`a thread could not be started: ${e.message}`)); });
@@ -202,9 +202,11 @@ async function startThreads(platform, env, cwd, out) {
   platform.spawn = (data) => {
     const worker = pool.pop();
     if (!worker) throw new Error('no worker is left for a thread');
+    started.push(worker);
     worker.postMessage({ ...data, env, cwd });
   };
-  return () => pool.splice(0).forEach((w) => w.terminate());
+  // (the workers that were given a thread are stopped too: it is for a library that is not used any more)
+  return () => [...pool.splice(0), ...started.splice(0)].forEach((w) => w.terminate());
 }
 
 // the platform of a host in a browser, with the module's bytes and the workers that the program has for its threads
@@ -228,13 +230,14 @@ async function run(source, options = {}) {
 // what a library exports as `load`
 // the functions of a library: `const library = await load('name.wasm', { stdout }); library.name(...)`. `library.files` is the files that it has, which are in memory
 async function load(source, options = {}) {
-  const { bytes, platform, results } = await browserPlatform(source, options);
+  const { bytes, platform, results, stop } = await browserPlatform(source, options);
   const host = instantiate(platform, bytes, options.imports);
   host.instance.exports.__static_init();
-  return Object.assign(wrapLibrary(host, SIGNATURES), { files: results });
+  // (`library[Symbol.for('StaticRuntime.stop')]()` stops the workers of a library that has threads, when it is not used any more: `worker.mjs` does it for the library of a call that is not kept)
+  return Object.assign(wrapLibrary(host, SIGNATURES), { files: results, [Symbol.for('StaticRuntime.stop')]: stop });
 }
 
-const NTHREADS = 0;
+const NTHREADS = 4;
 
 // The host of a program for wasm64: what a program has of a C library and of a system is in these functions, which the program imports (`env.name`), written for Node.js 24 or later
 // (memory64 and 64-bit tables are on by default). Pointers and sizes are 64 bits: `BigInt`s here. Run: `node name.mjs [arguments]`.
@@ -773,7 +776,10 @@ return { instance, allocate, release, flush: flushStdout, bytes: u8, view: dv, E
 
 // the memory that a module imports, from the section of the imports of the binary: `{ initial, maximum, shared }` in pages, or null where it has none to import (JavaScript can not look at the limits)
 function memoryLimits(bytes) {
-  if (bytes instanceof WebAssembly.Module) return null;
+  if (bytes instanceof WebAssembly.Module) {
+    if (WebAssembly.Module.imports(bytes).some(({ kind }) => kind === 'memory')) throw new TypeError('a module that has threads has to be given as its bytes, or where to fetch them, and not compiled');
+    return null;
+  }
   const b = new Uint8Array(bytes);
   let i = 8;
   const leb = () => { let r = 0n, shift = 0n, x; do { x = b[i++]; r |= BigInt(x & 127) << shift; shift += 7n; } while (x & 128); return r; };
@@ -887,7 +893,8 @@ function wrapLibrary(host, signatures) {
 }
 
 const SIGNATURES = {
-  "solve_lorenz_": { args: ["Ptr{Float64}", "Int64", "Float64", "Float64", "Float64", "Float64"], ret: "Int64" },
+  "render_": { args: ["Ptr{Float32}", "Int64", "Int64", "Float64", "Float64", "Float64", "Int64"], ret: "Nothing" },
+  "render_threads_": { args: ["Ptr{Float32}", "Int64", "Int64", "Float64", "Float64", "Float64", "Int64"], ret: "Nothing" },
 };
 
 

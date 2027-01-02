@@ -1,0 +1,16 @@
+{
+  "name": "mandelbrot",
+  "version": "0.0.0",
+  "description": "A library of Julia for WebAssembly, made by StaticRuntime.jl",
+  "type": "module",
+  "private": true,
+  "main": "./mandelbrot.browser.mjs",
+  "types": "./mandelbrot.browser.d.mts",
+  "exports": {
+    ".": { "types": "./mandelbrot.browser.d.mts", "default": "./mandelbrot.browser.mjs" },
+    "./worker": { "types": "./mandelbrot.worker.d.mts", "default": "./mandelbrot.worker.mjs" },
+    "./node": { "types": "./mandelbrot.d.mts", "default": "./mandelbrot.mjs" },
+    "./mandelbrot.wasm": "./mandelbrot.wasm"
+  },
+  "files": ["mandelbrot.wasm", "mandelbrot.mjs", "mandelbrot.browser.mjs", "mandelbrot.worker.mjs", "*.d.mts"]
+}

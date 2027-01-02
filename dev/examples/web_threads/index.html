@@ -1,0 +1,256 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="UTF-8"/><meta name="viewport" content="width=device-width, initial-scale=1.0"/><meta name="referrer" content="no-referrer"/><title>Threads in a page · StaticRuntime.jl</title><meta name="title" content="Threads in a page · StaticRuntime.jl"/><meta property="og:title" content="Threads in a page · StaticRuntime.jl"/><meta property="twitter:title" content="Threads in a page · StaticRuntime.jl"/><meta name="description" content="Documentation for StaticRuntime.jl."/><meta property="og:description" content="Documentation for StaticRuntime.jl."/><meta property="twitter:description" content="Documentation for StaticRuntime.jl."/><meta property="og:url" content="https://brenhinkeller.github.io/StaticRuntime.jl/examples/web_threads/"/><meta property="twitter:url" content="https://brenhinkeller.github.io/StaticRuntime.jl/examples/web_threads/"/><link rel="canonical" href="https://brenhinkeller.github.io/StaticRuntime.jl/examples/web_threads/"/><script data-outdated-warner src="../../assets/warner.js"></script><link href="https://cdnjs.cloudflare.com/ajax/libs/lato-font/3.0.0/css/lato-font.min.css" rel="stylesheet" type="text/css"/><link href="https://cdnjs.cloudflare.com/ajax/libs/juliamono/0.63.2/juliamono.min.css" rel="stylesheet" type="text/css"/><link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.2/css/fontawesome.min.css" rel="stylesheet" type="text/css"/><link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.2/css/solid.min.css" rel="stylesheet" type="text/css"/><link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.2/css/brands.min.css" rel="stylesheet" type="text/css"/><link href="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.8/katex.min.css" rel="stylesheet" type="text/css"/><script>documenterBaseURL="../.."</script><script src="https://cdnjs.cloudflare.com/ajax/libs/require.js/2.3.6/require.min.js" data-main="../../assets/documenter.js"></script><script src="../../search_index.js"></script><script src="../../siteinfo.js"></script><script src="../../../versions.js"></script><link class="docs-theme-link" rel="stylesheet" type="text/css" href="../../assets/themes/catppuccin-mocha.css" data-theme-name="catppuccin-mocha"/><link class="docs-theme-link" rel="stylesheet" type="text/css" href="../../assets/themes/catppuccin-macchiato.css" data-theme-name="catppuccin-macchiato"/><link class="docs-theme-link" rel="stylesheet" type="text/css" href="../../assets/themes/catppuccin-frappe.css" data-theme-name="catppuccin-frappe"/><link class="docs-theme-link" rel="stylesheet" type="text/css" href="../../assets/themes/catppuccin-latte.css" data-theme-name="catppuccin-latte"/><link class="docs-theme-link" rel="stylesheet" type="text/css" href="../../assets/themes/documenter-dark.css" data-theme-name="documenter-dark" data-theme-primary-dark/><link class="docs-theme-link" rel="stylesheet" type="text/css" href="../../assets/themes/documenter-light.css" data-theme-name="documenter-light" data-theme-primary/><script src="../../assets/themeswap.js"></script></head><body><div id="documenter"><nav class="docs-sidebar"><div class="docs-package-name"><span class="docs-autofit"><a href="../../">StaticRuntime.jl</a></span></div><button class="docs-search-query input is-rounded is-small is-clickable my-2 mx-auto py-1 px-2" id="documenter-search-query">Search docs (Ctrl + /)</button><ul class="docs-menu"><li><a class="tocitem" href="../../">Home</a></li><li><a class="tocitem" href="../../usage/">Basic Usage</a></li><li><a class="tocitem" href="../../writing/">Writing code to be compiled</a></li><li><a class="tocitem" href="../../scripts/">Compiling scripts</a></li><li><a class="tocitem" href="../../cross/">Cross-compiling</a></li><li><span class="tocitem">Worked examples</span><ul><li><a class="tocitem" href="../">Overview</a></li><li><input class="collapse-toggle" id="menuitem-6-2" type="checkbox"/><label class="tocitem" for="menuitem-6-2"><span class="docs-label">Programs and libraries</span><i class="docs-chevron"></i></label><ul class="collapsed"><li><a class="tocitem" href="../executable/">A first executable</a></li><li><a class="tocitem" href="../library/">A shared library</a></li></ul></li><li><input class="collapse-toggle" id="menuitem-6-3" type="checkbox"/><label class="tocitem" for="menuitem-6-3"><span class="docs-label">In a browser</span><i class="docs-chevron"></i></label><ul class="collapsed"><li><a class="tocitem" href="../web/">Plain JavaScript and TypeScript</a></li><li><a class="tocitem" href="../bonito/">Bonito</a></li><li><a class="tocitem" href="../sciml/">SciML in a page</a></li></ul></li><li><input class="collapse-toggle" id="menuitem-6-4" type="checkbox" checked/><label class="tocitem" for="menuitem-6-4"><span class="docs-label">Threads and processes</span><i class="docs-chevron"></i></label><ul class="collapsed"><li><a class="tocitem" href="../threads/">Threads</a></li><li class="is-active"><a class="tocitem" href>Threads in a page</a><ul class="internal"><li><a class="tocitem" href="#The-work-of-one-point"><span>The work of one point</span></a></li><li><a class="tocitem" href="#One-row,-and-the-picture"><span>One row, and the picture</span></a></li><li><a class="tocitem" href="#The-page"><span>The page</span></a></li></ul></li><li><a class="tocitem" href="../sciml_native/">SciML on four threads</a></li><li><a class="tocitem" href="../mpi/">MPI</a></li></ul></li></ul></li><li><a class="tocitem" href="../../runtime/">The Runtime</a></li><li><a class="tocitem" href="../../performance/">Binary size and performance</a></li><li><a class="tocitem" href="../../compiling/">Compiling: overrides, passes, and inference</a></li><li><a class="tocitem" href="../../support/">Supported libraries and packages</a></li><li><a class="tocitem" href="../../limits/">Known Limitations</a></li><li><a class="tocitem" href="../../reference/">API Reference</a></li></ul><div class="docs-version-selector field has-addons"><div class="control"><span class="docs-label button is-static is-size-7">Version</span></div><div class="docs-selector control is-expanded"><div class="select is-fullwidth is-size-7"><select id="documenter-version-selector"></select></div></div></div></nav><div class="docs-main"><header class="docs-navbar"><a class="docs-sidebar-button docs-navbar-link fa-solid fa-bars is-hidden-desktop" id="documenter-sidebar-button" href="#"></a><nav class="breadcrumb"><ul class="is-hidden-mobile"><li><a class="is-disabled">Worked examples</a></li><li><a class="is-disabled">Threads and processes</a></li><li class="is-active"><a href>Threads in a page</a></li></ul><ul class="is-hidden-tablet"><li class="is-active"><a href>Threads in a page</a></li></ul></nav><div class="docs-right"><a class="docs-navbar-link" href="https://github.com/brenhinkeller/StaticRuntime.jl/blob/main/examples/web_threads/mandelbrot.jl" title="View source on GitHub"><span class="docs-icon fa-solid"></span></a><a class="docs-settings-button docs-navbar-link fa-solid fa-gear" id="documenter-settings-button" href="#" title="Settings"></a><a class="docs-article-toggle-button fa-solid fa-chevron-up" id="documenter-article-toggle-button" href="javascript:;" title="Collapse all docstrings"></a></div></header><article class="content" id="documenter-page"><h1 id="Threads-in-a-web-page:-a-Mandelbrot-set-to-zoom-into"><a class="docs-heading-anchor" href="#Threads-in-a-web-page:-a-Mandelbrot-set-to-zoom-into">Threads in a web page: a Mandelbrot set to zoom into</a><a id="Threads-in-a-web-page:-a-Mandelbrot-set-to-zoom-into-1"></a><a class="docs-heading-anchor-permalink" href="#Threads-in-a-web-page:-a-Mandelbrot-set-to-zoom-into" title="Permalink"></a></h1><p>The <a href="../threads/">Mandelbrot set of the terminal</a> again, in a page: a heat map that is zoomed with the wheel of the mouse and dragged, with each picture
+computed by Julia on four threads. In a browser a thread is a Web Worker, and the workers run the same WebAssembly module on a memory that they share. Nothing of
+that is in the Julia code, which uses <code>Threads.@spawn</code> as any Julia code does.</p><p>This file is the Julia part, a script that <code>WasmLibrary</code> reads. The page is made by <code>build.jl</code>, below; the <a href="../web/">Game of Life</a> explains how a page calls
+a library, and is the place to start.</p><h2 id="The-work-of-one-point"><a class="docs-heading-anchor" href="#The-work-of-one-point">The work of one point</a><a id="The-work-of-one-point-1"></a><a class="docs-heading-anchor-permalink" href="#The-work-of-one-point" title="Permalink"></a></h2><p><code>escape</code> counts the steps of <code>z ↦ z² + c</code> until <code>z</code> is far from zero. A whole number of steps would give the heat map bands, so the count is made continuous with how far out
+<code>z</code> is when the loop ends: <code>log2(log2(abs(z)))</code> grows by one in each step out there. (For that the loop goes on to a radius of 256, not 2.) A point that has not escaped after <code>maxit</code> steps is
+taken to be in the set, and gives -1.</p><pre><code class="language-julia hljs">function escape(cr::Float64, ci::Float64, maxit::Int)
+    zr = 0.0
+    zi = 0.0
+    for k in 1:maxit
+        zr, zi = zr * zr - zi * zi + cr, 2.0 * zr * zi + ci
+        square = zr * zr + zi * zi
+        square &gt; 65536.0 &amp;&amp; return Float32(max(k + 3.0 - log2(log2(square) / 2), 0.0))
+    end
+    return -1.0f0
+end</code></pre><h2 id="One-row,-and-the-picture"><a class="docs-heading-anchor" href="#One-row,-and-the-picture">One row, and the picture</a><a id="One-row,-and-the-picture-1"></a><a class="docs-heading-anchor-permalink" href="#One-row,-and-the-picture" title="Permalink"></a></h2><p>The page gives an array for the counts, which is a pointer here, and says what to draw: the point at the middle of the picture, and <code>step</code>, the distance
+between two pixels. Each row is written to a place of its own, so the tasks need no lock.</p><pre><code class="language-julia hljs">function row!(counts::Ptr{Float32}, y::Int, width::Int, height::Int, cr::Float64, ci::Float64, step::Float64, maxit::Int)
+    for x in 0:width-1
+        count = escape(cr + (x - width / 2) * step, ci - (y - height / 2) * step, maxit)
+        unsafe_store!(counts, count, y * width + x + 1)
+    end
+    return nothing
+end</code></pre><p><code>render!</code> makes the rows one after another, and <code>render_threads!</code> starts a task for each. Some rows take much longer than others (the ones through the set), and a thread
+that is done takes the next row that waits. The page can call either, to compare them.</p><pre><code class="language-julia hljs">function render!(counts::Ptr{Float32}, width::Int, height::Int, cr::Float64, ci::Float64, step::Float64, maxit::Int)
+    for y in 0:height-1
+        row!(counts, y, width, height, cr, ci, step, maxit)
+    end
+    return nothing
+end
+
+function render_threads!(counts::Ptr{Float32}, width::Int, height::Int, cr::Float64, ci::Float64, step::Float64, maxit::Int)
+    tasks = [Threads.@spawn(row!(counts, y, width, height, cr, ci, step, maxit)) for y in 0:height-1]
+    foreach(wait, tasks)
+    return nothing
+end</code></pre><p>The functions of the library, and the types of their arguments. (In JavaScript they are <code>render_</code> and <code>render_threads_</code>.)</p><pre><code class="language-julia hljs">const ARGUMENTS = (Ptr{Float32}, Int, Int, Float64, Float64, Float64, Int)
+const SIGNATURES = [(render!, ARGUMENTS), (render_threads!, ARGUMENTS)]</code></pre><h2 id="The-page"><a class="docs-heading-anchor" href="#The-page">The page</a><a id="The-page-1"></a><a class="docs-heading-anchor-permalink" href="#The-page" title="Permalink"></a></h2><pre><code class="language-sh hljs">julia --project=. -e &#39;using Pkg; Pkg.instantiate()&#39;    # once: the StaticRuntime of this repository (nothing else is needed)
+julia --project=. build.jl
+cd site &amp;&amp; python3 -m http.server                      # then open http://localhost:8000</code></pre><p>It needs a browser with <code>memory64</code>, which is Firefox 134 or Chrome 133 or later (not Safari yet).</p><p><strong><a href="../../live/web_threads/index.html">Open the page</a></strong>, as this documentation builds it (the picture is computed in your browser).</p><h3 id="Compiling-the-library"><a class="docs-heading-anchor" href="#Compiling-the-library">Compiling the library</a><a id="Compiling-the-library-1"></a><a class="docs-heading-anchor-permalink" href="#Compiling-the-library" title="Permalink"></a></h3><p>The keyword <code>nthreads</code> is all that makes it a library with threads: the first is the worker that calls the library, and the other three are workers that the
+library starts when it is loaded. (With <code>nthreads = 0</code>, the default, <code>render_threads!</code> would work too, and run its tasks one after another.)</p><pre><code class="language-julia hljs">using StaticRuntime
+
+library = WasmLibrary(joinpath(@__DIR__, &quot;mandelbrot.jl&quot;); nthreads = 4)
+
+const SITE = joinpath(@__DIR__, &quot;site&quot;)
+rm(SITE; recursive = true, force = true)
+mkpath(SITE)
+for file in readdir(library.directory)
+    endswith(file, &quot;.o&quot;) || cp(joinpath(library.directory, file), joinpath(SITE, file))
+end</code></pre><h3 id="Shared-memory-in-a-page"><a class="docs-heading-anchor" href="#Shared-memory-in-a-page">Shared memory in a page</a><a id="Shared-memory-in-a-page-1"></a><a class="docs-heading-anchor-permalink" href="#Shared-memory-in-a-page" title="Permalink"></a></h3><p>A browser gives shared memory only to a page that is isolated from other origins, which the server says with two headers, <code>Cross-Origin-Opener-Policy</code> and <code>Cross-Origin-Embedder-Policy</code>.
+If you can set the headers of your server, do that, and leave this part out. Many servers of static files can&#39;t (GitHub Pages, <code>python3 -m http.server</code>), and
+for those a service worker can add them: a script that the browser puts between the page and the server. The page registers it and loads itself again, once.</p><pre><code class="language-julia hljs">const ISOLATE_JS = raw&quot;&quot;&quot;
+self.addEventListener(&#39;install&#39;, () =&gt; self.skipWaiting());
+self.addEventListener(&#39;activate&#39;, (event) =&gt; event.waitUntil(self.clients.claim()));
+self.addEventListener(&#39;fetch&#39;, (event) =&gt; event.respondWith((async () =&gt; {
+  const response = await fetch(event.request);
+  if (response.status === 0) return response;   // (of another origin: it can&#39;t be looked into)
+  const headers = new Headers(response.headers);
+  headers.set(&#39;Cross-Origin-Opener-Policy&#39;, &#39;same-origin&#39;);
+  headers.set(&#39;Cross-Origin-Embedder-Policy&#39;, &#39;require-corp&#39;);
+  return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
+})()));
+&quot;&quot;&quot;
+write(joinpath(SITE, &quot;isolate.js&quot;), ISOLATE_JS)</code></pre><h3 id="The-HTML"><a class="docs-heading-anchor" href="#The-HTML">The HTML</a><a id="The-HTML-1"></a><a class="docs-heading-anchor-permalink" href="#The-HTML" title="Permalink"></a></h3><p>A canvas for the heat map, one for the scale of its colours, and the controls.</p><pre><code class="language-julia hljs">const INDEX_HTML = &quot;&quot;&quot;
+&lt;!DOCTYPE html&gt;
+&lt;html lang=&quot;en&quot;&gt;
+&lt;head&gt;
+  &lt;meta charset=&quot;utf-8&quot;&gt;
+  &lt;meta name=&quot;viewport&quot; content=&quot;width=device-width, initial-scale=1&quot;&gt;
+  &lt;title&gt;The Mandelbrot set, in Julia on threads in WebAssembly&lt;/title&gt;
+  &lt;style&gt;
+    body { font-family: system-ui, sans-serif; margin: 0 auto; padding: 1em; max-width: 960px; background: #14141a; color: #e8e8ec; }
+    h1 { font-size: 1.2em; font-weight: 600; }
+    #controls { display: flex; flex-wrap: wrap; gap: 0.5em 1em; align-items: center; margin: 0.7em 0; }
+    button, select { font: inherit; color: inherit; background: #2a2a34; border: 1px solid #4a4a58; border-radius: 4px; padding: 0.2em 0.6em; }
+    canvas { display: block; width: 100%; }
+    #set { border-radius: 4px; cursor: grab; touch-action: none; }
+    #set:active { cursor: grabbing; }
+    #scale { height: 12px; margin-top: 0.8em; border-radius: 2px; }
+    #ticks { display: flex; justify-content: space-between; font-size: 0.8em; color: #b4b4c0; font-variant-numeric: tabular-nums; }
+    #status, #point { font-size: 0.9em; margin-top: 0.6em; color: #b4b4c0; min-height: 1.3em; font-variant-numeric: tabular-nums; }
+  &lt;/style&gt;
+&lt;/head&gt;
+&lt;body&gt;
+  &lt;h1&gt;The Mandelbrot set, in Julia on four threads&lt;/h1&gt;
+  &lt;canvas id=&quot;set&quot; width=&quot;960&quot; height=&quot;600&quot; tabindex=&quot;0&quot; aria-label=&quot;Heat map of the Mandelbrot set. The keys plus and minus zoom, and the arrows move.&quot;&gt;&lt;/canvas&gt;
+  &lt;canvas id=&quot;scale&quot; width=&quot;256&quot; height=&quot;1&quot;&gt;&lt;/canvas&gt;
+  &lt;div id=&quot;ticks&quot;&gt;&lt;span&gt;&lt;/span&gt;&lt;span&gt;&lt;/span&gt;&lt;span&gt;&lt;/span&gt;&lt;span&gt;&lt;/span&gt;&lt;span&gt;&lt;/span&gt;&lt;/div&gt;
+  &lt;div id=&quot;controls&quot;&gt;
+    &lt;span&gt;&lt;button id=&quot;in&quot; aria-label=&quot;Zoom in&quot;&gt;+&lt;/button&gt; &lt;button id=&quot;out&quot; aria-label=&quot;Zoom out&quot;&gt;−&lt;/button&gt;&lt;/span&gt;
+    &lt;label&gt;Place &lt;select id=&quot;place&quot;&gt;&lt;/select&gt;&lt;/label&gt;
+    &lt;label&gt;Colours &lt;select id=&quot;palette&quot;&gt;&lt;/select&gt;&lt;/label&gt;
+    &lt;label&gt;&lt;input type=&quot;checkbox&quot; id=&quot;threads&quot; checked&gt; four threads&lt;/label&gt;
+  &lt;/div&gt;
+  &lt;div id=&quot;status&quot;&gt;loading the library...&lt;/div&gt;
+  &lt;div id=&quot;point&quot;&gt;&lt;/div&gt;
+  &lt;script type=&quot;module&quot; src=&quot;main.js&quot;&gt;&lt;/script&gt;
+&lt;/body&gt;
+&lt;/html&gt;
+&quot;&quot;&quot;
+write(joinpath(SITE, &quot;index.html&quot;), INDEX_HTML)</code></pre><h3 id="The-JavaScript"><a class="docs-heading-anchor" href="#The-JavaScript">The JavaScript</a><a id="The-JavaScript-1"></a><a class="docs-heading-anchor-permalink" href="#The-JavaScript" title="Permalink"></a></h3><p>In the order of the file:</p><ol><li><code>isolated</code> registers the service worker above if the page is not isolated yet. Nothing else runs until it is.</li><li><code>view</code> is what is looked at: the point in the middle, and the distance between two pixels. <code>render</code> asks Julia for its counts with <code>julia.latest</code>, which makes one call at a time and, of those
+that are asked for meanwhile, only the last: the wheel turns faster than pictures are made.</li><li><code>preview</code> draws the last picture moved and scaled to the new view, at once, so that the page follows the pointer while Julia computes the sharp one.</li><li><code>paint</code> turns counts into colours. The counts of a picture can lie anywhere (all between 900 and 950, say), so the colours are shared out by rank: each colour covers as
+many pixels as any other, and there is contrast at every zoom. The scale below the picture says which counts they stand for. The set itself is black (and the two dark palettes begin a little above it).</li><li>The rest is the pointer, the wheel, the keys and the menus. Numbers of 64 bits run out at a magnification of about 10¹³, where zooming stops.</li></ol><pre><code class="language-julia hljs">const MAIN_JS = raw&quot;&quot;&quot;
+import { Julia } from &#39;./mandelbrot.worker.mjs&#39;;
+
+const element = (id) =&gt; document.getElementById(id);
+const canvas = element(&#39;set&#39;), { width, height } = canvas;
+const context = canvas.getContext(&#39;2d&#39;);
+const fail = (e) =&gt; { element(&#39;status&#39;).textContent = &#39;ERROR: &#39; + e.message; };
+
+// 1. shared memory
+const isolated = async () =&gt; {
+  if (crossOriginIsolated) return sessionStorage.removeItem(&#39;reloaded&#39;);
+  if (!navigator.serviceWorker) throw new Error(&#39;threads need a page on localhost or https&#39;);
+  if (sessionStorage.getItem(&#39;reloaded&#39;)) throw new Error(&#39;this browser does not isolate the page, which threads need&#39;);
+  await navigator.serviceWorker.register(&#39;isolate.js&#39;);
+  await navigator.serviceWorker.ready;
+  sessionStorage.setItem(&#39;reloaded&#39;, &#39;yes&#39;);
+  location.reload();
+  await new Promise(() =&gt; {});   // (until the page is gone)
+};
+
+// 2. the view, and its counts from Julia
+const WHOLE = 3.6 / width, DEEPEST = WHOLE / 1e13;
+const places = {
+  &#39;the whole set&#39;: [-0.65, 0, 1],
+  &#39;seahorse valley&#39;: [-0.7453, 0.1127, 300],
+  &#39;elephant valley&#39;: [0.2855, 0.0105, 120],
+  &#39;a small copy&#39;: [-1.7687, 0.0017, 250],
+  &#39;spirals&#39;: [-1.2223015, 0.131469775, 5000],
+};
+const view = { x: 0, y: 0, step: WHOLE };
+let julia, shown = null, counts = new Float32Array(width * height);
+
+const render = async () =&gt; {
+  const { x, y, step } = view;
+  const maxit = Math.round(300 + 150 * Math.log2(WHOLE / step + 1));
+  const name = element(&#39;threads&#39;).checked ? &#39;render_threads_&#39; : &#39;render_&#39;;
+  const next = new Float32Array(width * height);
+  try {
+    const { superseded, seconds } = await julia.latest(name, next, width, height, x, y, step, maxit);
+    if (superseded) return;
+    counts = next;
+    shown = { x, y, step };
+    paint();
+    const threads = name === &#39;render_&#39; ? &#39;one thread&#39; : &#39;four threads&#39;;
+    element(&#39;status&#39;).textContent = `magnified ${Number((WHOLE / step).toPrecision(3)).toLocaleString(&#39;en&#39;)} times, up to ${maxit} steps for each point, in ${(1000 * seconds).toFixed(0)} ms on ${threads}`;
+  } catch (e) { fail(e); }
+};
+
+// 3. what the last picture shows of the view
+const picture = new OffscreenCanvas(width, height);
+const preview = () =&gt; {
+  context.fillStyle = &#39;#000&#39;;
+  context.fillRect(0, 0, width, height);
+  if (!shown) return;
+  const scale = shown.step / view.step;
+  const left = width / 2 + (shown.x - view.x) / view.step - scale * width / 2;
+  const top = height / 2 - (shown.y - view.y) / view.step - scale * height / 2;
+  context.drawImage(picture, left, top, scale * width, scale * height);
+};
+
+// 4. the colours
+const palettes = {
+  inferno: [&#39;1b0c41&#39;, &#39;4a0c6b&#39;, &#39;781c6d&#39;, &#39;a52c60&#39;, &#39;cf4446&#39;, &#39;ed6925&#39;, &#39;fb9b06&#39;, &#39;f7d13d&#39;, &#39;fcffa4&#39;],
+  magma: [&#39;180f3d&#39;, &#39;440f76&#39;, &#39;721f81&#39;, &#39;9e2f7f&#39;, &#39;cd4071&#39;, &#39;f1605d&#39;, &#39;fd9668&#39;, &#39;feca8d&#39;, &#39;fcfdbf&#39;],
+  viridis: [&#39;440154&#39;, &#39;482878&#39;, &#39;3e4989&#39;, &#39;31688e&#39;, &#39;26828e&#39;, &#39;1f9e89&#39;, &#39;35b779&#39;, &#39;6ece58&#39;, &#39;b5de2b&#39;, &#39;fde725&#39;],
+};
+const ramp = (name) =&gt; {
+  const stops = palettes[name].map((hex) =&gt; [0, 2, 4].map((i) =&gt; parseInt(hex.slice(i, i + 2), 16)));
+  const colours = new Uint8ClampedArray(256 * 4);
+  for (let i = 0; i &lt; 256; i++) {
+    const at = i / 255 * (stops.length - 1), low = Math.min(Math.floor(at), stops.length - 2);
+    for (let c = 0; c &lt; 3; c++) colours[4 * i + c] = stops[low][c] + (at - low) * (stops[low + 1][c] - stops[low][c]);
+    colours[4 * i + 3] = 255;
+  }
+  return colours;
+};
+
+const paint = () =&gt; {
+  const colours = ramp(element(&#39;palette&#39;).value);
+  element(&#39;scale&#39;).getContext(&#39;2d&#39;).putImageData(new ImageData(colours, 256, 1), 0, 0);
+  const sorted = counts.filter((n) =&gt; n &gt;= 0).sort();
+  const at = (share) =&gt; sorted[Math.min(Math.floor(share * sorted.length), sorted.length - 1)];
+  const limits = Float32Array.from({ length: 255 }, (_, i) =&gt; at((i + 1) / 256));
+  const image = new ImageData(width, height);
+  const pixels = new Uint32Array(image.data.buffer), colour = new Uint32Array(colours.buffer);
+  const black = new Uint32Array(Uint8Array.of(0, 0, 0, 255).buffer)[0];
+  for (let i = 0; i &lt; counts.length; i++) {
+    const n = counts[i];
+    if (n &lt; 0) { pixels[i] = black; continue; }
+    let low = 0, high = 255;                    // how many of the limits are below n
+    while (low &lt; high) { const middle = (low + high) &gt;&gt; 1; if (limits[middle] &lt; n) low = middle + 1; else high = middle; }
+    pixels[i] = colour[low];
+  }
+  picture.getContext(&#39;2d&#39;).putImageData(image, 0, 0);
+  const ticks = element(&#39;ticks&#39;).children;
+  for (let i = 0; i &lt; ticks.length; i++) ticks[i].textContent = sorted.length ? at(i / (ticks.length - 1)).toFixed(1) + (i === 0 ? &#39; steps&#39; : &#39;&#39;) : &#39;&#39;;
+  preview();
+};
+
+// 5. the controls
+const change = () =&gt; { preview(); render(); };
+const pixel = (event) =&gt; {
+  const box = canvas.getBoundingClientRect();
+  return [(event.clientX - box.left) / box.width * width, (event.clientY - box.top) / box.height * height];
+};
+const zoom = (factor, px = width / 2, py = height / 2) =&gt; {   // the point under the pixel stays where it is
+  const step = Math.min(Math.max(view.step / factor, DEEPEST), 2 * WHOLE);
+  view.x += (px - width / 2) * (view.step - step);
+  view.y -= (py - height / 2) * (view.step - step);
+  view.step = step;
+  change();
+};
+const move = (dx, dy) =&gt; { view.x -= dx * view.step; view.y += dy * view.step; change(); };
+
+canvas.addEventListener(&#39;wheel&#39;, (event) =&gt; {
+  event.preventDefault();
+  const pixels = event.deltaY * (event.deltaMode === 1 ? 16 : 1);
+  zoom(2 ** (-Math.max(-150, Math.min(150, pixels)) / 200), ...pixel(event));
+}, { passive: false });
+canvas.ondblclick = (event) =&gt; zoom(3, ...pixel(event));
+let from = null;
+canvas.onpointerdown = (event) =&gt; { from = pixel(event); canvas.setPointerCapture(event.pointerId); };
+canvas.onpointerup = canvas.onpointercancel = () =&gt; { from = null; };
+canvas.onpointermove = (event) =&gt; {
+  const [px, py] = pixel(event);
+  if (from) { move(px - from[0], py - from[1]); from = [px, py]; }
+  const n = counts[Math.min(height - 1, Math.max(0, Math.floor(py))) * width + Math.min(width - 1, Math.max(0, Math.floor(px)))];
+  const digits = Math.min(16, Math.max(4, Math.ceil(-Math.log10(view.step)) + 1));
+  const re = view.x + (px - width / 2) * view.step, im = view.y - (py - height / 2) * view.step;
+  element(&#39;point&#39;).textContent = `c = ${re.toFixed(digits)} ${im &lt; 0 ? &#39;−&#39; : &#39;+&#39;} ${Math.abs(im).toFixed(digits)}i: ${n &lt; 0 ? &#39;in the set, or close to it&#39; : `${n.toFixed(1)} steps`}`;
+};
+canvas.onkeydown = (event) =&gt; {
+  const action = { &#39;+&#39;: () =&gt; zoom(1.5), &#39;=&#39;: () =&gt; zoom(1.5), &#39;-&#39;: () =&gt; zoom(1 / 1.5), ArrowLeft: () =&gt; move(60, 0), ArrowRight: () =&gt; move(-60, 0), ArrowUp: () =&gt; move(0, 60), ArrowDown: () =&gt; move(0, -60) }[event.key];
+  if (action) { event.preventDefault(); action(); }
+};
+element(&#39;in&#39;).onclick = () =&gt; zoom(2);
+element(&#39;out&#39;).onclick = () =&gt; zoom(0.5);
+element(&#39;threads&#39;).onchange = render;
+element(&#39;palette&#39;).append(...Object.keys(palettes).map((name) =&gt; new Option(name)));
+element(&#39;palette&#39;).onchange = paint;
+element(&#39;place&#39;).append(...Object.keys(places).map((name) =&gt; new Option(name)));
+const visit = () =&gt; {
+  const [x, y, magnification] = places[element(&#39;place&#39;).value];
+  Object.assign(view, { x, y, step: WHOLE / magnification });
+  change();
+};
+element(&#39;place&#39;).onchange = visit;
+
+try {
+  await isolated();
+  julia = new Julia({}, { keep: true });
+  visit();
+} catch (e) { fail(e); }
+&quot;&quot;&quot;
+write(joinpath(SITE, &quot;main.js&quot;), MAIN_JS)
+println(&quot;wrote &quot;, SITE)</code></pre></article><nav class="docs-footer"><a class="docs-footer-prevpage" href="../threads/">« Threads</a><a class="docs-footer-nextpage" href="../sciml_native/">SciML on four threads »</a><div class="flexbox-break"></div><p class="footer-message">Powered by <a href="https://github.com/JuliaDocs/Documenter.jl">Documenter.jl</a> and the <a href="https://julialang.org/">Julia Programming Language</a>.</p></nav></div><div class="modal" id="documenter-settings"><div class="modal-background"></div><div class="modal-card"><header class="modal-card-head"><p class="modal-card-title">Settings</p><button class="delete"></button></header><section class="modal-card-body"><p><label class="label">Theme</label><div class="select"><select id="documenter-themepicker"><option value="auto">Automatic (OS)</option><option value="documenter-light">documenter-light</option><option value="documenter-dark">documenter-dark</option><option value="catppuccin-latte">catppuccin-latte</option><option value="catppuccin-frappe">catppuccin-frappe</option><option value="catppuccin-macchiato">catppuccin-macchiato</option><option value="catppuccin-mocha">catppuccin-mocha</option></select></div></p><hr/><p>This document was generated with <a href="https://github.com/JuliaDocs/Documenter.jl">Documenter.jl</a> version 1.20.0 on <span class="colophon-date" title="Saturday 2 January 2027 15:58">Saturday 2 January 2027</span>. Using Julia version 1.14.0-rc2.</p></section><footer class="modal-card-foot"></footer></div></div></div></body></html>

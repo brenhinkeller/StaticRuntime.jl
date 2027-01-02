@@ -25,7 +25,12 @@ if (typeof WorkerGlobalScope !== 'undefined' && self instanceof WorkerGlobalScop
   let loading = null;
   const loaded = () => (loading ??= import(files.browser ?? './life.browser.mjs'));
   let compiling = null;
-  const compiled = () => (compiling ??= fetch(files.wasm ?? new URL('./life.wasm', import.meta.url)).then((r) => { if (!r.ok) throw new Error(`could not load life.wasm (${r.status})`); return r.arrayBuffer(); }).then(async (bytes) => { (await loaded()).checkRelaxedFma(new Uint8Array(bytes)); return WebAssembly.compile(bytes); }));
+  const compiled = () => (compiling ??= fetch(files.wasm ?? new URL('./life.wasm', import.meta.url)).then((r) => { if (!r.ok) throw new Error(`could not load life.wasm (${r.status})`); return r.arrayBuffer(); }).then(async (bytes) => {
+    (await loaded()).checkRelaxedFma(new Uint8Array(bytes));
+    const module = await WebAssembly.compile(bytes);
+    // (a library that has threads imports its memory, and how large that has to be is only in the bytes: see `memoryLimits`)
+    return WebAssembly.Module.imports(module).some(({ kind }) => kind === 'memory') ? new Uint8Array(bytes) : module;
+  }));
   const plain = (x) => (typeof x === 'bigint' && x >= BigInt(Number.MIN_SAFE_INTEGER) && x <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(x) : x);
   // each function of the page that the library calls is passed on to the page, with what it was given
   const imports = new Proxy({}, {
@@ -42,14 +47,20 @@ if (typeof WorkerGlobalScope !== 'undefined' && self instanceof WorkerGlobalScop
       const { load } = await loaded();
       const make = async () => load(await compiled(), { imports, stdout: () => {}, stderr: (text) => { said = (said + text).slice(-2000); } });
       const library = keep ? (kept ??= await make()) : await make();
-      if (typeof library[name] !== 'function') throw new Error(`the library has no function ${name}`);
-      const t = performance.now();
-      const value = library[name](...args);
+      // (the workers of the threads of a library that is not kept are stopped when the call is done, with its result or with its error: each call has a library of its own)
+      const stop = () => { if (!keep) library[Symbol.for('StaticRuntime.stop')]?.(); };
+      let value, t;
+      try {
+        if (typeof library[name] !== 'function') throw new Error(`the library has no function ${name}`);
+        t = performance.now();
+        value = library[name](...args);
+      } finally { stop(); }
       // (the typed arrays that were given are sent back with the result, which moves their memory and does not copy it; where two of them are views of one buffer, it is moved once)
       const arrays = args.map((a) => (ArrayBuffer.isView(a) ? a : null));
       postMessage({ type: 'result', id, value, seconds: (performance.now() - t) / 1000, arrays }, [...new Set(arrays.filter(Boolean).map((a) => a.buffer))]);
     } catch (e) {
-      kept = null; // (a library that stopped is not used again)
+      kept?.[Symbol.for('StaticRuntime.stop')]?.(); // (a library that stopped is not used again, and its threads are not left)
+      kept = null;
       const error = said.slice(said.lastIndexOf('ERROR')).trim();
       postMessage({ type: 'error', id, message: error.startsWith('ERROR') ? `${e.message}\n${error}` : e.message });
     }
