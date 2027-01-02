@@ -171,6 +171,17 @@ struct LibraryPair
     b::Int
 end
 lib_pair(n::Int) = LibraryPair(n, 2n)
+lib_other(n::Int) = 41
+@testset "A native library does what its Julia code does (compare_library)" begin
+    signatures = [(lib_constant, (Int,)), (lib_store_zero, (Ptr{Int},)), (lib_narrow, (Int8, UInt16, Bool, Float32)), (lib_negate, (Int32,))]
+    library = NativeLibrary(signatures, "compared")
+    @test isfile(StaticRuntime.files(library).library)
+    @test isempty(compare_library(library; trials = 8, rtol = 0))
+    # a library that is not what its Julia code is is found, one call at a time
+    wrong = NativeLibrary(Val(:made), library.name, library.directory, [(lib_other, (Int,))], ["lib_constant"])
+    found = compare_library(wrong; trials = 3)
+    @test length(found) == 3 && all(c -> c.library.value == 42 && c.julia.value == 41, found)
+end
 @testset "The results and arguments of the functions of a library" begin
     handle = dlopen(compile_shlib([(lib_constant, (Int,)), (lib_store_zero, (Ptr{Int},)), (lib_narrow, (Int8, UInt16, Bool, Float32)), (lib_negate, (Int32,))], mktempdir(), "results"))
     try

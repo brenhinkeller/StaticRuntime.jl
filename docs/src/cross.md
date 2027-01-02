@@ -282,7 +282,19 @@ stats.total(new Float64Array([1, 2, 3.5]), 3);          // 6.5
 * **Speed.** WebAssembly has no scalar `fma`, so the `fma` that `log`, `exp` and `^` call is Julia's software one, which can be a quarter of the time of a calculation that uses them, so `fma` is the fused multiply-add of the relaxed SIMD of WebAssembly (`f64x2.relaxed_madd`), as it is natively: Manitoba of Thermochron runs 20% faster. The module then needs an engine that has relaxed SIMD (Chrome, Firefox and Safari do,
   and fuse it on the machines of today). The host checks this when it loads the module, and throws if the engine has none or does not fuse it, since `fma` would be only `x * y + z` there. `STATIC_RUNTIME_WASM_RELAXED_FMA=0` when compiling gives the software `fma` for such an engine.
 
-A page made with [Bonito](https://github.com/SimonDanisch/Bonito.jl) can call such a library from its sliders and buttons, with no Julia behind the page: `examples/bonito` compiles a function, exports the page with `export_static` and serves the two files of the library next to it. In a static export only `Bonito.onload` runs JavaScript on the page, and what Bonito sends to Julia over its connection needs a server, so the handlers that call the library are written in JavaScript.
+A page made with [Bonito](https://github.com/SimonDanisch/Bonito.jl) can call such a library from its sliders and buttons, with no Julia behind the page. With Bonito loaded, a [`WasmLibrary`](@ref) (`WasmLibrary("wave.jl")` compiles a script that defines `SIGNATURES`, or `WasmLibrary(signatures, "name")` the functions of a list) can be interpolated in the JavaScript of the page, `const julia = await $(library)`, where it is the client of the worker: the three files of the library are assets of the page, which Bonito serves or writes next to it with `export_static(folder, Routes("/" => app))`, and the client is told where they are. `julia.latest("f", x)` is a call for a slider: one call runs at a time, and of the calls that come while it runs only the last is made. See the [worked examples](examples.md). In a static export only `Bonito.onload` runs JavaScript on the page, and what Bonito sends to Julia over its connection needs a server, so the handlers that call the library are written in JavaScript.
+
+To check that a compiled library does what its Julia code does, [`compare_library`](@ref) calls each function with random arguments, in Julia and in the library, and lists the calls where the two differ (the value that it gives, and what it wrote in the arrays that it was given). It works the same for a library for WebAssembly, which Node runs, and for a [`NativeLibrary`](@ref), the counterpart of `WasmLibrary` for this machine, which a Julia process of its own runs (so that a library that crashes does not take yours with it):
+
+```julia
+library = WasmLibrary("wave.jl")
+compare_library(library; trials = 50, rtol = 0)   # an empty list: the same, to the bit
+
+native = NativeLibrary("wave.jl")                 # the same script, for this machine
+compare_library(native; trials = 50, rtol = 0)
+```
+
+The arguments are small numbers and arrays of 32 elements, so that an integer that is the length of an array fits in it. A function that needs others is given its own in `inputs`. A library that is compiled with `optimize = true` does not give the same bits, and is compared with a tolerance (`rtol`).
 
 ## What works
 

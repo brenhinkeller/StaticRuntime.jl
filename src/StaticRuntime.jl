@@ -513,7 +513,7 @@ function static_code_native(f, types; io::IO = stdout, method_table = method_tab
 end
 
 export CompilationOptions, compile_script, compile_script_string, cross_target, cosmopolitan_target, cosmopolitan_targets
-export WasmLibrary
+export WasmLibrary, NativeLibrary, compare_library
 export compile_executable, compile_shlib, static_code_llvm, static_code_typed, static_code_native,
        static_llvm_module, @override, @device_override, @consistent_override
 export UnsupportedCodeError, LibraryCallError, InferenceError, add_dispatch_candidates!, record_types!, clear_dispatch_candidates!, clear_assumptions!, add_deserialize_types!, @assume, @assume_field, @assume_field_embedded
@@ -523,6 +523,7 @@ export gc_live_bytes, gc_collections, gc_heap_bytes
 
 include("script.jl")
 include("library.jl")                     # what `compile_shlib` is made of (native and WebAssembly), and `@jsimport`
+include("replay.jl")                      # `compare_library`: random calls of a library for WebAssembly, in Julia and in Node
 export @jsimport
 
 # Precompilation: what every compilation runs is compiled with the package (`PrecompileTools`)

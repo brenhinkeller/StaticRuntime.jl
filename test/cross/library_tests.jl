@@ -84,12 +84,14 @@ end
 spawned_ids(n::Int) = sum(t -> Int(1 <= fetch(t)::Int <= Threads.nthreads()), [Threads.@spawn Threads.threadid() for _ in 1:n])
 end
 
-# the library of the Bonito example (`examples/bonito`): the samples that it writes into an array of the page
-include(joinpath(@__DIR__, "..", "..", "examples", "bonito", "wave.jl"))
+# the library of the Bonito example (`examples/bonito`, a script that `WasmLibrary` reads): the samples that it writes into an array of the page
 
 @testset "The library of the Bonito example" begin
-    dir = mktempdir()
-    compile_shlib(Wave.SIGNATURES, dir, "wave"; target = "wasm64-unknown-unknown")
+    library = WasmLibrary(joinpath(@__DIR__, "..", "..", "examples", "bonito", "wave.jl"))
+    dir = library.directory
+    @test library.name == "wave"
+    @test all(isfile, values(StaticRuntime.files(library)))
+    @test_throws ArgumentError WasmLibrary(joinpath(@__DIR__, "js", "check_worker.mjs"), "x")
     node = node_command()
     if node !== nothing
         write(joinpath(dir, "check.mjs"), """
@@ -102,6 +104,11 @@ include(joinpath(@__DIR__, "..", "..", "examples", "bonito", "wave.jl"))
         want = join([exp(-2 * (i - 1) / 640) * sin(2pi * 5 * (i - 1) / 640) for i in (11, 101, 301)], " ")
         got = split(readchomp(`$node $(joinpath(dir, "check.mjs"))`))
         @test all(isapprox.(parse.(Float64, got), parse.(Float64, split(want)); atol = 1e-12))
+        # random calls, in Julia and in Node (`compare_library`): the library does what its Julia code does, and a function that is not the compiled one is found
+        @test isempty(compare_library(library; trials = 10, rtol = 0, runner = node))
+        other!(p::Ptr{Float64}, n::Int, a::Float64, b::Float64) = (for i in 1:n; unsafe_store!(p, a * i + b, i); end; nothing)
+        wrong = StaticRuntime.WasmLibrary(Val(:made), library.name, library.directory, [(other!, (Ptr{Float64}, Int, Float64, Float64))])
+        @test length(compare_library(wrong; trials = 3, runner = node)) == 3
     end
 end
 

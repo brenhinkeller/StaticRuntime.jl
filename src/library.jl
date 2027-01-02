@@ -482,7 +482,11 @@ With [Bonito](https://github.com/SimonDanisch/Bonito.jl) loaded, a `WasmLibrary`
 (`const julia = await \$(library)`, and then `await julia.f(x)`, or `julia.latest("f", x)` for a slider: see [Worked examples](@ref)), and the files are served
 or exported with the page. `files(library)` names them.
 """
-struct WasmLibrary
+# What a library is, for what is done with one (put in a page, compared with its Julia code): where it is, and the functions that it was made from.
+# `WasmLibrary` is for WebAssembly and `NativeLibrary` for this machine; a function of one has a counterpart for the other.
+abstract type CompiledLibrary end
+
+struct WasmLibrary <: CompiledLibrary
     name::String
     directory::String
     signatures::Vector{Tuple} # `(f, types)` of each function, in the order of the library
@@ -503,12 +507,17 @@ variables that are worked out from literals (and `@comptime`), as they are for a
 when it runs, printing and the like, is not done by a library. `name` is that of the file by default.
 """
 function WasmLibrary(script::AbstractString, name::AbstractString = first(splitext(basename(script))); kwargs...)
+    return WasmLibrary(script_signatures(script), name; kwargs...)
+end
+
+# the `SIGNATURES` of a script, which is worked out as `compile_script` does it
+function script_signatures(script::AbstractString)
     isfile(script) || throw(ArgumentError("there is no file $script"))
     main = lower_script(read(script, String), script)
     mod = parentmodule(main)
     # (the script was evaluated after this function began to run, so what it defined is in a later world)
     Base.invokelatest(isdefined, mod, :SIGNATURES) || throw(ArgumentError("the script $script has to define `SIGNATURES`, the list of `(f, types)` of the functions of the library (as `const SIGNATURES = [(f, (Float64, Int))]`)"))
-    return Base.invokelatest(WasmLibrary, Base.invokelatest(getfield, mod, :SIGNATURES), name; kwargs...)
+    return Base.invokelatest(getfield, mod, :SIGNATURES)
 end
 
 """
@@ -519,3 +528,35 @@ The paths of the files of a library for a page: a `NamedTuple` of `browser` (the
 files(library::WasmLibrary) = (browser = joinpath(library.directory, library.name * ".browser.mjs"),
                                worker = joinpath(library.directory, library.name * ".worker.mjs"),
                                wasm = joinpath(library.directory, library.name * ".wasm"))
+
+"""
+    NativeLibrary(signatures, name; directory = mktempdir(), kwargs...)
+    NativeLibrary(script, [name]; directory = mktempdir(), kwargs...)
+
+The counterpart of [`WasmLibrary`](@ref) for this machine: the functions of `signatures` (or of the `SIGNATURES` of a script) compiled to a shared library, `name.so` (`.dylib`, `.dll`), in `directory`.
+The keywords are those of `compile_shlib`. What it is for is checking it: [`compare_library`](@ref) calls it and the Julia code that it was made from with the same arguments.
+"""
+struct NativeLibrary <: CompiledLibrary
+    name::String
+    directory::String
+    signatures::Vector{Tuple} # `(f, types)` of each function, in the order of the library
+    names::Vector{String}     # the symbols that they have in it
+    NativeLibrary(::Val{:made}, name::AbstractString, directory::AbstractString, signatures, names) = new(String(name), String(directory), erase_functions(signatures), String.(names))
+end
+
+function NativeLibrary(signatures, name::AbstractString; directory::AbstractString = mktempdir(), demangle = true, kwargs...)
+    compile_shlib(signatures, directory, name; demangle, kwargs...)
+    names = Base.invokelatest(StaticCompiler.compiled_names, erase_functions(signatures); demangle, target = StaticCompiler.StaticTarget())
+    return NativeLibrary(Val(:made), name, directory, signatures, names)
+end
+
+function NativeLibrary(script::AbstractString, name::AbstractString = first(splitext(basename(script))); kwargs...)
+    return NativeLibrary(script_signatures(script), name; kwargs...)
+end
+
+"""
+    files(library::NativeLibrary)
+
+The path of the shared library, as a `NamedTuple` of `library`.
+"""
+files(library::NativeLibrary) = (library = joinpath(library.directory, library.name * "." * (Sys.isapple() ? "dylib" : Sys.iswindows() ? "dll" : "so")),)
