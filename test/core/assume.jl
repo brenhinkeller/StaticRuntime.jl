@@ -53,3 +53,19 @@ end
         @test occursin("TypeError: in typeassert, expected AInfo", err)
     end
 end
+
+# what a sample says (`record_types!`): a function that gives a `Vector{Any}` whose elements are stored where the compiler does not see their types. Their types are those of the sample, for what the function gives and for the places that hold them
+@noinline recorded_vector(n::Int) = (v = Any[]; push!(v, Base.inferencebarrier(n)); push!(v, Base.inferencebarrier(n + 0.5)); v)
+@testset "Types that are recorded" begin
+    StaticRuntime.clear_assumptions!()
+    sample = record_types!(recorded_vector, 3)
+    @test sample == Any[3, 3.5]
+    @test (Tuple{typeof(recorded_vector), Int}, Vector{Any}) in StaticRuntime.REGISTRY.returns
+    @test StaticRuntime.REGISTRY.fields[(:elem, Any, nothing)] == Union{Int, Float64}
+    # (a second sample adds to the first)
+    record_types!(recorded_vector, 4)
+    @test StaticRuntime.REGISTRY.fields[(:elem, Any, nothing)] == Union{Int, Float64}
+    check_cases(["a sum over what a sample recorded"  => () -> (v = recorded_vector(opaque(3)); println(sum(v)); 0),
+                 "a loop over what a sample recorded" => () -> (v = recorded_vector(opaque(3)); s = 0.0; for x in v; s += x; end; println(s); 0)]; batch = false)
+    StaticRuntime.clear_assumptions!()
+end

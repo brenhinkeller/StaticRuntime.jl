@@ -103,6 +103,21 @@ StaticRuntime.@assume_field Observable.listeners::Vector{Pair{Int,Any}}
 * **The type of a field**: `@assume_field S.name::T` says that a field of the type `Any` (or another that is not concrete) of the struct `S` holds a `T` where it is read, and the read is a `typeassert`.
 * Both are given where the module is initialized (`__init__`), as `add_dispatch_candidates!` is: they are kept for the session, and not by what is precompiled. A package extension is the place. What is stated is a number in the key of what is inferred, so a change of it is a new inference.
 
+### Recording a sample
+
+Sometimes the types are not in any code, because a value is made from data: `JSON.parse` gives an `Any`, and the elements of what it gives are `Any` too.
+A call on one of them has too many types that it could be, and cannot be compiled. 
+Running the function on a sample of the data says what the types are:
+
+```julia
+record_types!(JSON.parse, "[1.5, 2.5, 3]")
+record_types!(JSON.parse, "{\"name\": \"x\", \"values\": [1, 2, 3]}")
+```
+
+This runs `f(args...)` in the session that compiles, and states what it gave in the way of `@assume` and `@assume_field`: the type of the value for that call, and the types that it holds in each place that does not have a concrete type (the elements of a `Vector{Any}`, a field of an abstract type), through what they hold. Each sample adds to those before it.
+What a program reads from such a place is then of the types that were seen there, and is checked when the program runs: a value of another type stops it with a type error that says what it was.
+Use samples that have the kinds of values that the program will see.
+
 ## Running the package tests
 
 `] test` runs all standard tests: the tests of the compiler, the runtime and the language (`test/core`), those of the standard libraries and the packages that programs use (`test/packages`), and those of cross-compilation (`test/cross`: programs for another system or architecture, made and run here where the machine can).

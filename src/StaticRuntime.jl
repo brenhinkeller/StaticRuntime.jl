@@ -516,7 +516,7 @@ export CompilationOptions, compile_script, compile_script_string, cross_target, 
 export WasmLibrary
 export compile_executable, compile_shlib, static_code_llvm, static_code_typed, static_code_native,
        static_llvm_module, @override, @device_override, @consistent_override
-export UnsupportedCodeError, LibraryCallError, InferenceError, add_dispatch_candidates!, clear_dispatch_candidates!, clear_assumptions!, add_deserialize_types!, @assume, @assume_field, @assume_field_embedded
+export UnsupportedCodeError, LibraryCallError, InferenceError, add_dispatch_candidates!, record_types!, clear_dispatch_candidates!, clear_assumptions!, add_deserialize_types!, @assume, @assume_field, @assume_field_embedded
 export StaticIO, StaticFile, STDIN, STDOUT, STDERR
 export static_result, static_status, static_status_batch, undefined_symbols, allocation_sites, @static_test
 export gc_live_bytes, gc_collections, gc_heap_bytes

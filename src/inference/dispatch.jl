@@ -34,6 +34,91 @@ function add_dispatch_candidates!(types::Type...)
 end
 
 """
+    record_types!(f, args...)
+
+Run `f(args...)` now, and state what it gave, for the compilations that follow: the type of the value (as `@assume f(::A, ::B)::R`
+does for the call that the arguments fit), and the types that the value holds in the places whose type is not concrete: the
+elements of a `Vector{Any}`, a field of an abstract type, down through what they hold (as `@assume_field` does, and for the elements
+of an array too). Calls on what the program reads from such a place are then made over the types that were seen there, and not over
+all the types that fit, or only those that are registered (see [`add_dispatch_candidates!`](@ref)). Use it for a sample of what a
+function that gives a value of type `Any` makes (`JSON.parse`); calling it again adds the types of the new sample to those of the
+ones before. Returns the value that `f` gave.
+
+What is seen is what the samples had: a value of another type in such a place stops the compiled program with a type error that says
+what it was. Like the other statements, it applies to every later compilation in the process (see [`clear_assumptions!`](@ref)).
+
+```julia
+record_types!(JSON.parse, "[1.5, 2.5, 3]")
+record_types!(JSON.parse, "{\\"a\\": [1, null]}")
+```
+"""
+function record_types!(f, args...)
+    value = f(args...)
+    recorder = TypeRecorder(Base.IdSet{Any}(), Dict{SlotKey, Vector{Any}}(), 100_000)
+    record_value!(recorder, value)
+    signature = Tuple{Core.Typeof(f), map(Core.Typeof, args)...}
+    merge_return!(signature, typeof(value))
+    for (key, types) in recorder.slots
+        merge_field!(key, Union{types...})
+    end
+    return value
+end
+
+# (the type that a call gives is the union of the types of the samples: the registry has one for each signature)
+function merge_return!(@nospecialize(signature), @nospecialize(T))
+    for (s, R) in REGISTRY.returns
+        s == signature && return assume_return!(signature, Union{R, T})
+    end
+    return assume_return!(signature, T)
+end
+merge_field!(key::SlotKey, @nospecialize(T)) = register_field!(key, Union{get(REGISTRY.fields, key, Union{}), T})
+
+# What is looked at by `record_types!`: the values that were seen (a value is looked at once, whatever points at it), the types that
+# each place that is not of a concrete type had in it, and how many more values there are left to look at.
+mutable struct TypeRecorder
+    seen::Base.IdSet{Any}
+    slots::Dict{SlotKey, Vector{Any}}
+    budget::Int
+end
+
+function note_slot!(r::TypeRecorder, key::SlotKey, @nospecialize(x))
+    types = get!(Vector{Any}, r.slots, key)
+    T = typeof(x)
+    T in types || push!(types, T)
+    return
+end
+
+function record_value!(r::TypeRecorder, @nospecialize(x))
+    T = typeof(x)
+    (x isa Type || x isa Module || x isa Symbol || isbitstype(T) || x isa String) && return
+    r.budget > 0 || return
+    x in r.seen && return
+    push!(r.seen, x)
+    r.budget -= 1
+    record_contents!(r, x)
+end
+
+function record_contents!(r::TypeRecorder, x::Union{Array, Memory})
+    isbitstype(eltype(x)) && return
+    key = needs_slot_type(eltype(x)) ? (:elem, eltype(x), nothing) : nothing
+    for i in eachindex(x)
+        isassigned(x, i) || continue
+        key === nothing || note_slot!(r, key, x[i])
+        record_value!(r, x[i])
+    end
+end
+function record_contents!(r::TypeRecorder, @nospecialize(x))
+    T = typeof(x)
+    isstructtype(T) || return
+    for i in 1:fieldcount(T)
+        isdefined(x, i) || continue
+        key = needs_slot_type(fieldtype(T, i)) ? (:field, T, fieldname(T, i)) : nothing
+        key === nothing || note_slot!(r, key, getfield(x, i))
+        record_value!(r, getfield(x, i))
+    end
+end
+
+"""
     clear_dispatch_candidates!(types...)
 
 Take away all the types that were added with [`add_dispatch_candidates!`](@ref), and add `types` (concrete, as there). Registered types apply to every later compilation in
